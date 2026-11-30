@@ -1,0 +1,121 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "selfcorr"
+version = "0.1.0.dev0"
+description = "Infrastructure for discovering and steering representations of spontaneous self-correction in reasoning LLMs"
+readme = "README.md"
+requires-python = ">=3.11"
+# Project license is an OPEN decision (docs/RESEARCH_DECISIONS.md, D-030). No license field until it is chosen.
+authors = [{ name = "Self-Correction-Interpretability contributors" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Private :: Do Not Upload",
+]
+# Core = configuration, registries, data contracts, CLI. Deliberately tiny so the CPU test suite installs anywhere.
+# Exact candidate pins live in constraints/cpu-test.txt. They have NOT been executed yet (see docs/STAGE_01_REPORT.md).
+dependencies = [
+    "pydantic>=2.7,<3",
+    "PyYAML>=6.0.1,<7",
+]
+
+[project.urls]
+Repository = "https://github.com/RastinAghighi/Self-Correction-Interpretability"
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8.2,<10",
+]
+# ---- Stage 2 dataset extras (installed and tested; exact versions in constraints/). None of them pulls in torch,
+# ---- transformers, vLLM or any GPU library.
+# Hub I/O (metadata, revision verification, bounded range reads, resumable snapshot downloads) uses the official
+# huggingface_hub client; Parquet is read with pyarrow (the engine `datasets` itself uses). `datasets` is not needed:
+# its streaming row limits do not bound network bytes (docs/STAGE_02_REPORT.md).
+data = [
+    "huggingface_hub>=2.2,<3",
+    "pyarrow>=24",
+]
+verify = [
+    "math-verify==0.9.0",
+]
+# ---- Everything below is NOT installed or exercised yet. Bounds are candidates from the Stage 1 audit
+# ---- (docs/UPSTREAM_CODE_AUDIT.md). Each extra must be validated in the stage that first uses it.
+# ---- Stage 4 model extras. `models` is the tested CPU set (tiny Llama tests, HF generation); it is NOT part of the
+# ---- minimal CPU test environment. torch 2.14.0 and transformers 5.20.2 satisfy vLLM 0.33.0's pins
+# ---- (torch==2.14.0, transformers>=5.16.1,<5.21). On Linux CPU-only machines install torch from
+# ---- https://download.pytorch.org/whl/cpu first; Windows needs the Microsoft VC++ 2015-2022 runtime.
+models = [
+    "torch==2.14.0",
+    "transformers==5.20.2",
+]
+gpu = [
+    # vLLM 0.33.0 / 0.34.0 both pin torch==2.14.0 (PyPI metadata, checked 2026-11-26). Keep one torch for both
+    # generation and activation extraction so token replay runs under one numerical stack.
+    "torch==2.14.0",
+    "transformers==5.20.2",
+    "accelerate>=1.14,<2",
+    "safetensors>=0.8",
+]
+generation = [
+    "vllm==0.33.0",
+]
+annotation = [
+    "math-verify==0.9.0",
+]
+# ---- Stage 3 global dedup. `dedup` (numpy) is installed and tested offline; `dedup-gpu` adds the in-process
+# ---- embedding backend for RunPod (pulls torch: install together with the `gpu` extra so torch stays pinned).
+dedup = [
+    "numpy>=2.1,<3",
+    # Official MinHash backend (Apache-2.0). Its dedup package imports `regex` and `tokenizers` (both from its
+    # "processing" extra, which is otherwise far heavier); only these two are added. Used as a dependency, not vendored.
+    "datatrove==0.10.1",
+    "regex>=2024.11",
+    "tokenizers>=0.21,<0.24",
+]
+dedup-gpu = [
+    "sentence-transformers>=3,<6",
+]
+probing = [
+    "numpy>=2.1",
+    "scipy>=1.14",
+    "scikit-learn>=1.8,<2",
+]
+optimization = [
+    "optuna>=5.0,<6",
+]
+storage = [
+    "numpy>=2.1",
+    "zarr>=3.1,<4",
+]
+visualization = [
+    "matplotlib>=3.9",
+]
+procedural = [
+    "reasoning-gym==0.1.25",
+]
+# EvalPlus is intentionally absent: generated code must only be executed inside an isolated sandbox image,
+# never in the research environment (docs/RESEARCH_DECISIONS.md, D-017).
+
+[project.scripts]
+selfcorr = "selfcorr.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/selfcorr"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "--strict-markers -m \"not network and not browser\""
+markers = [
+    "network: needs internet access; deselected by default and blocked by tests/conftest.py otherwise",
+    "browser: drives a locally installed Chrome/Edge headlessly; deselected by default (run with -m browser)",
+]
+filterwarnings = [
+    "error::DeprecationWarning:selfcorr.*",
+    # Stage 2 regression guard: unclosed source files (leaked handles/connections) fail the suite.
+    "error::ResourceWarning",
+]

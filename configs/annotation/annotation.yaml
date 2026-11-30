@@ -1,0 +1,31 @@
+schema_version: 1
+# Stage 5A annotation configuration (docs/ANNOTATION_METHODOLOGY.md, methodology annotation-methodology-v1).
+# Pilot-dependent parameters are null on purpose: code refuses to run with them unset instead of inventing values.
+methodology_version: annotation-methodology-v1
+rubric_version: rubric-dev-v2                 # docs/rubrics/ (registry configs/annotation/rubrics.yaml); not human-validated
+prompt_template_id: selfcorr-annotation-dev-v1
+segmentation:
+  method_id: paragraph-sentence-v1
+  split_paragraphs: true
+  split_sentences: true
+  split_lines: false
+  think_tags: ["<think>", "</think>"]
+  min_segment_chars: 1
+# Experimental configurations to be compared empirically (D-096); only full_trace is implemented (D-055 OPEN).
+reference_conditions: [reference_free, answer_guided, solution_guided]
+strategies:
+  full_trace: implemented
+  contextual_segmented: deferred_unvalidated
+  hybrid: deferred_unvalidated
+max_attempts: 3                                # bounded judge retries for malformed / invalid responses
+judge: null                                    # production judge OPEN (D-011 pending validation, D-102)
+label_derivation:
+  derivation_version: probe-label-derivation-v2
+  anchors: null                                # activation positions OPEN (D-021); event-independent only
+  tasks:
+    - {task: P1, horizons_tokens: null}        # horizons OPEN (D-023)
+    - {task: P2}
+    - {task: P3, horizons_tokens: null, include_suspicion: null}
+    - {task: P4, horizons_tokens: null}
+    - {task: P5, horizons_tokens: null}
+  include_incomplete_traces: null              # completed-only primary collection is provisional (D-098)

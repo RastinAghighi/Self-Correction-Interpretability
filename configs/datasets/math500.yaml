@@ -1,0 +1,61 @@
+schema_version: 1
+id: math500
+display_name: MATH-500
+aliases: [math_500]
+role: steering_eval
+protected: true
+protected_splits: [test]
+allow_classifier_training: false
+allow_hyperparameter_selection: false
+selection_status: locked
+adapter: hf_qa
+source:
+  kind: huggingface
+  repo_id: HuggingFaceH4/MATH-500
+  revision: "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be"
+  revision_verified_on: 2026-11-26
+  configs: [default]
+  splits: [test]
+  gated: false
+  data_files:
+    - {config: "default", split: test, pattern: "test.jsonl", format: jsonl}
+  upstream_repositories:
+    - url: https://github.com/openai/prm800k
+      commit: null
+      license: null
+fields:
+  question: problem
+  answer: answer
+  answer_extraction: null
+  solution: solution
+  reasoning_traces: []
+  topic: subject
+  difficulty: level
+  source: null
+  row_id: unique_id
+  retained_metadata: []
+  difficulty_scale: "MATH level 1-5 (higher = harder)"
+license:
+  spdx: null
+  claim_source: "Hub card has no license field at the pinned revision"
+  verified: false
+  noncommercial: false
+  share_alike: false
+  notes: "Underlying MATH (Hendrycks et al.) is commonly distributed under MIT; not verified in Stage 1."
+size:
+  published_rows: {test: 500}
+  rows_source: "datasets-server /info"
+  unique_questions: null
+  unique_questions_note: "Not measured."
+  repo_bytes: 450344
+  download_bytes: null
+streaming:
+  status: expected
+  notes: "Tiny; download in full."
+exclusions: []
+transformations: []
+known_issues:
+  - "Subset of MATH test (PRM800K split). s1 (qfq/openaimath), NuminaMath (synthetic_math derived from MATH) and OpenMathReasoning (MATH_training_set) contain MATH-family problems."
+  - "Hub lastModified 2025-12-15 although the content is older; diff against earlier revisions not checked."
+unresolved:
+  - "License confirmation."

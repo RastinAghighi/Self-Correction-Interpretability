@@ -1,0 +1,63 @@
+schema_version: 1
+id: deepmath_103k
+display_name: DeepMath-103K
+aliases: [deepmath]
+role: discovery
+protected: false
+protected_splits: []
+allow_classifier_training: true
+allow_hyperparameter_selection: true
+selection_status: locked
+adapter: hf_qa
+source:
+  kind: huggingface
+  repo_id: zwhe99/DeepMath-103K
+  revision: "5cf055d1fe3d7a2eb19719ac020211469736ae44"
+  revision_verified_on: 2026-11-26
+  configs: [default]
+  splits: [train]
+  gated: false
+  data_files:
+    - {config: "default", split: train, pattern: "data/train-*.parquet", format: parquet}
+  upstream_repositories:
+    - url: https://github.com/zwhe99/DeepMath
+      commit: "0d97187a17b0e1b54ecef109c43a904b50c99506"
+      license: MIT
+fields:
+  question: question
+  answer: final_answer
+  answer_extraction: null
+  solution: null
+  reasoning_traces: [r1_solution_1, r1_solution_2, r1_solution_3]
+  topic: topic
+  difficulty: difficulty
+  source: null
+  row_id: null
+  retained_metadata: []
+  difficulty_scale: "DeepMath difficulty level (higher = harder; card: mostly 5-9)"
+license:
+  spdx: MIT
+  claim_source: "Hub cardData.license at the pinned revision; GitHub repo license MIT"
+  verified: true
+  noncommercial: false
+  share_alike: false
+  notes: ""
+size:
+  published_rows: {train: 103022}
+  rows_source: "datasets-server /info (partial=false)"
+  unique_questions: null
+  unique_questions_note: "Card claims problems are 'novel and unique'; not measured."
+  repo_bytes: 2146138641
+  download_bytes: 2136106260
+streaming:
+  status: expected
+  notes: "Ten parquet shards; most bytes are the three R1 solutions per row. Column projection should avoid them (untested)."
+exclusions: []
+transformations:
+  - "Row identifier = row index within the pinned parquet ordering."
+  - "Topic is a hierarchical string, e.g. 'Mathematics -> Precalculus -> Limits'."
+known_issues:
+  - "Card (2025-05-08): 48 samples contained answer-revealing hints and were revised."
+  - "Card claims semantic decontamination against common benchmarks; the benchmark list and our protected sets (Omni-MATH, MATH-500, MathArena) are not confirmed covered."
+  - "datasets-server /statistics failed (HTTP 500) on 2026-11-26, so difficulty distribution was not checked."
+unresolved: []

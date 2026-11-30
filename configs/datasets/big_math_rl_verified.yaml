@@ -1,0 +1,62 @@
+schema_version: 1
+id: big_math_rl_verified
+display_name: Big-Math-RL-Verified
+aliases: [bigmath, big_math]
+role: discovery
+protected: false
+protected_splits: []
+allow_classifier_training: true
+allow_hyperparameter_selection: true
+selection_status: locked
+adapter: hf_qa
+source:
+  kind: huggingface
+  repo_id: SynthLabsAI/Big-Math-RL-Verified
+  revision: "c75d2f117cddfecb6bd08756e61e508e59732b21"
+  revision_verified_on: 2026-11-26
+  configs: [default]
+  splits: [train]
+  # Hub API reports gated="auto": an HF account must accept the terms and send a token. Unauthenticated
+  # datasets-server calls returned HTTP 401, so no rows were inspected.
+  gated: true
+  data_files:
+    - {config: "default", split: train, pattern: "data/train-*.parquet", format: parquet}
+  upstream_repositories: []
+fields:
+  question: problem
+  answer: answer
+  answer_extraction: null
+  solution: null
+  reasoning_traces: []
+  topic: domain
+  difficulty: llama8b_solve_rate
+  source: source
+  row_id: null
+  retained_metadata: []
+  difficulty_scale: "llama8b_solve_rate: fraction of Llama-3.1-8B attempts solved (higher = easier)"
+license:
+  spdx: Apache-2.0
+  claim_source: "Hub API cardData.license (card body not readable without authentication)"
+  verified: true
+  noncommercial: false
+  share_alike: false
+  notes: "Gated access terms were not read."
+size:
+  published_rows: {train: 251122}
+  rows_source: "Hub cardData.dataset_info (not cross-checked against datasets-server: 401)"
+  unique_questions: null
+  unique_questions_note: "Not measured."
+  repo_bytes: 33156988
+  download_bytes: 32238760
+streaming:
+  status: unverified
+  notes: "One parquet shard (~32 MB); a full download is cheap once access is granted."
+exclusions: []
+transformations:
+  - "Field names come from cardData.dataset_info only. Sample rows must be checked after authenticated access."
+known_issues:
+  - "No sample rows inspected (gated)."
+  - "Aggregated from many sources (source column). Overlap with Omni-MATH, MATH and GSM8K is suspected but unverified."
+  - "llama8b_solve_rate is a Llama-3.1-8B solve rate, not a DeepSeek-R1-Distill rate."
+unresolved:
+  - "HF token with accepted terms must be provisioned for the dataset owner and for CI integration tests."

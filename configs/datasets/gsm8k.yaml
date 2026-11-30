@@ -1,0 +1,64 @@
+schema_version: 1
+id: gsm8k
+display_name: GSM8K
+aliases: []
+role: steering_eval
+protected: true
+# Conservative: both splits are protected for deduplication precedence. Only test is an evaluation split; whether
+# train may stay in discovery pools is part of the OPEN deduplication policy (D-008) and the OPEN benchmark
+# partition (D-025).
+protected_splits: [train, test]
+allow_classifier_training: false
+allow_hyperparameter_selection: false
+selection_status: locked
+adapter: hf_gsm8k
+source:
+  kind: huggingface
+  repo_id: openai/gsm8k
+  revision: "740312add88f781978c0658806c59bc2815b9866"
+  revision_verified_on: 2026-11-26
+  configs: [main]
+  splits: [train, test]
+  gated: false
+  data_files:
+    - {config: "main", split: train, pattern: "main/train-*.parquet", format: parquet}
+    - {config: "main", split: test, pattern: "main/test-*.parquet", format: parquet}
+  upstream_repositories:
+    - url: https://github.com/openai/grade-school-math
+      commit: null
+      license: null
+fields:
+  question: question
+  answer: null
+  answer_extraction: "Final answer is the text after the last '#### ' in 'answer'; the rest is the reference solution with <<calc>> annotations."
+  solution: answer
+  reasoning_traces: []
+  topic: null
+  difficulty: null
+  source: null
+  row_id: null
+  retained_metadata: []
+license:
+  spdx: MIT
+  claim_source: "Hub cardData.license at the pinned revision"
+  verified: true
+  noncommercial: false
+  share_alike: false
+  notes: ""
+size:
+  published_rows: {train: 7473, test: 1319}
+  rows_source: "datasets-server /info for config main (partial=false)"
+  unique_questions: null
+  unique_questions_note: "Not measured."
+  repo_bytes: 5900352
+  download_bytes: 2725633
+streaming:
+  status: expected
+  notes: "Tiny; download in full."
+exclusions: []
+transformations:
+  - "Socratic config exists with the same questions; not registered."
+known_issues:
+  - "LEMMA and MathScaleQA contain GSM8K-derived content."
+  - "The previous repository found the vendored test-time-reasoning numeric grader produced false positives (\\boxed{1/2} graded as 2); it was replaced there by a stricter parser."
+unresolved: []

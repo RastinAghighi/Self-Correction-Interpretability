@@ -1,0 +1,36 @@
+schema_version: 1
+id: tiny_llama_32l
+display_name: Tiny random Llama (32 layers, all-layer traversal tests)
+role: test
+hf_repo: null
+revision: null
+tokenizer_revision: null
+revision_verified_on: null
+random_init: true
+random_seed: 0
+license: null
+license_notes: Built locally from a transformers LlamaConfig. No weights are downloaded.
+architecture:
+  model_type: llama
+  # Same depth as the subject model so layer indexing, 32-layer extraction and per-layer probe bookkeeping are
+  # exercised end to end on CPU.
+  num_hidden_layers: 32
+  hidden_size: 32
+  intermediate_size: 64
+  num_attention_heads: 4
+  num_key_value_heads: 2
+  vocab_size: 264               # byte-level tiny tokenizer: 256 bytes + 7 added tokens (selfcorr.generation.models)
+  max_position_embeddings: 512
+architecture_verified: false
+architecture_source: "Instantiated locally as transformers.LlamaForCausalLM (Stage 4, selfcorr.generation.models.build_tiny_model)."
+parameters: null
+precision: fp32
+generation_defaults:
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 0
+  max_new_tokens: 16
+chat_template: null
+special_tokens: null
+notes:
+  - "Random weights; infrastructure tests only."

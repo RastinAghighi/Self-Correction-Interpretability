@@ -1,0 +1,55 @@
+schema_version: 1
+id: deepseek_r1_distill_llama_8b
+display_name: DeepSeek-R1-Distill-Llama-8B
+role: subject
+hf_repo: deepseek-ai/DeepSeek-R1-Distill-Llama-8B
+# Immutable Hub commit. Model and tokenizer files live in the same repo, so they share it.
+revision: "6a6f4aa4197940add57724a7707d069478df56b1"
+tokenizer_revision: "6a6f4aa4197940add57724a7707d069478df56b1"
+revision_verified_on: 2026-11-26
+random_init: false
+license: mit
+license_notes: >-
+  Hub card says MIT. The model is distilled from Llama-3.1-8B; whether Llama 3.1 Community License terms also
+  apply to redistribution of derived artifacts is unverified.
+architecture:
+  model_type: llama
+  num_hidden_layers: 32
+  hidden_size: 4096
+  intermediate_size: 14336
+  num_attention_heads: 32
+  num_key_value_heads: 8
+  vocab_size: 128256
+  max_position_embeddings: 131072
+architecture_verified: true
+architecture_source: "config.json at revision 6a6f4aa4 (fetched 2026-11-26): LlamaForCausalLM, rope_type llama3, torch_dtype bfloat16, tie_word_embeddings false"
+parameters: 8030261248
+precision: bf16
+generation_defaults:
+  # Upstream generation_config.json at the pinned revision: do_sample true, temperature 0.6, top_p 0.95.
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 0
+  # Initial pilot cap. The operational cap is OPEN (docs/RESEARCH_DECISIONS.md, D-020).
+  max_new_tokens: 32768
+chat_template:
+  generation_suffix: "<｜Assistant｜><think>\n"
+  verified: true
+  source: "tokenizer_config.json chat_template at revision 6a6f4aa4 ends with {{'<｜Assistant｜><think>\\n'}} when add_generation_prompt"
+special_tokens:
+  bos: "<｜begin▁of▁sentence｜>"
+  eos: "<｜end▁of▁sentence｜>"
+  bos_token_id: 128000
+  eos_token_id: 128001
+  think_open_token_id: 128013
+  think_close_token_id: 128014
+# SHA-256 of the files at tokenizer_revision (their git blob ids match the Hub etags e9c8e7a2... / 9967ff32...).
+# load_research_tokenizer refuses files with other hashes.
+tokenizer_files_sha256:
+  tokenizer.json: b9c9eb63a8e03059914880f918cd28a880dec8b6e15e4461e1ff677e3743dbb8
+  tokenizer_config.json: 8ac8c85fb242563c2260baec0909debd69d718af6a0b3d90e6cab62b4d341cd5
+notes:
+  - "tokenizer_config.json declares model_max_length 16384, below the 32768-token pilot cap and the 131072 position limit. This is a tokenizer default (used by truncation=True and length warnings), not a model limit. Never tokenize with truncation=True against the default limit; pass explicit limits."
+  - "Context (verified Stage 1B): max_position_embeddings 131072 with rope_scaling rope_type llama3 (factor 8, original 8192). The card sets max generation length 32768 for its evaluations, but its vLLM example uses --max-model-len 32768, which counts prompt plus output; with a 32768-token generation cap the serving limit must be at least max_prompt_tokens + 32768 (36864 with the current 4096 prompt budget). Enforced by the generation_context gate."
+  - "2026-11-30: the research tokenizer must be loaded with generation.models.load_research_tokenizer (generic PreTrainedTokenizerFast on tokenizer.json, hash and pipeline checks), never AutoTokenizer: transformers 5.20.2 AutoTokenizer rebuilds it as LlamaTokenizer with a Metaspace/SentencePiece-style pipeline (transformers#45488) and mis-tokenizes. Parity with tokenizers.Tokenizer.from_file: 76/76 cases (docs/STAGE_04_REPORT.md)."
+  - "Verified 2026-11-28 against the pinned tokenizer files only (`selfcorr generate validate-tokenizer`): <think> = 128013 and </think> = 128014 are single tokens and survive skip_special_tokens=True; the rendered prompt ends with <｜Assistant｜><think>\n as text and as tokens [128012, 128013, 198]; BOS 128000 occurs once; EOS 128001; pad_token_id is 128001 (= EOS)."

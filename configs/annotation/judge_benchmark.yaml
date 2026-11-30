@@ -1,0 +1,20 @@
+schema_version: 1
+# Dry-run judge benchmark configuration (D-123, D-129): scripted/manual backends only, no GPU, no paid inference.
+# Prices are null on purpose; estimates require a sourced, dated price.
+grid:
+  judges: [scripted-unified, scripted-verifier]
+  architectures: [unified, verifier_plus_behavior]
+  reference_conditions: [reference_free]
+  strategies: [full_trace]
+  prompt_templates: [selfcorr-annotation-dev-v1]
+  rubric_versions: [rubric-dev-v2]
+  inference_variants: [{}]
+  repeats: 2
+environments:
+  local_cpu:         {name: local_cpu, gpu_type: null, gpu_count: 0, price_per_gpu_hour: null, price_source: null, currency: null}
+  kaggle_pilot:      {name: kaggle_pilot, gpu_type: null, gpu_count: null, price_per_gpu_hour: null, price_source: null, currency: null}
+  runpod_production: {name: runpod_production, gpu_type: null, gpu_count: null, price_per_gpu_hour: null, price_source: null, currency: null}
+evaluation:
+  n_boot: 200
+  seed: 0
+  confidence: 0.95

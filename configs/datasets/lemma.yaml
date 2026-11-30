@@ -1,0 +1,61 @@
+schema_version: 1
+id: lemma
+display_name: LEMMA
+aliases: []
+role: steering_eval
+protected: true
+protected_splits: [train]
+allow_classifier_training: false
+allow_hyperparameter_selection: false
+selection_status: locked
+adapter: hf_lemma_instruction
+source:
+  kind: huggingface
+  repo_id: panzs19/LEMMA
+  revision: "7ff8683da502fca04d911857812cf0b841cbcf88"
+  revision_verified_on: 2026-11-26
+  configs: [default]
+  splits: [train]
+  gated: false
+  data_files:
+    - {config: "default", split: train, pattern: "data/train-*.parquet", format: parquet}
+  upstream_repositories:
+    - url: https://github.com/pzs19/LEMMA
+      commit: "b7611235e4ec5392706a311a42b2305ff7ea4559"
+      license: null
+fields:
+  question: instruction
+  answer: null
+  answer_extraction: "No answer column. 'output' is an error-corrective trajectory filtered to a correct final answer; the answer must be parsed from it. Rule unverified."
+  solution: output
+  reasoning_traces: [output]
+  topic: null
+  difficulty: null
+  source: null
+  row_id: null
+  retained_metadata: [input]
+license:
+  spdx: CC-BY-4.0
+  claim_source: "Hub cardData.license at the pinned revision"
+  verified: true
+  noncommercial: false
+  share_alike: false
+  notes: "The GitHub repository has no license file (GitHub API license null)."
+size:
+  published_rows: {train: 88904}
+  rows_source: "datasets-server /info (partial=false)"
+  unique_questions: null
+  unique_questions_note: "Many trajectories per source question (MATH and GSM8K train); unique count not measured."
+  repo_bytes: 87334805
+  download_bytes: 87329529
+streaming:
+  status: expected
+  notes: "Single parquet shard (~87 MB)."
+exclusions: []
+transformations:
+  - "Strip the '### Instruction:' prefix from 'instruction'."
+known_issues:
+  - "LEMMA is a fine-tuning dataset of GPT-4o / LLaMA3-8B error-correction trajectories built from GSM8K and MATH train. It has no held-out split, so its role as a steering benchmark needs an explicit protocol."
+  - "Its source questions overlap GSM8K train and MATH train."
+unresolved:
+  - "How LEMMA is used for steering evaluation (e.g. continuing from its injected-error prefixes) is undefined."

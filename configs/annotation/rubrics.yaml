@@ -1,0 +1,15 @@
+schema_version: 1
+# Rubric version registry (D-122). sha256 = SHA-256 of the LF-normalized document text. Editing a rubric document
+# without registering a new version fails verification (annotation/rubrics.py, tests/unit/test_rubrics_calibration.py).
+rubrics:
+  rubric-dev-v1:
+    file: docs/rubrics/rubric-dev-v1.md
+    sha256: 517b488e810f8774271f5389348f1603090de36de788ff9838b0126aa98828f0
+    status: superseded_development
+    created: 2026-11-30
+  rubric-dev-v2:
+    file: docs/rubrics/rubric-dev-v2.md
+    sha256: f7a017796c010052ca2472bc6929c2dbd39bdf9112569596d1380005ada5df2c
+    status: development                 # not human-validated
+    created: 2026-11-30
+    supersedes: rubric-dev-v1

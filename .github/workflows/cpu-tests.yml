@@ -1,0 +1,134 @@
+name: cpu-tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpu-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12"]
+    env:
+      # The suite also blocks sockets itself; these make any Hugging Face library refuse downloads too.
+      HF_HUB_OFFLINE: "1"
+      HF_DATASETS_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      # PYTHONUTF8 deliberately NOT set: the CLI must work with each platform's default console encoding.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install (core + test extra only)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test]" -c constraints/cpu-test.txt
+
+      - name: Research libraries must not be installed in the CPU environment
+        run: python -c "import importlib.util, sys; heavy = [m for m in ('torch', 'transformers', 'vllm', 'datasets') if importlib.util.find_spec(m)]; print('heavy:', heavy); sys.exit(1 if heavy else 0)"
+
+      - name: Validate configuration
+        run: selfcorr validate
+
+      - name: Dry-run plan (test profile)
+        run: python -m selfcorr.run --dataset deepmath --mode test --dry-run
+
+      - name: Test suite (run 1)
+        run: python -m pytest -q -ra
+
+      - name: Test suite (run 2, repeatability)
+        run: python -m pytest -q -ra -p no:cacheprovider
+
+  # Stage 2: the same offline suite with the dataset extras installed (fixtures only; no network, no gated data).
+  data-extras:
+    name: data extras / ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12"]
+    env:
+      HF_HUB_OFFLINE: "1"
+      HF_DATASETS_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install (test + data + verify + dedup extras)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test,data,verify,dedup]" -c constraints/cpu-test.txt
+
+      # reasoning-gym pins pycosat==0.6.6 (source-only); it builds with gcc on Linux but not on stock Windows.
+      - name: Install procedural extra (Linux only)
+        if: runner.os == 'Linux'
+        run: python -m pip install -e ".[procedural]" -c constraints/cpu-test.txt
+
+      - name: No ML framework may be pulled in by the dataset extras
+        run: python -c "import importlib.util, sys; heavy = [m for m in ('torch', 'transformers', 'vllm', 'datasets', 'tensorflow', 'jax') if importlib.util.find_spec(m)]; print('heavy:', heavy); sys.exit(1 if heavy else 0)"
+
+      - name: Offline suite with data extras (run 1)
+        run: python -m pytest -q -ra
+
+      - name: Offline suite with data extras (run 2)
+        run: python -m pytest -q -ra -p no:cacheprovider
+
+  # Stage 4: real tiny Llama models (PyTorch + Transformers) on CPU. Not part of the minimal CPU environment.
+  models:
+    name: models extra / ${{ matrix.os }} / Python 3.12
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      HF_HUB_OFFLINE: "1"
+      HF_DATASETS_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install CPU torch (Linux CPU wheel index)
+        if: runner.os == 'Linux'
+        run: python -m pip install torch==2.14.0 --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install (test + data + verify + dedup + models extras)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test,data,verify,dedup,models]" -c constraints/cpu-test.txt
+
+      - name: vLLM must not be installed in the CPU models environment
+        run: python -c "import importlib.util, sys; sys.exit(1 if importlib.util.find_spec('vllm') else 0)"
+
+      - name: Tiny-model smoke test
+        run: selfcorr generate smoke --model tiny_llama_32l --artifact-root ${{ runner.temp }}/artifacts
+
+      - name: Offline suite with model extras
+        run: python -m pytest -q -ra

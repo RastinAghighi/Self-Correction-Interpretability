@@ -1,0 +1,95 @@
+schema_version: 2
+# External annotation-development / evaluation resources (D-106, D-110). They are NOT discovery datasets: they
+# never count toward the natural DeepSeek collection quotas (D-005), their labels keep their original provenance
+# and are never converted automatically into our self-correction labels.
+#
+# Code and data are recorded separately: the code repository revision, the data repository/revision actually read,
+# and code vs data licences. Public accessibility does not establish permission to redistribute; nothing here is
+# vendored or committed (D-107). Audited 2026-11-29 (code) and 2026-11-30 (data, formats);
+# docs/ANNOTATION_UPSTREAM_AUDIT.md. Adapters read local copies only; they never download.
+#
+# declared_protected_overlap: protected evaluation datasets (collection_targets.yaml) a source split is derived
+# from. Such records are handled by the role policy in human_validation.yaml (D-112).
+resources:
+  prm800k:
+    role: annotation_development
+    repo: https://github.com/openai/prm800k
+    revision: 7ecc794703b2877f63226f2477a49b34f9b25163
+    code_license: MIT
+    data:
+      repo: https://github.com/openai/prm800k            # Git LFS objects in the code repository
+      revision: 7ecc794703b2877f63226f2477a49b34f9b25163
+      license: MIT (repository LICENSE; problems from MATH, MIT)
+      redistribution: permitted_with_notice
+      annotation_method: human
+      files:                                             # Git LFS pointer sizes / sha256 at the revision
+        phase1_train: {path: prm800k/data/phase1_train.jsonl, size_bytes: 7900236, lfs_sha256: e9da6a73f827ffb9a8c0dc644c541d34ed76b3d4d1e4896ff5f7b37ddf5ae34d}
+        phase1_test: {path: prm800k/data/phase1_test.jsonl, size_bytes: 829105, lfs_sha256: f4b3bc5b095e45c816453dc4d748b755c680d61d55f9895d929a335b487c727d}
+        phase2_train: {path: prm800k/data/phase2_train.jsonl, size_bytes: 456135365, lfs_sha256: 1110237feeb51d1bc200cb37b8f965cfdc1036eac7d506094049366fe7dc1089}
+        phase2_test: {path: prm800k/data/phase2_test.jsonl, size_bytes: 12240719, lfs_sha256: 6b172efa884ac8341a946dd82e06947c135b7254109fb3f7aa907c715d98aaad}
+      declared_protected_overlap:
+        phase1_test: [math500]                           # PRM800K's MATH test split is the MATH-500 source
+        phase2_test: [math500]
+    label_scheme: step ratings -1/0/+1 (+ flagged), alternatives per step, finish_reason; phase 2 stops at the first -1
+    counts_toward_quotas: false
+    adapter: {status: implemented, version: prm800k-adapter-v1, mapping: prm800k-map-v1}
+  processbench:
+    role: annotation_evaluation
+    repo: https://github.com/QwenLM/ProcessBench
+    revision: e8024636bcabdf8bd514440551b531d3f90dd18b
+    code_license: none_declared
+    data:
+      repo: https://huggingface.co/datasets/Qwen/ProcessBench
+      revision: 3bdcd5371ed567559a78f559c01c13a6deee7604
+      license: Apache-2.0 (dataset card)
+      redistribution: permitted_with_notice
+      annotation_method: human
+      files:
+        gsm8k: {path: gsm8k.json, size_bytes: 574343, git_blob: e0de3bcd65fd4dcf0cfd0ec68c57d84336beabe8}
+        math: {path: math.json, size_bytes: 1938778, git_blob: 8832b851776f6cc17d44f40e0098e492651ec368}
+        olympiadbench: {path: olympiadbench.json, size_bytes: 2808955, git_blob: 6c8207417429340bbdcbc1f611d328d5d2c5db0c}
+        omnimath: {path: omnimath.json, size_bytes: 2842872, git_blob: b92528dbf2dcf292a394574bbe5da5dda497dd0c}
+      declared_protected_overlap:
+        gsm8k: [gsm8k]
+        math: [math500]
+        omnimath: [omni_math]
+    label_scheme: earliest erroneous paragraph index (-1 = none) + final_answer_correct
+    counts_toward_quotas: false
+    adapter: {status: implemented, version: processbench-adapter-v1, mapping: processbench-map-v1}
+  reasoningflow:
+    role: annotation_development
+    repo: https://github.com/jinulee-v/reasoningflow
+    revision: 4087f15ec1078a80b8fdc33a49200b2ef6b9f433
+    code_license: none_declared
+    data:
+      repo: https://huggingface.co/datasets/jinulee-v/reasoningflow
+      revision: 0b98f82b2cb39ae98ca49223284f25ecf9be3d19
+      license: Apache-2.0 (dataset card)
+      redistribution: permitted_with_notice
+      annotation_method: per_record                      # metadata.is_human_annotated (31 human, 1,260 automatic)
+      files:
+        train: {path: data/train.jsonl, size_bytes: 115014776, lfs_sha256: 1eb277e8c61a172fbda1368d64b0412cbcd6eef14d4357649bde5970172c16fe}
+        test: {path: data/test.jsonl, size_bytes: 914749, git_blob: 789b023d1b5906b580b604ed736613f7bcceae9c}
+      declared_protected_overlap: {}
+    label_scheme: discourse DAG (9 node labels, 14 edge labels); trace-level correctness; no step validity labels
+    counts_toward_quotas: false
+    adapter: {status: implemented, version: reasoningflow-adapter-v1, mapping: reasoningflow-map-v1}
+  spare:
+    role: reference_guided_baseline
+    repo: https://github.com/UKPLab/aaai2026-spare-prm
+    revision: d1076e02de3a326bca2a2c3dc92c8821c078175b
+    code_license: Apache-2.0
+    data:
+      repo: null                                         # no annotation corpus released (checked 2026-11-30)
+      revision: null
+      license: null
+      redistribution: unknown
+      annotation_method: automatic                       # reference-guided LLM annotation (paper)
+      files: {}
+      declared_protected_overlap: {}
+      released_artifacts:                                # trained PRMs only; not annotation data
+        - https://huggingface.co/UKPLab/Qwen2.5-3b-spare-prm-math
+        - https://huggingface.co/UKPLab/Llama-3-8b-spare-prm-math
+    label_scheme: reference-aligned binary step labels with error categories (paper; corpus not released)
+    counts_toward_quotas: false
+    adapter: {status: unavailable, version: null, mapping: null}

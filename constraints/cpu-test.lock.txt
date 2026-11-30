@@ -1,0 +1,15 @@
+# Full lock of the CPU test environment that passed the suite (Stage 1B, 2026-11-26).
+# Python 3.12.10 (CPython, Windows 11 x64). Generated with: python -m pip freeze --exclude-editable
+# Install: python -m pip install -r constraints/cpu-test.lock.txt && python -m pip install -e . --no-deps
+annotated-types==0.8.0
+colorama==0.4.6
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+pydantic==2.14.3
+pydantic_core==2.50.4
+Pygments==2.21.0
+pytest==9.2.0
+PyYAML==6.0.3
+typing-inspection==0.4.5
+typing_extensions==4.16.0

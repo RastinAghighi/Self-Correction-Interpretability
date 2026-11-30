@@ -1,0 +1,63 @@
+schema_version: 1
+id: openmathreasoning
+display_name: OpenMathReasoning (backup)
+aliases: [omr, openmath]
+role: discovery_backup
+protected: false
+protected_splits: []
+allow_classifier_training: true
+allow_hyperparameter_selection: true
+selection_status: locked
+adapter: hf_openmathreasoning
+source:
+  kind: huggingface
+  repo_id: nvidia/OpenMathReasoning
+  revision: "d3d08664755704f422af97d43a7ff0ded4bd95df"
+  revision_verified_on: 2026-11-26
+  configs: [default]
+  splits: [cot, tir, genselect, additional_problems]
+  gated: false
+  data_files:
+    - {config: "default", split: cot, pattern: "data/cot-*.parquet", format: parquet}
+    - {config: "default", split: tir, pattern: "data/tir-*.parquet", format: parquet}
+    - {config: "default", split: genselect, pattern: "data/genselect-*.parquet", format: parquet}
+    - {config: "default", split: additional_problems, pattern: "data/additional_problems-*.parquet", format: parquet}
+  upstream_repositories: []
+fields:
+  question: problem
+  answer: expected_answer
+  answer_extraction: null
+  # generated_solution holds DeepSeek-R1 / QwQ-32B model traces, not reference solutions (Stage 2 correction).
+  solution: null
+  reasoning_traces: [generated_solution]
+  topic: problem_source
+  difficulty: pass_rate_72b_tir
+  source: problem_source
+  row_id: null
+  retained_metadata: [problem_type, generation_model, inference_mode, used_in_kaggle]
+  difficulty_scale: "pass_rate_72b_tir: Qwen2.5-Math-72B TIR pass rate over 32 attempts (higher = easier); 'n/a' when unavailable"
+license:
+  spdx: CC-BY-4.0
+  claim_source: "Hub cardData.license at the pinned revision"
+  verified: true
+  noncommercial: false
+  share_alike: false
+  notes: "Attribution required."
+size:
+  published_rows: {cot: 3201061, tir: 1718466, genselect: 565620, additional_problems: 193170}
+  rows_source: "datasets-server /info (partial=false)"
+  unique_questions: 306000
+  unique_questions_note: "Card: about 306K unique problems with solutions plus 193K problem-only rows. The initially reported 540K was a pipeline-start count."
+  repo_bytes: 49525388931
+  download_bytes: 49525153867
+streaming:
+  status: expected
+  notes: "~49.5 GB over 220+ parquet shards. Problems must be grouped from solution rows; never download all shards for a question pool."
+exclusions: []
+transformations:
+  - "Deduplicate solution rows to problems (group by normalized problem text)."
+known_issues:
+  - "Backup only; it is not an eighth active discovery experiment."
+  - "expected_answer is a majority vote over generated solutions when problem_type is no_answer_extracted."
+  - "Contains MATH_training_set problems (9112 in the partial cot statistics)."
+unresolved: []

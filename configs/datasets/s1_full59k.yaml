@@ -1,0 +1,74 @@
+schema_version: 1
+id: s1_full59k
+display_name: s1 Full59K (data_ablation_full59K)
+aliases: [s1, s1_59k]
+role: discovery
+protected: false
+protected_splits: []
+allow_classifier_training: true
+allow_hyperparameter_selection: true
+selection_status: locked
+adapter: hf_s1_metadata
+source:
+  kind: huggingface
+  repo_id: simplescaling/data_ablation_full59K
+  revision: "aa735bbf5129eb7948ee528438a0554fb1eb1585"
+  revision_verified_on: 2026-11-26
+  configs: [default]
+  splits: [train]
+  gated: false
+  data_files:
+    - {config: "default", split: train, pattern: "data/train-*.parquet", format: parquet}
+  upstream_repositories:
+    - url: https://github.com/simplescaling/s1
+      commit: "77272c6e925d610257a50b520bad15330b513389"
+      license: Apache-2.0
+fields:
+  question: question
+  answer: null
+  answer_extraction: "Parse the 'metadata' string column (a Python-literal dict, e.g. \"{'answer': '38', ...}\") with ast.literal_eval, never eval. Key layout varies by source_type and is unverified beyond the first row."
+  solution: solution
+  reasoning_traces: [thinking_trajectories, attempt]
+  topic: source_type
+  difficulty: null
+  source: source_type
+  row_id: null
+  retained_metadata: [cot_type, metadata]
+license:
+  spdx: Apache-2.0
+  claim_source: "Hub cardData.license at the pinned revision; GitHub repo license Apache-2.0"
+  verified: true
+  noncommercial: false
+  share_alike: false
+  notes: "Rows are drawn from many upstream datasets (GPQA, AGIEval, OlympicArena, ...) whose own terms may apply."
+size:
+  published_rows: {train: 58986}
+  rows_source: "Hub card dataset_info (num_examples 58986). datasets-server /info is partial (36154 rows indexed)."
+  unique_questions: null
+  unique_questions_note: "Not measured."
+  repo_bytes: 5828712043
+  download_bytes: 5828708515
+streaming:
+  status: expected
+  notes: "19 parquet shards (~5.8 GB, dominated by thinking trajectories)."
+exclusions:
+  - id: protected_omni_math
+    field: source_type
+    operator: startswith_any
+    values: ["KbsdJames/Omni-MATH"]
+    status: required
+    reason: "datasets-server filter over the indexed 36154 of 58986 rows: 2566 rows have source_type 'KbsdJames/Omni-MATH' (lower bound; unindexed rows unknown). Sample check: 16 of 21 matched an Omni-MATH problem exactly. Source tags are not sufficient: global dedup must still run."
+  - id: non_math
+    field: cot_type
+    operator: not_in
+    values: [math]
+    status: proposed
+    reason: "Partial statistics: science 1612, english 752, crossword 585, coding 457, health science 44 rows."
+transformations:
+  - "Extract the reference answer from 'metadata' (see answer_extraction)."
+known_issues:
+  - "Contains MATH problems (source_type qfq/openaimath/*); MATH-500 is a subset of MATH test, so overlap with a steering benchmark is likely."
+  - "Contains AIME 1983-2024, GPQA, OlympiadBench, TheoremQA and AGIEval sources."
+  - "datasets-server index is partial; source counts above are lower bounds."
+unresolved:
+  - "Reference-answer reliability per source_type."

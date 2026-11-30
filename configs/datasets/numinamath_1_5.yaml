@@ -1,0 +1,76 @@
+schema_version: 1
+id: numinamath_1_5
+display_name: NuminaMath-1.5
+aliases: [numina, numinamath]
+role: discovery
+protected: false
+protected_splits: []
+allow_classifier_training: true
+allow_hyperparameter_selection: true
+selection_status: locked
+adapter: hf_qa
+source:
+  kind: huggingface
+  repo_id: project-numina/NuminaMath-1.5
+  revision: "1b05109f9e5c1ad06c0663519502416c30b300f8"
+  revision_verified_on: 2026-11-26
+  configs: [default]
+  splits: [train]
+  gated: false
+  data_files:
+    - {config: "default", split: train, pattern: "data/train-*.parquet", format: parquet}
+  upstream_repositories: []
+fields:
+  question: problem
+  answer: answer
+  answer_extraction: null
+  solution: solution
+  reasoning_traces: []
+  topic: problem_type
+  difficulty: null
+  source: source
+  row_id: null
+  retained_metadata: [question_type, problem_is_valid, solution_is_valid, synthetic]
+  answer_kind_rules:
+    - {field: question_type, values: [proof], kind: proof}
+    - {field: question_type, values: [MCQ], kind: choice}
+  answer_sentinels: {proof: proof, notfound: missing}
+license:
+  spdx: Apache-2.0
+  claim_source: "Hub cardData.license and card 'Licensing Information' at the pinned revision"
+  verified: true
+  noncommercial: false
+  share_alike: false
+  notes: ""
+size:
+  published_rows: {train: 896215}
+  rows_source: "datasets-server /info (partial=false); matches card source table total"
+  unique_questions: null
+  unique_questions_note: "Not measured. The card's source table counts problems per source; cross-source duplicates are unknown."
+  repo_bytes: 531363205
+  download_bytes: 531355727
+streaming:
+  status: expected
+  notes: "Three parquet shards; shard-level partial download and datasets streaming expected to work. Not exercised in Stage 1."
+exclusions:
+  - id: unverifiable_answer
+    field: answer
+    operator: in
+    values: [proof, notfound]
+    status: proposed
+    reason: "Card: 'proof' marks proof problems and 'notfound' marks missing answers; Math-Verify cannot grade either."
+  - id: invalid_problem
+    field: problem_is_valid
+    operator: not_in
+    values: ["Yes"]
+    status: proposed
+    reason: "datasets-server statistics: 30377 Incomplete, 5219 NaN, 1105 multi-problem, 158 not-a-problem rows."
+transformations:
+  - "Row identifier = row index within the pinned parquet ordering (no native id column)."
+  - "MCQ rows (146449) need an answer-format policy before Math-Verify grading."
+known_issues:
+  - "311660 rows are synthetic (synthetic=true), largely synthetic_math and orca_math."
+  - "Contains amc_aime (5872) and olympiad sources that can overlap MathArena and Omni-MATH; global deduplication with protected precedence is mandatory."
+  - "Hub lastModified 2026-01-29: content after the subject model's release; contamination direction unknown."
+unresolved:
+  - "Whether MCQ and synthetic rows are eligible for the candidate pool."

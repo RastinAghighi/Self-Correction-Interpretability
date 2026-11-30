@@ -1,0 +1,61 @@
+schema_version: 1
+id: mathscaleqa_2m
+display_name: MathScaleQA-2M (third-party reproduction)
+aliases: [mathscaleqa, mathscale]
+role: discovery
+protected: false
+protected_splits: []
+allow_classifier_training: true
+allow_hyperparameter_selection: true
+selection_status: locked
+adapter: hf_alpaca_prompt_completion
+source:
+  kind: huggingface
+  repo_id: fdqerq22ds/MathScaleQA-2M
+  revision: "47b0f2b552e32417a17e6bfed2837aaf8005d83b"
+  revision_verified_on: 2026-11-26
+  configs: [default]
+  splits: [train]
+  gated: false
+  data_files:
+    - {config: "default", split: train, pattern: "MathScaleQA-2M.jsonl", format: jsonl}
+  upstream_repositories: []
+fields:
+  question: prompt
+  answer: null
+  answer_extraction: "No answer column. The question sits inside an Alpaca template in 'prompt' ('### Instruction:' ... '### Response:'); the only answer is inside the GPT-3.5 generated 'completion'. Extraction rule is unverified."
+  solution: completion
+  reasoning_traces: []
+  topic: null
+  difficulty: null
+  source: null
+  row_id: null
+  retained_metadata: []
+license:
+  spdx: CC-BY-NC-4.0
+  claim_source: "Hub cardData.license at the pinned revision"
+  verified: true
+  noncommercial: true
+  share_alike: false
+  notes: "Non-commercial. Generated with the OpenAI GPT-3.5-0613 API; OpenAI terms may also bear on reuse. Archives of derived traces must respect NC terms."
+size:
+  published_rows: {train: 1999906}
+  rows_source: "datasets-server /info (partial=false)"
+  unique_questions: null
+  unique_questions_note: "Not measured; synthetic generation makes near-duplicates likely."
+  repo_bytes: 2196969350
+  download_bytes: 2196965166
+streaming:
+  status: expected
+  notes: "Single 2.2 GB JSONL. Line streaming is expected to work; there is no shard-level partial download."
+exclusions: []
+transformations:
+  - "Strip the Alpaca wrapper from 'prompt' to recover the question."
+  - "Derive a reference answer from 'completion' (model-generated; correctness not guaranteed)."
+known_issues:
+  - "Reference answers are GPT-3.5 outputs, so Math-Verify 'correctness' measures agreement with GPT-3.5, not ground truth."
+  - "The first row is the GSM8K train question about Natalia's clips: GSM8K-derived content is present. Protected-precedence dedup against GSM8K is mandatory."
+  - "Third-party reproduction of MathScale (arXiv 2403.02884), not an official release."
+eligibility_flags: [model_generated_reference]
+unresolved:
+  - "Reference-answer reliability policy for model-generated answers."

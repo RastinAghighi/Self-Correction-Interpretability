@@ -1,0 +1,27 @@
+schema_version: 1
+# Stage 4 generation configuration. Prompt templates are scientific content: any change gives a new template hash,
+# a new trace id and a new generation run (docs/RESEARCH_DECISIONS.md D-090).
+prompt_templates:
+  # DeepSeek-R1 usage recommendation for mathematics: no system prompt, the instruction inside the user turn, and
+  # the chat template's own generation prompt (which ends with "<｜Assistant｜><think>\n"). Nothing in it asks
+  # for reconsideration or correction (D-036).
+  deepseek_r1_math_v1:
+    status: provisional
+    system: null
+    user_template: "{question}\n\nPlease reason step by step, and put your final answer within \\boxed{}."
+  # Same text for the tiny test models (whose tokenizer uses the same chat-template structure).
+  tiny_test_v1:
+    status: test
+    system: null
+    user_template: "{question}\n\nPlease reason step by step, and put your final answer within \\boxed{}."
+model_templates:
+  deepseek_r1_distill_llama_8b: deepseek_r1_math_v1
+  tiny_llama_4l: tiny_test_v1
+  tiny_llama_32l: tiny_test_v1
+defaults:
+  base_seed: 0                   # per-trace seeds are derived from (base_seed, experiment, problem, sample index)
+  samples_per_question: 1        # research value OPEN (D-091); pilot/full require it explicitly
+  hf_batch_size: 1               # >1 shares one RNG seed across the batch (recorded as seed_scope: batch)
+  vllm_batch_size: 256           # requests handed to one LLM.generate call (vLLM schedules internally)
+  shard_size: 256
+  max_attempts: 3                # generation errors are retried at most this many times per trace

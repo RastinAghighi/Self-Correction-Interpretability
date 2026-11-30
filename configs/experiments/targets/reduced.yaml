@@ -1,0 +1,49 @@
+schema_version: 1
+# ALTERNATIVE (supported, not the default): reduced collection targets, one tenth of the active ones (D-066).
+# Select with SELFCORR_COLLECTION_TARGETS=reduced or Registry.load(..., collection_targets="reduced"). These are targets, not permission to
+# break duplicate-group isolation or to fabricate labels to meet quotas.
+status: locked
+num_discovery_experiments: 7
+initial_candidate_pool: 5000
+candidate_pool_expandable: true
+positive_classes:
+  - successful_correction
+class_targets:
+  successful_correction: 1000
+  error_without_correction: 500
+  directly_correct: 300
+  unsuccessful_correction: 200
+split_ratios:
+  train: 0.8
+  validation: 0.1
+  test: 0.1
+split_allocations:
+  successful_correction: {train: 800, validation: 100, test: 100}
+  error_without_correction: {train: 400, validation: 50, test: 50}
+  directly_correct: {train: 240, validation: 30, test: 30}
+  unsuccessful_correction: {train: 160, validation: 20, test: 20}
+split_grouping: duplicate_group
+# Cross-experiment totals stated in the specification. selfcorr.data.quotas recomputes and checks every value.
+expected_aggregate:
+  candidate_questions: 35000
+  positive_traces: 7000
+  negative_traces: 7000
+  labelled_traces: 14000
+  train_traces: 11200
+  validation_traces: 1400
+  test_traces: 1400
+  layer_classifiers_per_extraction_position: 224
+# PROVISIONAL (D-067): per-experiment probe training-set sizes for learning curves; each must fit within
+# the per-experiment train split (1,600 traces).
+learning_curve_train_sizes: [100, 200, 400, 800, 1200, 1600]
+preserve_all_traces: true
+# LOCKED list of protected evaluation datasets (D-007, D-010, D-012, D-013). The registry requires this list and
+# the datasets' own protected flags to agree exactly, so demoting an evaluation set to discovery needs a deliberate
+# change here as well as in its dataset file (and changes the recorded config digest).
+protected_evaluation_datasets:
+  - omni_math
+  - gsm8k
+  - math500
+  - matharena_final_answer
+  - lemma
+  - humanevalplus

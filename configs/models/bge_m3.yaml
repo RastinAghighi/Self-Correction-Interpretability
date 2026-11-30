@@ -1,0 +1,21 @@
+schema_version: 1
+id: bge_m3
+display_name: BAAI/bge-m3 (candidate semantic-dedup embedder)
+role: embedding
+hf_repo: BAAI/bge-m3
+revision: "5617a9f61b028005a4858fdac845db406aefb181"
+tokenizer_revision: "5617a9f61b028005a4858fdac845db406aefb181"
+revision_verified_on: 2026-11-26
+random_init: false
+license: mit
+license_notes: Hub card license field.
+architecture: null
+architecture_verified: false
+architecture_source: "Not inspected in Stage 1."
+parameters: null
+precision: fp32
+generation_defaults: null
+chat_template: null
+special_tokens: null
+notes:
+  - "Candidate only. Semantic deduplication method and thresholds are OPEN (D-008)."

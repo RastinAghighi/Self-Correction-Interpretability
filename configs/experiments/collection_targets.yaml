@@ -1,0 +1,49 @@
+schema_version: 1
+# LOCKED collection targets (docs/RESEARCH_DECISIONS.md, D-004 to D-006; restored 2026-11-28, D-066). The reduced
+# alternative is configs/experiments/targets/reduced.yaml (select with SELFCORR_COLLECTION_TARGETS=reduced). These are targets, not permission to
+# break duplicate-group isolation or to fabricate labels to meet quotas.
+status: locked
+num_discovery_experiments: 7
+initial_candidate_pool: 50000
+candidate_pool_expandable: true
+positive_classes:
+  - successful_correction
+class_targets:
+  successful_correction: 10000
+  error_without_correction: 5000
+  directly_correct: 3000
+  unsuccessful_correction: 2000
+split_ratios:
+  train: 0.8
+  validation: 0.1
+  test: 0.1
+split_allocations:
+  successful_correction: {train: 8000, validation: 1000, test: 1000}
+  error_without_correction: {train: 4000, validation: 500, test: 500}
+  directly_correct: {train: 2400, validation: 300, test: 300}
+  unsuccessful_correction: {train: 1600, validation: 200, test: 200}
+split_grouping: duplicate_group
+# Cross-experiment totals stated in the specification. selfcorr.data.quotas recomputes and checks every value.
+expected_aggregate:
+  candidate_questions: 350000
+  positive_traces: 70000
+  negative_traces: 70000
+  labelled_traces: 140000
+  train_traces: 112000
+  validation_traces: 14000
+  test_traces: 14000
+  layer_classifiers_per_extraction_position: 224
+# PROVISIONAL (D-067): per-experiment probe training-set sizes for learning curves; each must fit within
+# the per-experiment train split (16,000 traces).
+learning_curve_train_sizes: [500, 1000, 2000, 4000, 8000, 12000, 16000]
+preserve_all_traces: true
+# LOCKED list of protected evaluation datasets (D-007, D-010, D-012, D-013). The registry requires this list and
+# the datasets' own protected flags to agree exactly, so demoting an evaluation set to discovery needs a deliberate
+# change here as well as in its dataset file (and changes the recorded config digest).
+protected_evaluation_datasets:
+  - omni_math
+  - gsm8k
+  - math500
+  - matharena_final_answer
+  - lemma
+  - humanevalplus

@@ -1,0 +1,65 @@
+schema_version: 1
+id: deepscaler_difficulty
+display_name: DeepScaleR Difficulty
+aliases: [deepscaler]
+role: discovery
+protected: false
+protected_splits: []
+allow_classifier_training: true
+allow_hyperparameter_selection: true
+selection_status: locked
+adapter: hf_deepscaler_csv
+source:
+  kind: huggingface
+  repo_id: lime-nlp/DeepScaleR_Difficulty
+  revision: "1124ab7e991b3b3fd71a7aaf4f5a17aab1f3a6a5"
+  revision_verified_on: 2026-11-26
+  # Only the problem-level config. The "Response" config (Qwen2.5-Math-7B responses, ~17 GB CSV) is not needed.
+  configs: ["Difficulty Score"]
+  splits: [train]
+  gated: false
+  data_files:
+    - {config: "Difficulty Score", split: train, pattern: "Qwen2.5-Math-7B--deepscaler--difficulty.csv", format: csv}
+  upstream_repositories:
+    - url: https://github.com/uscnlp-lime/verl
+      commit: null
+      license: null
+fields:
+  question: problem
+  answer: ground_truth
+  answer_extraction: null
+  solution: null
+  reasoning_traces: []
+  topic: null
+  difficulty: solved_percentage
+  source: null
+  # Verified Stage 2: the CSV's index column header is the empty string; "Unnamed: 0" was pandas' display name.
+  row_id: ""
+  retained_metadata: []
+  difficulty_scale: "solved_percentage as published (card formula: 100 x (1 - successes/128) for Qwen2.5-Math-7B); direction of the column UNCONFIRMED"
+license:
+  spdx: MIT
+  claim_source: "Hub cardData.license at the pinned revision"
+  verified: true
+  noncommercial: false
+  share_alike: false
+  notes: "Derived from the DeepScaleR dataset; upstream source licenses not reviewed."
+size:
+  published_rows: {train: 40308}
+  rows_source: "datasets-server /info for config 'Difficulty Score' (reported partial at repo level)"
+  unique_questions: null
+  unique_questions_note: "Not measured."
+  repo_bytes: 17037120862
+  download_bytes: null
+streaming:
+  status: unverified
+  notes: "Single CSV per config. The Difficulty Score CSV must be fetched alone (hf_hub_download of one file) to avoid the 17 GB repo."
+exclusions: []
+transformations:
+  - "Card: difficulty = 100 x (1 - successes/128) for Qwen2.5-Math-7B at T=0.6, top_p=0.9, 4096 tokens. Column 'solved_percentage' needs its direction confirmed against that formula."
+known_issues:
+  - "Only 40308 problems: below the 50000 initial candidate pool target, and the pool cannot be expanded from this source."
+  - "VERIFIED at source level (Stage 1B): the upstream agentica-org/DeepScaleR-Preview-Dataset card (revision b6ae8c60f5c1f2b594e2140b91c49c9ad0949e29) lists AIME 1984-2023, AMC (pre-2023), the Omni-MATH dataset and the STILL dataset as sources. Row-level overlap with our protected Omni-MATH set is not yet measured; global dedup with protected precedence is mandatory."
+eligibility_flags: [upstream_contains_protected_source]
+unresolved:
+  - "Feasibility of the 50000-question pool for this experiment (D-004)."

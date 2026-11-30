@@ -1,0 +1,34 @@
+schema_version: 1
+id: pilot
+mode: pilot
+description: >-
+  Real research models on GPU, about 200 questions per discovery dataset, actual generation and annotation.
+  Used to measure correction yield, annotation reliability, throughput and the operational generation cap.
+  Requires explicit authorization and an explicit resource budget.
+device: cuda
+allow_research_weights: true
+allow_network: true
+allow_synthetic_data: false
+allow_mock_backends: false
+require_authorization: true
+authorization_flag: "--authorize-pilot"
+artifact_namespace: scientific
+subject_model: deepseek_r1_distill_llama_8b
+annotator_model: qwen3_32b
+annotation_backend: vllm
+generation_backend: vllm
+resource_limits:
+  max_questions_per_dataset: 200
+  # Pilot generation cap (initial). The operational cap is OPEN until the pilot measures truncation (D-020).
+  max_new_tokens: 32768
+  # Rendered chat prompt budget (subject tokens). Estimate pending pilot measurement; enforced by generation_context.
+  max_prompt_tokens: 4096
+  # Judge instructions + reference solution + structured response + judge reasoning. Estimate (D-055).
+  annotation_overhead_tokens: 8192
+  # Budgets are deliberately unset. The pilot gate refuses to run until the operator sets them.
+  max_wall_clock_hours: null
+  max_gpu_hours: null
+  max_storage_gb: null
+checkpointing: true
+resume_supported: true
+require_persistent_storage: true

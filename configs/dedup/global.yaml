@@ -1,0 +1,89 @@
+schema_version: 2
+# Global deduplication (Stage 3). Thresholds and the cross-experiment allocation policy are PROVISIONAL
+# (docs/RESEARCH_DECISIONS.md D-008 OPEN, D-068). The protected-precedence rule (D-013) is LOCKED and not configurable.
+# Any change to this file gives a new run id (all cached results of other runs are left untouched).
+status: provisional
+include_backup_discovery: true          # OpenMathReasoning is deduplicated too; it never counts towards completeness
+normalization:                          # exact-match key only
+  unicode: NFKC
+  lowercase: true
+  collapse_whitespace: true
+exact:
+  enabled: true
+minhash:                                # candidate retrieval only: every candidate goes to the judge
+  enabled: true
+  backend: datatrove                    # datatrove (official, pinned 0.10.1) | native (kept for comparison)
+  datatrove:
+    n_grams: 3                          # word/symbol 3-grams (DataTrove default 5 misses short problems entirely)
+    num_buckets: 14                     # DataTrove defaults: 14 x 8, seed 1
+    hashes_per_bucket: 8
+    seed: 1
+    hash_fc: sha1                       # no xxhash dependency
+    precision: 64
+    tokenizer: math_symbols             # words, numbers and each symbol as tokens (default English needs spaCy)
+    norm:                               # math-safe: DataTrove defaults would map all numbers to 0 and drop + - = ^
+      lowercase: true
+      norm_whitespace: true
+      remove_punctuation: false
+      norm_unicode_diacritics: false
+      norm_numbers: false
+      norm_weekdays: false
+      norm_monthnames: false
+  native:
+    shingle_chars: 5
+    num_perm: 128
+    bands: 32
+    jaccard_threshold: 0.75
+    max_bucket: 200
+    chunk_size: 50000
+semantic:                               # candidate retrieval only: every candidate goes to the judge
+  enabled: true
+  max_chars: 4000
+  chunk_size: 8192
+  top_k: 10
+  candidate_threshold: 0.85
+  embedding_model: BAAI/bge-m3
+  # Hub `main` of BAAI/bge-m3, commit 2024-07-03 ("Update MIRACL evaluation results"), license MIT. Resolved from Hub
+  # metadata only (model_info / list_repo_refs, 2026-11-28); weights not downloaded.
+  embedding_revision: 5617a9f61b028005a4858fdac845db406aefb181
+  # Exactly these files are downloaded at that revision and verified before loading (sizes, LFS sha256 or Git blob
+  # ids from Hub metadata). The revision publishes weights only as pickle (pytorch_model.bin); it is loaded with
+  # torch's weights-only unpickler (TORCH_FORCE_WEIGHTS_ONLY_LOAD=1, torch >= 2.6). The colbert/sparse heads (.pt)
+  # and the community ONNX export are not used. model.safetensors exists only on unmerged PR refs (unverified
+  # provenance) and is not approved.
+  embedding_files:
+    modules.json: {size: 349, git_sha1: 952a9b81c0bfd99800fabf352f69c7ccd46c5e43}
+    config_sentence_transformers.json: {size: 123, git_sha1: 1fba91c78a6c8e17227058ab6d4d3acb5d8630a9}
+    sentence_bert_config.json: {size: 54, git_sha1: 0140ba1eac83a3c9b857d64baba91969d988624b}
+    1_Pooling/config.json: {size: 191, git_sha1: 9bd85925f325e25246d94c4918dc02ab98f2a1b7}
+    config.json: {size: 687, git_sha1: e6eda1c72da8f9dc30fdd9b69c73d35af3b7a7ad}
+    tokenizer_config.json: {size: 444, git_sha1: dc69ac559dcba2694012009aaa108c614541789a}
+    special_tokens_map.json: {size: 964, git_sha1: b1879d702821e753ffe4245048eee415d54a9385}
+    tokenizer.json: {size: 17098108, sha256: 21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08}
+    sentencepiece.bpe.model: {size: 5069051, sha256: cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865}
+    pytorch_model.bin: {size: 2271145830, sha256: b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38}
+verification:
+  # null = every MinHash/semantic candidate is decided by the equivalence judge (required for a final release).
+  minhash_auto_accept: null
+  semantic_auto_accept: null
+  # Infrastructure runs only (no judge, or an unparseable verdict): protected pairs count as duplicates.
+  unverified_policy:
+    protected_pair: duplicate
+    discovery_pair: distinct
+# Within one discovery dataset: keep_one keeps a single representative per duplicate cluster (lowest problem id);
+# group keeps every member under one duplicate_group_id (same research split).
+within_dataset: keep_one
+# Cross-experiment allocation: a cluster spanning several discovery datasets is kept only by the first dataset in
+# this list. Datasets still blocked (Big-Math, Reasoning Gym) and the backup come last, so adding them later never
+# removes problems from datasets that were already cleaned.
+allocation_priority:
+  - s1_full59k
+  - deepscaler_difficulty
+  - deepmath_103k
+  - numinamath_1_5
+  - mathscaleqa_2m
+  - big_math_rl_verified
+  - reasoning_gym
+  - openmathreasoning
+split_salt: selfcorr-split-v1
+shard_size: 5000

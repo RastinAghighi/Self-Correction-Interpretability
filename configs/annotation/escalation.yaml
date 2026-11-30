@@ -1,0 +1,16 @@
+schema_version: 1
+# Development escalation policy (D-128). Threshold-based triggers stay disabled until a reviewed threshold exists;
+# the random audit rate is unset (readiness blocker). Majority voting is not a supported resolution.
+policy_id: escalation-dev-v1
+triggers:
+  invalid_response:         {enabled: true,  route: human_review}
+  unresolved_evidence:      {enabled: true,  route: human_review}
+  mathematical_uncertainty: {enabled: true,  route: human_review}
+  verifier_disagreement:    {enabled: true,  route: specialized_judge}
+  multiple_interpretations: {enabled: false, route: human_review, threshold: null}
+  context_overflow:         {enabled: true,  route: human_review}
+  rare_category:            {enabled: true,  route: frontier_manual}
+  abstention:               {enabled: true,  route: human_review}
+rare_kinds: [harmful_revision, implicit_recognition, successful_alternative_recovery, partial_recovery]
+random_audit_rate: null
+audit_seed: 0

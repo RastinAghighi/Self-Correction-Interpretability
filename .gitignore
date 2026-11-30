@@ -1,0 +1,86 @@
+# ---------------------------------------------------------------------------------------------------------------
+# Never commit: weights, datasets, activations, run outputs, caches, credentials. tests/unit/test_repo_hygiene.py
+# checks that these patterns stay present.
+# ---------------------------------------------------------------------------------------------------------------
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+.venv-*/
+venv/
+env/
+.conda/
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+.netrc
+.huggingface/
+hf_token*
+
+# Experiment outputs and artifact roots (scientific and test namespaces).
+# Root-anchored on purpose: an unanchored "data/" or "models/" would also ignore src/selfcorr/data/ and
+# configs/models/ (tests/unit/test_repo_hygiene.py guards against this).
+/artifacts/
+/outputs/
+/runs/
+wandb/
+optuna*.db
+
+# Downloaded datasets and model caches
+/data/
+/datasets_cache/
+/hf_cache/
+.cache/
+/models/
+
+# Model weights and tensors
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.gguf
+*.onnx
+
+# Activations and large arrays
+*.npy
+*.npz
+*.zarr/
+*.h5
+*.hdf5
+*.memmap
+
+# Bulk data files (configs are YAML; small hand-written fixtures live under tests/fixtures and are JSON/JSONL)
+*.parquet
+*.arrow
+*.csv.gz
+
+# Local third-party audit checkouts (only README/notices under third_party/ are tracked)
+third_party/_checkouts/
+
+# Temporary files
+*.tmp
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# IDEs
+.idea/
+.vscode/

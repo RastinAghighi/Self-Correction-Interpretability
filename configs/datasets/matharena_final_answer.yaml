@@ -1,0 +1,62 @@
+schema_version: 1
+id: matharena_final_answer
+display_name: MathArena final-answer competitions
+aliases: [matharena]
+role: steering_eval
+protected: true
+protected_splits: [train]
+allow_classifier_training: false
+allow_hyperparameter_selection: false
+selection_status: locked
+adapter: hf_qa
+source:
+  kind: huggingface
+  repo_id: MathArena/final_answer_comps
+  revision: "b37225dbec00229f4ea00c15dc87ca49027c0199"
+  revision_verified_on: 2026-11-26
+  configs: [default]
+  # The only published split is named "train" although the data is an evaluation set.
+  splits: [train]
+  gated: false
+  data_files:
+    - {config: "default", split: train, pattern: "data/train-*.parquet", format: parquet}
+  upstream_repositories:
+    - url: https://github.com/eth-sri/matharena
+      commit: "d98156fa67822629b7554faabeeea5682f4ad0ca"
+      license: MIT
+fields:
+  question: problem
+  answer: answer
+  answer_extraction: null
+  solution: null
+  reasoning_traces: []
+  topic: problem_type
+  difficulty: null
+  source: competition
+  row_id: problem_idx
+  retained_metadata: [source]
+  row_id_fields: [competition, problem_idx]
+license:
+  spdx: CC-BY-NC-SA-4.0
+  claim_source: "Hub cardData.license and card 'Licensing Information' at the pinned revision"
+  verified: true
+  noncommercial: true
+  share_alike: true
+  notes: "Non-commercial, share-alike. Derived artifacts that embed problems inherit these terms."
+size:
+  published_rows: {train: 139}
+  rows_source: "datasets-server /info (partial=false)"
+  unique_questions: null
+  unique_questions_note: "Not measured."
+  repo_bytes: 39450
+  download_bytes: 34751
+streaming:
+  status: expected
+  notes: "Tiny; download in full."
+exclusions: []
+transformations:
+  - "problem_idx is unique only within a competition; the row id must combine competition and problem_idx."
+known_issues:
+  - "Card: AIME 2025, HMMT 2025, CMIMC 2025, BRUMO 2025, Apex 2025. Mostly after the subject model's January 2025 release, but discovery datasets updated later (e.g. NuminaMath-1.5 amc_aime) could contain them."
+  - "Only 139 problems: low statistical power for steering effects (D-026)."
+unresolved: []

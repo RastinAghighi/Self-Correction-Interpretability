@@ -1,0 +1,12 @@
+schema_version: 1
+# Production annotation selections (Stage 5C readiness, D-130). Every value is deliberately unset (null): the
+# readiness gates block production annotation until each is chosen through the recorded, reviewed protocol
+# (development selection -> freeze manifest -> independent acceptance). Do not fill in without a decision.
+judge: null                    # D-011 / D-105
+architecture: null             # unified | verifier_plus_behavior | multi_stage (D-124)
+strategy: null                 # full_trace | contextual_segmented | hybrid (D-055, D-103, D-125)
+reference_condition: null      # D-101
+acceptance_thresholds: null    # class-specific criteria (D-019)
+escalation_thresholds: null    # D-128
+random_audit_rate: null        # D-128
+freeze_manifest_id: null       # D-123

@@ -1,0 +1,19 @@
+schema_version: 1
+# Externally performed validations that offline tests cannot establish (D-130). Status: passed | failed | not_run.
+# Update only with a dated reference to the report that documents the run; synthetic tests never count.
+validations:
+  deepseek_tokenizer_parity: {status: passed, date: 2026-11-30, reference: docs/STAGE_05A_REPORT.md#10}
+  vllm_detokenization_parity: {status: not_run, date: null, reference: null}
+  real_deepseek_gpu_generation: {status: not_run, date: null, reference: null}
+  pretrained_replay_parity: {status: not_run, date: null, reference: null}
+  global_dedup_final_release: {status: not_run, date: null, reference: null}
+  external_resource_samples: {status: passed, date: 2026-11-30, reference: docs/STAGE_05B_REPORT.md#7}
+  human_calibration_round: {status: not_run, date: null, reference: null}
+  human_adjudication: {status: not_run, date: null, reference: null}
+  annotation_tool_browser_usability: {status: not_run, date: null, reference: null}   # human use; not established
+  annotation_tool_headless_scripted_check: {status: passed, date: 2026-11-30, reference: docs/STAGE_05C_REPORT.md}  # not usability
+  label_studio_pilot_export: {status: not_run, date: null, reference: null}
+  judge_development_benchmark: {status: not_run, date: null, reference: null}
+  independent_acceptance: {status: not_run, date: null, reference: null}
+  long_context_strategy_vs_human: {status: not_run, date: null, reference: null}
+  gpu_judge_deployment: {status: not_run, date: null, reference: null}

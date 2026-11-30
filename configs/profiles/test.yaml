@@ -1,0 +1,29 @@
+schema_version: 1
+id: test
+mode: test
+description: >-
+  CPU-only infrastructure testing with tiny randomly initialized models, scripted generation, mock annotation and
+  small real subsets or local fixtures. Every output lives in the "test" artifact namespace and is marked
+  synthetic or test-only.
+device: cpu
+allow_research_weights: false
+allow_network: false
+allow_synthetic_data: true
+allow_mock_backends: true
+require_authorization: false
+authorization_flag: null
+artifact_namespace: test
+subject_model: tiny_llama_4l
+annotator_model: null
+annotation_backend: mock
+generation_backend: scripted_fixture
+resource_limits:
+  max_questions_per_dataset: 8
+  max_new_tokens: 128             # fits every scripted fixture except the deliberate truncation fixture
+  max_prompt_tokens: 256
+  max_wall_clock_hours: 0.25
+  max_gpu_hours: 0
+  max_storage_gb: 1
+checkpointing: false
+resume_supported: false
+require_persistent_storage: false

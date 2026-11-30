@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reasoning Annotation Tool</title>
+<style>
+:root { --bg:#fbfbf8; --fg:#1d1d1b; --muted:#6b6b66; --line:#d9d8d2; --panel:#ffffff; --accent:#2f5d8a;
+        --err:#a3271b; --warn:#8a5a00; --mark:#ffe58a; --mark2:#bfe3ff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#1b1c1e; --fg:#ececea; --muted:#a3a39d;
+  --line:#3a3b3e; --panel:#242528; --accent:#8db8e2; --err:#ff8a7a; --warn:#f1c165; --mark:#6b5a12; --mark2:#1e4a6b; } }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; }
+header { padding:10px 16px; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+header .mode { font-weight:600; color:var(--accent); }
+main { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:16px; padding:16px; }
+@media (max-width:900px) { main { grid-template-columns:1fr; } }
+section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:12px; }
+h2 { font-size:14px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 8px; }
+.seg { display:flex; gap:8px; padding:4px 2px; border-bottom:1px dotted var(--line); }
+.segno { color:var(--muted); font-variant-numeric:tabular-nums; min-width:3.2em; user-select:none; }
+.segtext { white-space:pre-wrap; flex:1; }
+mark { background:var(--mark); color:inherit; } mark.other { background:var(--mark2); }
+.ev { border:1px solid var(--line); border-radius:6px; padding:6px 8px; margin:4px 0; cursor:pointer; }
+.ev.sel { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+.row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:4px 0; }
+button { font:inherit; padding:4px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--fg); cursor:pointer; }
+button.primary { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+button:disabled { opacity:.45; cursor:not-allowed; }
+select, input[type=text], textarea { font:inherit; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:3px 6px; max-width:100%; }
+textarea { width:100%; min-height:3em; box-sizing:border-box; }
+.errs li { color:var(--err); } .warns li { color:var(--warn); } .ok { color:var(--accent); }
+.q { font-family:ui-monospace, monospace; font-size:13px; }
+.muted { color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="mode" id="mode"></span>
+  <label>Task <select id="taskSel"></select></label>
+  <span class="muted" id="progress"></span>
+  <span class="muted" id="saved"></span>
+</header>
+<main>
+  <div>
+    <section><h2>Problem</h2><div id="problem" class="segtext"></div></section>
+    <section id="refBox" hidden><h2>Reference (shown under this task's condition)</h2><div id="reference" class="segtext"></div></section>
+    <section><h2>Reasoning trace: select text inside one segment, then “Add quote”</h2><div id="segments"></div></section>
+    <section id="othersBox" hidden><h2>Independent submissions (adjudication only)</h2><div id="others"></div></section>
+  </div>
+  <div>
+    <section>
+      <h2>Events</h2>
+      <div class="row"><button id="newEv">New event</button><button id="addQuote" class="primary">Add quote from selection</button>
+        <label><input type="checkbox" id="abstain"> Abstain</label></div>
+      <div id="abstainBox" hidden><textarea id="abstainReason" placeholder="Reason for abstaining"></textarea></div>
+      <div id="events"></div>
+    </section>
+    <section id="editor" hidden>
+      <h2>Selected event</h2>
+      <div class="row"><b id="edId"></b>
+        <select id="edKind"></select>
+        <select id="edCommit"><option value="">(commitment)</option><option>committed</option><option>exploratory</option><option>uncertain</option></select>
+        <label><input type="checkbox" id="edUnsure"> annotator uncertain</label>
+        <button id="delEv">Delete</button></div>
+      <div id="edQuotes"></div>
+      <textarea id="edRationale" placeholder="Rationale / mathematical justification"></textarea>
+    </section>
+    <section>
+      <h2>Relations</h2>
+      <div class="row"><select id="relSrc"></select><select id="relKind"></select><select id="relTgt"></select><button id="addRel">Add</button></div>
+      <div id="rels"></div>
+    </section>
+    <section id="resBox" hidden><h2>Resolutions (adjudication)</h2><div id="resolutions"></div></section>
+    <section>
+      <h2>Comments</h2><textarea id="comments" placeholder="Optional comments, rubric feedback"></textarea>
+    </section>
+    <section>
+      <h2>Validation</h2><div id="validation"></div>
+      <div class="row">
+        <button id="saveDraft">Save draft</button><button id="dlDraft">Download draft</button>
+        <label class="muted">Load draft <input type="file" id="loadDraft" accept=".json"></label>
+        <button id="export" class="primary">Export response</button></div>
+      <p class="muted">Drafts are kept in this browser (local storage) and can be downloaded. The exported file is
+        validated again against the full contracts when it is imported.</p>
+    </section>
+  </div>
+</main>
+<script>/*__CORE_JS__*/</script>
+<script>
+var DATA = /*__TOOL_DATA__*/null;
+(function () {
+  "use strict";
+  var C = window.AnnotCore, R = DATA.rules, tasks = DATA.tasks, adj = DATA.mode === "adjudicate";
+  var idx = 0, sel = null, S = {}, timers = {}, lastSel = null;
+  var $ = function (id) { return document.getElementById(id); };
+  function key(t) { return "annot-draft:" + DATA.participant_id + ":" + t.task_id; }
+  function fresh(t) {
+    var base = { events: [], relations: [], flags: [], comments: "", abstain: false, abstain_reason: "", started_at: null,
+                 active_seconds: 0, resolutions: {} };
+    if (adj && DATA.packet && DATA.packet.submissions.length) {
+      var o = JSON.parse(JSON.stringify(DATA.packet.submissions[0].output));
+      base.events = o.events || []; base.relations = o.relations || [];
+    }
+    return base;
+  }
+  function load(t) {
+    if (S[t.task_id]) { return S[t.task_id]; }
+    var st = null;
+    try { st = JSON.parse(localStorage.getItem(key(t)) || "null"); } catch (e) { st = null; }
+    S[t.task_id] = st || fresh(t);
+    return S[t.task_id];
+  }
+  function task() { return tasks[idx]; }
+  function st() { return load(task()); }
+  function touch() { var s = st(); if (!s.started_at) { s.started_at = new Date().toISOString(); } render(); }
+  setInterval(function () { if (document.visibilityState === "visible" && tasks.length) { st().active_seconds += 5; } }, 5000);
+
+  function el(tag, text, cls) { var e = document.createElement(tag); if (text !== undefined) { e.textContent = text; } if (cls) { e.className = cls; } return e; }
+  function option(sel_, value, label) { var o = el("option", label || value); o.value = value; sel_.appendChild(o); }
+
+  function renderSegments() {
+    var t = task(), box = $("segments"); box.textContent = "";
+    var ev = sel && st().events.filter(function (e) { return e.id === sel; })[0];
+    t.segments.forEach(function (sg, i) {
+      var row = el("div", undefined, "seg"), no = el("span", "[" + i + "]", "segno"), tx = el("span", undefined, "segtext");
+      tx.dataset.seg = i;
+      var marks = [];
+      (ev ? (ev.evidence || []) : []).forEach(function (q) {
+        if (q.segment !== i) { return; }
+        var pos = C.occurrences(sg.text, q.quote), at = pos[q.occurrence === null || q.occurrence === undefined ? 0 : q.occurrence];
+        if (at !== undefined) { marks.push([at, at + q.quote.length]); }
+      });
+      marks.sort(function (a, b) { return a[0] - b[0]; });
+      var p = 0;
+      marks.forEach(function (m) { if (m[0] < p) { return; } tx.appendChild(document.createTextNode(sg.text.slice(p, m[0]))); tx.appendChild(el("mark", sg.text.slice(m[0], m[1]))); p = m[1]; });
+      tx.appendChild(document.createTextNode(sg.text.slice(p)));
+      row.appendChild(no); row.appendChild(tx); box.appendChild(row);
+    });
+  }
+  document.addEventListener("selectionchange", function () {
+    var s = window.getSelection();
+    if (!s || s.rangeCount === 0 || s.isCollapsed) { return; }
+    var r = s.getRangeAt(0), a = r.startContainer.parentElement && r.startContainer.parentElement.closest(".segtext"),
+        b = r.endContainer.parentElement && r.endContainer.parentElement.closest(".segtext");
+    if (!a || a !== b || a.dataset.seg === undefined) { lastSel = null; return; }
+    var pre = document.createRange(); pre.selectNodeContents(a); pre.setEnd(r.startContainer, r.startOffset);
+    var start = pre.toString().length;
+    lastSel = { seg: Number(a.dataset.seg), start: start, end: start + r.toString().length };
+  });
+
+  function renderEvents() {
+    var box = $("events"); box.textContent = "";
+    st().events.forEach(function (e) {
+      var d = el("div", undefined, "ev" + (e.id === sel ? " sel" : ""));
+      d.appendChild(el("b", e.id + " ")); d.appendChild(el("span", e.kind + (e.commitment ? " (" + e.commitment + ")" : "")));
+      d.appendChild(el("div", (e.evidence || []).map(function (q) { return "[" + q.segment + "] " + q.quote; }).join("  |  "), "q muted"));
+      d.onclick = function () { sel = e.id; render(); };
+      box.appendChild(d);
+    });
+    var ed = $("editor"), e = st().events.filter(function (x) { return x.id === sel; })[0];
+    ed.hidden = !e || st().abstain;
+    if (!e) { return; }
+    $("edId").textContent = e.id; $("edKind").value = e.kind; $("edCommit").value = e.commitment || "";
+    $("edCommit").disabled = R.validity_kinds.indexOf(e.kind) < 0;
+    $("edUnsure").checked = st().flags.some(function (f) { return f.event_id === e.id; });
+    $("edRationale").value = e.rationale || "";
+    var qb = $("edQuotes"); qb.textContent = "";
+    (e.evidence || []).forEach(function (q, i) {
+      var row = el("div", undefined, "row");
+      row.appendChild(el("span", "[" + q.segment + "] " + JSON.stringify(q.quote) + (q.occurrence !== null && q.occurrence !== undefined ? " #" + q.occurrence : ""), "q"));
+      var conf = el("button", e.confirmed_by === i ? "confirming ✓" : "mark confirming");
+      conf.onclick = function () { e.confirmed_by = e.confirmed_by === i ? null : i; touch(); };
+      var on = el("button", "use as onset");
+      on.onclick = function () { e.onset_from = e.evidence.splice(i, 1)[0]; if (e.confirmed_by !== null && e.confirmed_by >= e.evidence.length) { e.confirmed_by = null; } touch(); };
+      var rm = el("button", "remove");
+      rm.onclick = function () { e.evidence.splice(i, 1); e.confirmed_by = null; touch(); };
+      row.appendChild(conf); row.appendChild(on); row.appendChild(rm); qb.appendChild(row);
+    });
+    if (e.onset_from) {
+      var row = el("div", undefined, "row"); row.appendChild(el("span", "onset from [" + e.onset_from.segment + "] " + JSON.stringify(e.onset_from.quote), "q muted"));
+      var x = el("button", "clear onset"); x.onclick = function () { e.onset_from = null; touch(); }; row.appendChild(x); qb.appendChild(row);
+    }
+  }
+  function renderRelations() {
+    var ids = st().events.map(function (e) { return e.id; });
+    ["relSrc", "relTgt"].forEach(function (s) { var cur = $(s).value; $(s).textContent = ""; ids.forEach(function (i) { option($(s), i); }); if (ids.indexOf(cur) >= 0) { $(s).value = cur; } });
+    var box = $("rels"); box.textContent = "";
+    st().relations.forEach(function (r, i) {
+      var row = el("div", undefined, "row"); row.appendChild(el("span", r.source + " —" + r.kind + "→ " + r.target, "q"));
+      var rm = el("button", "remove"); rm.onclick = function () { st().relations.splice(i, 1); touch(); }; row.appendChild(rm); box.appendChild(row);
+    });
+  }
+  function renderOthers() {
+    if (!adj) { return; }
+    $("othersBox").hidden = false; $("resBox").hidden = false;
+    var box = $("others"); box.textContent = "";
+    DATA.packet.submissions.forEach(function (s) {
+      var d = el("div"); d.appendChild(el("b", s.participant_id + " (" + s.submission_id + ")"));
+      ((s.output && s.output.events) || []).forEach(function (e) { d.appendChild(el("div", e.id + " " + e.kind + ": " + (e.evidence || []).map(function (q) { return "[" + q.segment + "] " + q.quote; }).join(" | "), "q")); });
+      ((s.output && s.output.relations) || []).forEach(function (r) { d.appendChild(el("div", r.source + " —" + r.kind + "→ " + r.target, "q muted")); });
+      box.appendChild(d);
+    });
+    var rb = $("resolutions"); rb.textContent = "";
+    DATA.packet.disagreements.forEach(function (d) {
+      var res = st().resolutions[d.disagreement_id] = st().resolutions[d.disagreement_id] || { disagreement_id: d.disagreement_id, decision: "unresolved", adopted_submission_id: null, reviewer_comment: "", mathematical_justification: "" };
+      var w = el("div", undefined, "ev"); w.appendChild(el("div", d.disagreement_id + " · " + d.category + ": " + d.detail));
+      var dec = el("select"); ["unresolved", "adopt_one", "merge", "new_judgement", "mark_uncertain"].forEach(function (v) { option(dec, v); }); dec.value = res.decision;
+      var ad = el("select"); option(ad, "", "(adopted submission)"); DATA.packet.submissions.forEach(function (s) { option(ad, s.submission_id, s.participant_id); }); ad.value = res.adopted_submission_id || "";
+      var j = el("textarea"); j.placeholder = "Mathematical justification (required unless unresolved)"; j.value = res.mathematical_justification;
+      var c = el("textarea"); c.placeholder = "Reviewer comment"; c.value = res.reviewer_comment;
+      dec.onchange = function () { res.decision = dec.value; touch(); }; ad.onchange = function () { res.adopted_submission_id = ad.value || null; touch(); };
+      j.oninput = function () { res.mathematical_justification = j.value; }; j.onchange = touch; c.oninput = function () { res.reviewer_comment = c.value; };
+      w.appendChild(dec); w.appendChild(ad); w.appendChild(j); w.appendChild(c); rb.appendChild(w);
+    });
+  }
+  function currentOutput() {
+    var s = st();
+    return C.buildResponse(task(), DATA.participant_id, s, { started_at: s.started_at, submitted_at: new Date().toISOString(), active_seconds: s.active_seconds }).output;
+  }
+  function renderValidation() {
+    var s = st(), v = C.validate(task(), currentOutput(), R, s.abstain ? [] : s.flags), box = $("validation"); box.textContent = "";
+    if (adj) {
+      Object.keys(s.resolutions).forEach(function (k) { var r = s.resolutions[k];
+        if (r.decision !== "unresolved" && !r.mathematical_justification.trim()) { v.errors.push(k + ": justification required"); }
+        if ((r.decision === "adopt_one") !== !!r.adopted_submission_id) { v.errors.push(k + ": choose the adopted submission exactly for 'adopt_one'"); } });
+    }
+    if (!v.errors.length) { box.appendChild(el("div", "No contract errors found in the browser check.", "ok")); }
+    var ul = el("ul", undefined, "errs"); v.errors.forEach(function (m) { ul.appendChild(el("li", m)); }); box.appendChild(ul);
+    var wl = el("ul", undefined, "warns"); v.warnings.forEach(function (m) { wl.appendChild(el("li", m)); }); box.appendChild(wl);
+    $("export").disabled = v.errors.length > 0;
+  }
+  function render() {
+    var t = task(), s = st();
+    $("mode").textContent = adj ? "Adjudication (independent submissions complete)" : "Independent annotation: other annotations are hidden";
+    $("progress").textContent = (idx + 1) + " / " + tasks.length + " · rubric " + t.rubric_version;
+    $("problem").textContent = t.problem;
+    var ref = t.reference || {}, keys = Object.keys(ref);
+    $("refBox").hidden = !keys.length; $("reference").textContent = keys.map(function (k) { return k + ": " + ref[k]; }).join("\n");
+    $("abstain").checked = s.abstain; $("abstainBox").hidden = !s.abstain; $("abstainReason").value = s.abstain_reason; $("comments").value = s.comments;
+    renderSegments(); renderEvents(); renderRelations(); renderOthers(); renderValidation();
+  }
+
+  // static controls
+  tasks.forEach(function (t, i) { option($("taskSel"), String(i), (i + 1) + ". " + t.task_id.slice(0, 14)); });
+  $("taskSel").onchange = function () { idx = Number(this.value); sel = null; render(); };
+  var groups = { validity: R.validity_kinds, behaviour: R.behavior_kinds, outcome: R.outcome_kinds };
+  Object.keys(groups).forEach(function (g) { var og = document.createElement("optgroup"); og.label = g; groups[g].forEach(function (k) { option(og, k); }); $("edKind").appendChild(og); });
+  R.relation_kinds.forEach(function (k) { option($("relKind"), k); });
+  $("newEv").onclick = function () { var s = st(), id = C.nextEventId(s.events); s.events.push({ id: id, kind: "original_error", commitment: "committed", evidence: [], onset_from: null, confirmed_by: null, error_category: null, confidence: null, rationale: "" }); sel = id; touch(); };
+  $("addQuote").onclick = function () {
+    var e = st().events.filter(function (x) { return x.id === sel; })[0];
+    if (!e) { alert("Select or create an event first."); return; }
+    if (!lastSel) { alert("Select text inside a single segment first."); return; }
+    try { e.evidence.push(C.quoteFromSelection(task().segments, lastSel.seg, lastSel.start, lastSel.end)); } catch (err) { alert(err.message); }
+    touch();
+  };
+  $("edKind").onchange = function () { var e = st().events.filter(function (x) { return x.id === sel; })[0]; e.kind = this.value; e.commitment = R.validity_kinds.indexOf(e.kind) >= 0 ? (e.commitment || "committed") : null; touch(); };
+  $("edCommit").onchange = function () { var e = st().events.filter(function (x) { return x.id === sel; })[0]; e.commitment = this.value || null; touch(); };
+  $("edRationale").oninput = function () { var e = st().events.filter(function (x) { return x.id === sel; })[0]; e.rationale = this.value; };
+  $("edUnsure").onchange = function () { var s = st(); s.flags = s.flags.filter(function (f) { return f.event_id !== sel; }); if (this.checked) { s.flags.push({ event_id: sel, code: "annotator_uncertain", detail: "" }); } touch(); };
+  $("delEv").onclick = function () { var s = st(); s.events = s.events.filter(function (e) { return e.id !== sel; }); s.relations = s.relations.filter(function (r) { return r.source !== sel && r.target !== sel; }); s.flags = s.flags.filter(function (f) { return f.event_id !== sel; }); sel = null; touch(); };
+  $("addRel").onclick = function () { var r = { source: $("relSrc").value, kind: $("relKind").value, target: $("relTgt").value }; if (r.source && r.target) { st().relations.push(r); touch(); } };
+  $("abstain").onchange = function () { st().abstain = this.checked; touch(); };
+  $("abstainReason").oninput = function () { st().abstain_reason = this.value; }; $("abstainReason").onchange = touch;
+  $("comments").oninput = function () { st().comments = this.value; };
+  function download(name, obj) { var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" })); a.download = name; a.click(); }
+  $("saveDraft").onclick = function () { try { localStorage.setItem(key(task()), JSON.stringify(st())); $("saved").textContent = "draft saved " + new Date().toLocaleTimeString(); } catch (e) { $("saved").textContent = "browser storage unavailable: download the draft instead"; } };
+  $("dlDraft").onclick = function () { download("draft_" + task().task_id + ".json", { task_id: task().task_id, participant_id: DATA.participant_id, state: st() }); };
+  $("loadDraft").onchange = function () { var f = this.files[0]; if (!f) { return; } f.text().then(function (txt) { var d = JSON.parse(txt); var i = tasks.findIndex(function (t) { return t.task_id === d.task_id; }); if (i < 0 || d.participant_id !== DATA.participant_id) { alert("Draft belongs to another task or participant."); return; } S[d.task_id] = d.state; idx = i; $("taskSel").value = String(i); render(); }); };
+  $("export").onclick = function () {
+    var s = st(), t = task(), now = new Date().toISOString();
+    if (adj) {
+      download("adjudication_" + DATA.packet.subject_id + ".json", { subject_id: DATA.packet.subject_id, adjudicator_id: DATA.participant_id,
+        resolutions: Object.keys(s.resolutions).map(function (k) { return s.resolutions[k]; }),
+        adjudicated_output: s.abstain ? null : currentOutput(), started_at: s.started_at, completed_at: now, active_seconds: s.active_seconds });
+    } else {
+      download("response_" + t.task_id + ".json", C.buildResponse(t, DATA.participant_id, s, { started_at: s.started_at, submitted_at: now, active_seconds: s.active_seconds }));
+    }
+  };
+  if (tasks.length) { render(); } else { document.body.textContent = "No tasks in this file."; }
+})();
+</script>
+</body>
+</html>

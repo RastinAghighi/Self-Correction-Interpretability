@@ -1,0 +1,40 @@
+schema_version: 1
+# Stage 5B human-validation configuration (docs/ANNOTATION_METHODOLOGY.md §7, docs/STAGE_05B_REPORT.md).
+# Every number here is a provisional PLANNING value, not a statistical sufficiency claim and not an acceptance
+# threshold (D-019 stays OPEN). Participants are pseudonymous (P01 ...); names never enter records.
+rubric_version: rubric-dev-v2                       # docs/rubrics/rubric-dev-v2.md (not yet human-validated)
+
+assignment:                                         # D-115; illustrative seven-participant allocation
+  participants: 7
+  planning_budget_per_participant: 200              # provisional planning budget only
+  seed: 20261130
+  purposes:
+    calibration:      {mode: shared, per_participant: 20}
+    reliability:      {mode: shared, per_participant: 20}
+    development:      {mode: paired, per_participant: 40}
+    acceptance:       {mode: paired, per_participant: 100}
+    rare_event_audit: {mode: paired, per_participant: 20}
+  # With 7 participants: 1,400 assignments; unique traces 20 + 20 + 140 + 350 + 70 = 600.
+
+task:
+  reference_condition: reference_free               # D-101 production condition OPEN; tasks follow the run's choice
+
+screening:                                          # D-113; candidate-selection signals, never labels
+  version: candidate-screening-v1
+  long_distance_chars: 2000                         # candidate threshold for "long-distance correction" (provisional)
+  exploration_window_chars: 400
+  symbolic_checks: true
+
+sampling:                                           # D-114
+  natural_distribution: {design: stratified_random, seed: 1}
+  rare_event_enrichment: {seed: 2}
+  active_development: {seed: 3, pool_factor: 4}
+
+external_roles:                                     # D-112
+  policy_id: external-roles-v1
+  salt: selfcorr-external-roles-v1
+  fractions: {calibration: 0.2, judge_development: 0.4, independent_evaluation: 0.4}
+  reserved: {processbench: independent_evaluation}
+  protected_overlap: exclude                        # conservative provisional choice (D-112 OPEN part)
+  allowed_domains: [math]
+  calibration_requires_human: true

@@ -1,0 +1,33 @@
+schema_version: 1
+id: full
+mode: full
+description: >-
+  Full configured candidate pools and quotas on GPU with checkpointing, resumption, a shared job queue and
+  persistent storage. Requires explicit authorization naming the experiment and an explicit resource budget.
+device: cuda
+allow_research_weights: true
+allow_network: true
+allow_synthetic_data: false
+allow_mock_backends: false
+require_authorization: true
+authorization_flag: "--authorize-full"
+artifact_namespace: scientific
+subject_model: deepseek_r1_distill_llama_8b
+annotator_model: qwen3_32b
+annotation_backend: vllm
+generation_backend: vllm
+resource_limits:
+  # null = the full configured candidate pool (configs/experiments/collection_targets.yaml)
+  max_questions_per_dataset: null
+  # Must be replaced by the operational cap chosen after the pilot (D-020).
+  max_new_tokens: 32768
+  # Rendered chat prompt budget (subject tokens). Estimate pending pilot measurement; enforced by generation_context.
+  max_prompt_tokens: 4096
+  # Judge instructions + reference solution + structured response + judge reasoning. Estimate (D-055).
+  annotation_overhead_tokens: 8192
+  max_wall_clock_hours: null
+  max_gpu_hours: null
+  max_storage_gb: null
+checkpointing: true
+resume_supported: true
+require_persistent_storage: true

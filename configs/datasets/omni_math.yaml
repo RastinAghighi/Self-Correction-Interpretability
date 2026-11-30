@@ -1,0 +1,66 @@
+schema_version: 1
+id: omni_math
+display_name: Omni-MATH (external classifier evaluation)
+aliases: [omnimath]
+role: classifier_eval
+# Protected: never used for classifier training or hyperparameter selection, and it wins every
+# deduplication conflict against discovery data (D-007, D-013).
+protected: true
+protected_splits: [test]
+allow_classifier_training: false
+allow_hyperparameter_selection: false
+selection_status: provisional
+adapter: hf_qa
+source:
+  kind: huggingface
+  repo_id: KbsdJames/Omni-MATH
+  revision: "40ba231d8f16e29ecd40e6407e2c8640145a8f62"
+  revision_verified_on: 2026-11-26
+  configs: [default]
+  splits: [test]
+  gated: false
+  data_files:
+    - {config: "default", split: test, pattern: "test.jsonl", format: jsonl}
+  upstream_repositories:
+    - url: https://github.com/KbsdJames/Omni-MATH
+      commit: "23be225c8e268df51990f6c5c1448f34d3b56911"
+      license: null
+fields:
+  question: problem
+  answer: answer
+  answer_extraction: null
+  solution: solution
+  reasoning_traces: []
+  topic: domain
+  difficulty: difficulty
+  source: source
+  row_id: null
+  retained_metadata: []
+  difficulty_scale: "Omni-MATH difficulty 1-10 (higher = harder)"
+license:
+  spdx: Apache-2.0
+  claim_source: "Hub cardData.license at the pinned revision"
+  verified: true
+  noncommercial: false
+  share_alike: false
+  notes: "The GitHub repository has no license file (GitHub API license null). Only the HF dataset carries Apache-2.0."
+size:
+  published_rows: {test: 4428}
+  rows_source: "datasets-server /info (partial=false); matches card"
+  unique_questions: null
+  unique_questions_note: "Not measured."
+  repo_bytes: 7509830
+  download_bytes: 7504961
+streaming:
+  status: expected
+  notes: "Single 7.5 MB JSONL; download in full."
+exclusions: []
+transformations:
+  - "domain is a list of hierarchical strings; difficulty is a float (statistics: 1 to 9.5)."
+known_issues:
+  - "s1 Full59K: 2566 rows tagged source_type KbsdJames/Omni-MATH within the 36154 of 58986 rows that datasets-server indexes (61%); 16 of 21 sampled tagged rows matched an Omni-MATH problem exactly after normalization (Stage 1B). A lower bound on rows, not a count of unique duplicates."
+  - "DeepScaleR: upstream DeepScaleR-Preview card lists Omni-MATH as a source (verified at source level; rows not measured)."
+  - "Big-Math: overlap unverified (gated; rows not inspected)."
+  - "Many answers are expressions or sets; the Omni-MATH authors grade with an LLM judge (Omni-Judge). Math-Verify coverage of these answers is unmeasured."
+unresolved:
+  - "Provisional selection (D-012)."

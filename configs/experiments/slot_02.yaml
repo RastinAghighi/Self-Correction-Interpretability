@@ -1,0 +1,10 @@
+schema_version: 1
+id: slot_02
+owner: E02                # anonymous public identifier (identity mapping kept privately)
+responsibilities: [project_manager, evaluation, discovery_experiment]
+# OPEN (D-001): dataset ownership has not been decided. Do not fill this in without a recorded decision.
+dataset: null
+assignment_status: open
+candidate_datasets: [numinamath_1_5, deepmath_103k]
+candidate_note: >-
+  Specification: the owners of E01 and E02 divide NuminaMath-1.5 and DeepMath-103K between themselves.

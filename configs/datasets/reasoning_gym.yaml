@@ -1,0 +1,68 @@
+schema_version: 1
+id: reasoning_gym
+display_name: Reasoning Gym (procedural)
+aliases: [rgym, reasoninggym]
+role: discovery
+protected: false
+protected_splits: []
+allow_classifier_training: true
+allow_hyperparameter_selection: true
+selection_status: locked
+adapter: reasoning_gym
+source:
+  kind: procedural
+  package: reasoning-gym
+  package_version: "0.1.25"
+  code_repository: https://github.com/open-thought/reasoning-gym
+  # Tag v0.1.25 (PyPI upload 2026-03-28). main HEAD on 2026-11-26 was 5aea50d292a6427f12c63c77873ec8ae945cd2c0.
+  code_revision: "21e6d2a9a581b3e11aafe711abfd37402f8482d5"
+  revision_verified_on: 2026-11-26
+  # OPEN: which generators, sizes, difficulty settings and seeds. Pilot and full runs refuse an empty list.
+  generators: []
+  # Stage 2 validation-only generators: a provisional, bounded set of mathematical task families used to test the
+  # adapter (reproducibility, seed variation, official scoring). This is NOT the research task distribution (D-045).
+  validation_generators:
+    - {name: basic_arithmetic, size: 20, seed: 1}
+    - {name: gcd, size: 20, seed: 1}
+    - {name: fraction_simplification, size: 20, seed: 1}
+    - {name: simple_equations, size: 20, seed: 1}
+    - {name: polynomial_equations, size: 20, seed: 1}
+    - {name: prime_factorization, size: 20, seed: 1}
+  base_seed: null
+fields:
+  question: question
+  answer: answer
+  answer_extraction: null
+  solution: null
+  reasoning_traces: []
+  topic: null
+  difficulty: null
+  source: null
+  row_id: null
+  retained_metadata: [metadata]
+  answer_kind: task_scorer
+license:
+  spdx: Apache-2.0
+  claim_source: "GitHub API license (Apache-2.0) and PyPI metadata"
+  verified: true
+  noncommercial: false
+  share_alike: false
+  notes: ""
+size:
+  published_rows: {}
+  rows_source: "Procedural: size = sum of configured generator sizes."
+  unique_questions: null
+  unique_questions_note: "Generated items can repeat across seeds; uniqueness must be measured after generation."
+  repo_bytes: null
+  download_bytes: null
+streaming:
+  status: not_applicable
+  notes: "Generated locally from (generator name, config, seed)."
+exclusions: []
+transformations:
+  - "Item layout (question/answer/metadata dict) and per-task scoring via the dataset's score_answer are from upstream documentation and have not been executed."
+  - "Many tasks are not mathematics; final-answer checks must use the task's own scorer, not Math-Verify."
+known_issues:
+  - "Not every task has a single canonical answer; Math-Verify equivalence does not apply to them."
+unresolved:
+  - "Generator selection, difficulty configuration and seed policy."

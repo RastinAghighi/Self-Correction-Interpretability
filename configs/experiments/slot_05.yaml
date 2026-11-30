@@ -1,0 +1,10 @@
+schema_version: 1
+id: slot_05
+owner: E05                # anonymous public identifier (identity mapping kept privately)
+responsibilities: [discovery_experiment]
+# OPEN (D-001): dataset ownership has not been decided. Do not fill this in without a recorded decision.
+dataset: null
+assignment_status: open
+candidate_datasets: [s1_full59k, deepscaler_difficulty, big_math_rl_verified, mathscaleqa_2m, reasoning_gym]
+candidate_note: >-
+  Remaining active discovery datasets after the NuminaMath/DeepMath pair. No individual assignment has been made.
