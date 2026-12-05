@@ -1,0 +1,62 @@
+schema_version: 1
+# TARGET ARCHITECTURE - INACTIVE DRAFT (M1, D-137, D-138). Role assignment is a separate, versioned operation that
+# references one deduplication release (Q5). Allocation is implemented in M2; every size is unset.
+config_status: draft
+runtime_status: inactive
+roles:
+  - training
+  - development_validation
+  - balanced_final_evaluation
+  - natural_calibration
+  - natural_final_evaluation
+  - natural_training_reservoir
+  - independent_confirmation
+  - protected_external_evaluation
+  - excluded
+# Within one leakage group only training and the natural training (SAE) activation reservoir may coexist and share
+# traces and activation artifacts (D-138). Every other pair is group-disjoint.
+compatible_pairs:
+  - [training, natural_training_reservoir]
+# Frozen: never reassigned by later manifest versions or adaptive collection.
+frozen_roles: [balanced_final_evaluation, natural_final_evaluation, independent_confirmation,
+               protected_external_evaluation]
+lifecycle_relationship: >-
+  Annotation lifecycle roles (D-120) and research roles are separate dimensions. Lifecycle exposure is established
+  from authoritative EvaluationPartition records bound to the role manifest and enforced for every member of a
+  leakage group (D-161). Compatibility never establishes scientific eligibility or annotation quality.
+lifecycle_compatibility:                 # approved policy (D-161); mirrors contracts/roles.py lifecycle_compatibility
+  development_roles: [calibration, prompt_development, judge_development, judge_selection, threshold_tuning]
+  development_with_training: compatible_pending_eligibility       # reuse allowed; development history preserved
+  development_with_final_evaluation: prohibited                    # never in independent final classifier evaluation
+  independent_acceptance_with_training_or_sae_reservoir: prohibited   # default protection
+  undecided:                                                       # no recorded decision: stays unestablished
+    - development roles with development_validation, natural_calibration or natural_training_reservoir
+    - independent_acceptance with evaluation or calibration roles
+    - rare_event_challenge with any classifier research role
+# Optional nested evaluation (D-162): a balanced final evaluation derived as a predefined subset of a frozen natural
+# final evaluation. Overlapping, never an independent replication. Fully independent group-disjoint balanced and
+# natural evaluations remain supported. Which design is used is not selected.
+derived_populations:
+  - derived_role: balanced_final_evaluation
+    parent_role: natural_final_evaluation
+    relationship: nested_subset_of_parent
+    independent_replication: false
+    permitted_selection_inputs: [annotation_class_labels, trace_population, leakage_group_id,
+                                 stratification_metadata, random_seed]
+independent_balanced_and_natural_evaluation_supported: true
+evaluation_design: null                  # nested or independent: OPEN (D-160)
+historical_split_ratios_approved: false                 # the historical 80/10/10 is not approved (D-138)
+allocation:
+  policy_id: null
+  method: null
+  stratification_keys: null
+  seed: null
+  role_sizes:
+    training: null
+    development_validation: null
+    balanced_final_evaluation: null
+    natural_calibration: null
+    natural_final_evaluation: null
+    natural_training_reservoir: null
+    independent_confirmation: null
+    protected_external_evaluation: null

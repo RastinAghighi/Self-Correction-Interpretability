@@ -1,0 +1,556 @@
+"""Operation-specific readiness gates, evidence and execution authorization (M1; D-153, D-158; corrected M1.1, D-165).
+
+This is the target-architecture gate registry. It is a *contract and evaluator*, not yet wired into any runtime
+path (integration: M2 dedup release and role assignment, M3/M4 pretrained validation and generation/capture, M6
+annotation and corpus release, M8 audit). The Stage 5C annotation readiness report (``annotation/readiness.py``,
+D-130) keeps working unchanged as the legacy annotation gate report.
+
+Rules encoded here:
+
+* every operation has its own prerequisites; later research (steering, SAE) never blocks an earlier operation, and
+  operations of separate families (primary mechanistic collection, annotation/dedup judges, the separate token-level
+  intervention experiment) do not inherit each other's requirements;
+* requirement kinds are kept apart: methodological approval, implementation, offline regression, pretrained-model
+  validation, empirical execution validation, human validation, scientific readiness, explicit authorization;
+* test-namespace or synthetic evidence satisfies only offline engineering requirements, never scientific ones;
+* evidence from the legacy slot architecture never satisfies a target-architecture requirement, and the legacy track
+  can never be scientifically ready (D-158);
+* **M1.1** every operation declares its mandatory bindings (configuration, model, tokenizer, release, …). A context
+  that omits one is blocked; evidence and authorization must carry the same values (an omitted value is never a
+  wildcard), and implementation-dependent evidence must match the current implementation version;
+* **M1.1** threshold requirements need the current approved values *and* evidence evaluated against exactly those
+  values; where a requirement names a comparison rule, the recorded status must agree with the measurement;
+* **M1.1** prerequisites are re-evaluated from evidence under their own typed :class:`OperationContext`; supplied
+  readiness dictionaries are never accepted, and shared identity bindings (model, tokenizer, release) must agree;
+* **M1.1** evidence and authorization identifiers are derived from their complete content;
+* passing every evidence requirement makes an operation *scientifically ready*; running it additionally needs an
+  explicit :class:`ExecutionAuthorization` matching operation, track, scope, bindings and implementation version.
+  A structurally valid authorization record is not proof of authentic owner consent: trusted provenance and runtime
+  verification remain required (M8).
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any, Literal, Mapping, Optional, Sequence
+
+from pydantic import Field, JsonValue, ValidationInfo, field_validator, model_validator
+
+from ..storage.ids import artifact_id, content_digest
+from .base import ContractModel, Record, register_record
+from .common import RecordProvenance, Sha256Hex
+
+Operation = Literal[
+    "offline_infrastructure_tests", "global_dedup_release", "research_role_assignment",
+    "bounded_pretrained_validation", "execution_configuration_validation", "human_annotation_calibration",
+    "judge_development", "independent_judge_acceptance", "pilot_2k", "original_activation_capture",
+    "bulk_natural_generation", "supervised_corpus_release", "classifier_training", "steering_evaluation",
+    "sae_training", "final_scientific_evaluation", "token_level_intervention_experiment",
+]
+OperationFamily = Literal["engineering", "deduplication", "primary_mechanistic", "annotation_judge",
+                          "activation_intervention", "token_level_experiment"]
+RequirementKind = Literal[
+    "methodological_approval", "implementation", "offline_regression", "pretrained_validation",
+    "empirical_execution", "human_validation", "scientific_readiness", "authorization",
+]
+OFFLINE_KINDS = frozenset({"implementation", "offline_regression"})
+IMPLEMENTATION_BOUND_KINDS = frozenset({"implementation", "offline_regression", "pretrained_validation",
+                                        "empirical_execution"})
+BindingField = Literal["config_sha256", "model_id", "model_revision", "tokenizer_revision", "release_id"]
+# Identity bindings a prerequisite must share with the operation that depends on it (configurations differ by design).
+SHARED_IDENTITY_BINDINGS = ("model_id", "model_revision", "tokenizer_revision", "release_id")
+InfrastructureTrack = Literal["legacy_slot_architecture", "target_shared_pool"]
+ValidationLevel = Literal[1, 2, 3, 4, 5]
+VALIDATION_LEVELS = {1: "offline engineering tests", 2: "pinned pretrained-model capture validation",
+                     3: "batching and execution-configuration validation", 4: "~2K-question end-to-end pilot",
+                     5: "downstream classifier and steering validation"}
+
+
+class ThresholdComparison(ContractModel):
+    threshold_key: str = Field(min_length=1)
+    measurement_key: str = Field(min_length=1)
+    rule: Literal["measurement_at_most_threshold", "measurement_at_least_threshold"]
+
+    def satisfied(self, measurement: float, threshold: float) -> bool:
+        return measurement <= threshold if self.rule == "measurement_at_most_threshold" else measurement >= threshold
+
+
+class RequirementSpec(ContractModel):
+    requirement_id: str = Field(min_length=1)
+    kind: RequirementKind
+    description: str = Field(min_length=1)
+    threshold_keys: tuple[str, ...] = ()
+    comparisons: tuple[ThresholdComparison, ...] = ()
+    validation_level: Optional[ValidationLevel] = None
+    decisions: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _check(self) -> "RequirementSpec":
+        if {c.threshold_key for c in self.comparisons} - set(self.threshold_keys):
+            raise ValueError("comparison rules refer to declared thresholds only")
+        return self
+
+
+class OperationGateSpec(ContractModel):
+    operation: Operation
+    family: OperationFamily
+    scientific: bool                                   # False: engineering-only operation
+    prerequisites: tuple[Operation, ...] = ()
+    requirements: tuple[RequirementSpec, ...]
+    required_bindings: tuple[BindingField, ...] = ()
+    implementation_checkpoint: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> "OperationGateSpec":
+        ids = [r.requirement_id for r in self.requirements]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate requirement id")
+        if self.scientific and not any(r.kind == "authorization" for r in self.requirements):
+            raise ValueError("scientific operations need explicit execution authorization")
+        if self.scientific and "config_sha256" not in self.required_bindings:
+            raise ValueError("scientific operations bind their configuration")
+        return self
+
+
+def _r(rid: str, kind: str, desc: str, *, thresholds: tuple[str, ...] = (), level: Optional[int] = None,
+       decisions: tuple[str, ...] = (), comparisons: tuple[ThresholdComparison, ...] = ()) -> RequirementSpec:
+    return RequirementSpec(requirement_id=rid, kind=kind, description=desc, threshold_keys=thresholds,
+                           validation_level=level, decisions=decisions, comparisons=comparisons)
+
+
+_AUTH = _r("authorization", "authorization", "explicit resource and execution authorization by the project owner")
+_SUBJECT = ("config_sha256", "model_id", "model_revision", "tokenizer_revision")
+_JUDGE = ("config_sha256", "model_id", "model_revision")
+OPERATION_GATES: dict[str, OperationGateSpec] = {g.operation: g for g in (
+    OperationGateSpec(operation="offline_infrastructure_tests", family="engineering", scientific=False,
+                      implementation_checkpoint="M1-M8",
+                      requirements=(_r("contracts_implemented", "implementation", "contracts and code exist"),
+                                    _r("offline_suite", "offline_regression", "safe offline suite passes",
+                                       level=1))),
+    OperationGateSpec(operation="global_dedup_release", family="deduplication", scientific=True,
+                      implementation_checkpoint="M2", prerequisites=("offline_infrastructure_tests",),
+                      required_bindings=("config_sha256", "release_id"),
+                      requirements=(_r("dedup_thresholds", "methodological_approval", "D-008 thresholds approved",
+                                       thresholds=("near_duplicate_threshold", "semantic_threshold"),
+                                       decisions=("D-008",)),
+                                    _r("master_pool_engine", "implementation", "M2 master-pool engine"),
+                                    _r("complete_verified_run", "empirical_execution",
+                                       "complete run with every candidate pair verified",
+                                       thresholds=("near_duplicate_threshold", "semantic_threshold")),
+                                    _AUTH)),
+    OperationGateSpec(operation="research_role_assignment", family="deduplication", scientific=True,
+                      implementation_checkpoint="M2", prerequisites=("global_dedup_release",),
+                      required_bindings=("config_sha256", "release_id"),
+                      requirements=(_r("role_sizes", "methodological_approval", "role allocation sizes approved",
+                                       decisions=("D-138", "D-160")),
+                                    _r("role_allocator", "implementation", "M2 role allocator"), _AUTH)),
+    OperationGateSpec(operation="bounded_pretrained_validation", family="primary_mechanistic", scientific=True,
+                      implementation_checkpoint="M3/M4", prerequisites=("offline_infrastructure_tests",),
+                      required_bindings=_SUBJECT,
+                      requirements=(_r("hf_generation_and_capture", "implementation", "HF generation with capture"),
+                                    _r("pretrained_capture_parity", "pretrained_validation",
+                                       "pinned-model capture equals an independent hooked forward; layer 31 is "
+                                       "pre-RMSNorm", level=2),
+                                    _AUTH)),
+    OperationGateSpec(operation="execution_configuration_validation", family="primary_mechanistic", scientific=True,
+                      implementation_checkpoint="M3", prerequisites=("bounded_pretrained_validation",),
+                      required_bindings=_SUBJECT,
+                      requirements=(_r("batching_numerics", "empirical_execution",
+                                       "batched vs unbatched numerics within frozen tolerances",
+                                       thresholds=("activation_tolerance",), level=3,
+                                       comparisons=(ThresholdComparison(
+                                           threshold_key="activation_tolerance",
+                                           measurement_key="max_abs_activation_difference",
+                                           rule="measurement_at_most_threshold"),)),
+                                    _AUTH)),
+    OperationGateSpec(operation="human_annotation_calibration", family="annotation_judge", scientific=True,
+                      implementation_checkpoint="Stage 5", prerequisites=("offline_infrastructure_tests",),
+                      required_bindings=("config_sha256",),
+                      requirements=(_r("annotation_workflow", "implementation", "human annotation workflow"),
+                                    _r("calibration_round", "human_validation", "closed calibration round"),
+                                    _AUTH)),
+    OperationGateSpec(operation="judge_development", family="annotation_judge", scientific=True,
+                      implementation_checkpoint="Stage 5", prerequisites=("human_annotation_calibration",),
+                      required_bindings=_JUDGE,
+                      requirements=(_r("benchmark_runner", "implementation", "judge benchmark runner"),
+                                    _r("development_benchmark", "empirical_execution", "development benchmark run"),
+                                    _AUTH)),
+    OperationGateSpec(operation="independent_judge_acceptance", family="annotation_judge", scientific=True,
+                      implementation_checkpoint="Stage 5", prerequisites=("judge_development",),
+                      required_bindings=_JUDGE,
+                      requirements=(_r("acceptance_thresholds", "methodological_approval",
+                                       "class-specific acceptance criteria", thresholds=("acceptance_thresholds",),
+                                       decisions=("D-019",)),
+                                    _r("acceptance_labels", "human_validation", "independent acceptance labels"),
+                                    _r("acceptance_run", "empirical_execution", "frozen-configuration acceptance run",
+                                       thresholds=("acceptance_thresholds",)),
+                                    _AUTH)),
+    OperationGateSpec(operation="original_activation_capture", family="primary_mechanistic", scientific=True,
+                      implementation_checkpoint="M4/M5", prerequisites=("bounded_pretrained_validation",),
+                      required_bindings=_SUBJECT,
+                      requirements=(_r("capture_and_storage", "implementation", "capture and transactional storage"),
+                                    _r("storage_round_trip", "empirical_execution",
+                                       "native-dtype bitwise round trip on the target storage"),
+                                    _AUTH)),
+    OperationGateSpec(operation="pilot_2k", family="primary_mechanistic", scientific=True,
+                      implementation_checkpoint="M8",
+                      prerequisites=("research_role_assignment", "original_activation_capture",
+                                     "execution_configuration_validation"),
+                      required_bindings=(*_SUBJECT, "release_id"),
+                      requirements=(_r("pilot_design", "methodological_approval", "pilot design and caps approved",
+                                       decisions=("D-142", "D-020")),
+                                    _r("integrated_pipeline", "implementation", "integrated offline pipeline (M8)"),
+                                    _AUTH)),
+    OperationGateSpec(operation="bulk_natural_generation", family="primary_mechanistic", scientific=True,
+                      implementation_checkpoint="M8", prerequisites=("pilot_2k",),
+                      required_bindings=(*_SUBJECT, "release_id"),
+                      requirements=(_r("collection_targets", "methodological_approval", "collection targets approved",
+                                       decisions=("D-139", "D-160")),
+                                    _r("pilot_review", "scientific_readiness", "pilot reviewed and accepted",
+                                       level=4),
+                                    _AUTH)),
+    OperationGateSpec(operation="supervised_corpus_release", family="primary_mechanistic", scientific=True,
+                      implementation_checkpoint="M6",
+                      prerequisites=("bulk_natural_generation", "independent_judge_acceptance"),
+                      required_bindings=("config_sha256", "release_id"),
+                      requirements=(_r("eligibility_integration", "implementation", "capture-aware eligibility"),
+                                    _r("corpus_audit", "empirical_execution", "corpus integrity and isolation audit"),
+                                    _AUTH)),
+    OperationGateSpec(operation="classifier_training", family="primary_mechanistic", scientific=True,
+                      implementation_checkpoint="Stage 7", prerequisites=("supervised_corpus_release",),
+                      required_bindings=("config_sha256", "model_id", "model_revision", "release_id"),
+                      requirements=(_r("training_protocol", "methodological_approval",
+                                       "positions, horizons, regularization", decisions=("D-021", "D-023", "D-027")),
+                                    _r("read_paths", "implementation", "M7 read paths"), _AUTH)),
+    OperationGateSpec(operation="steering_evaluation", family="activation_intervention", scientific=True,
+                      implementation_checkpoint="Stage 8", prerequisites=("classifier_training",),
+                      required_bindings=("config_sha256", "model_id", "model_revision", "release_id"),
+                      requirements=(_r("steering_protocol", "methodological_approval", "steering protocol",
+                                       decisions=("D-024", "D-025", "D-026")),
+                                    _r("classifier_results", "scientific_readiness", "classifier results reviewed",
+                                       level=5),
+                                    _AUTH)),
+    OperationGateSpec(operation="sae_training", family="primary_mechanistic", scientific=True,
+                      implementation_checkpoint="future SAE stage",
+                      prerequisites=("classifier_training", "steering_evaluation"),
+                      required_bindings=("config_sha256", "model_id", "model_revision", "release_id"),
+                      requirements=(_r("layer_selection", "methodological_approval",
+                                       "SAE layers selected after probing and steering", decisions=("D-152",)),
+                                    _AUTH)),
+    OperationGateSpec(operation="final_scientific_evaluation", family="primary_mechanistic", scientific=True,
+                      implementation_checkpoint="Stage 9", prerequisites=("classifier_training",),
+                      required_bindings=("config_sha256", "model_id", "model_revision", "release_id"),
+                      requirements=(_r("statistics_policy", "methodological_approval", "statistics policy",
+                                       decisions=("D-026",)),
+                                    _AUTH)),
+    # The separate team's token-level intervention experiment (D-118, D-126, D-165): its own protocol and pipeline;
+    # no original activation capture, pretrained capture validation or primary collection prerequisites.
+    OperationGateSpec(operation="token_level_intervention_experiment", family="token_level_experiment",
+                      scientific=True, implementation_checkpoint="separate team pipeline",
+                      prerequisites=("offline_infrastructure_tests",), required_bindings=_SUBJECT,
+                      requirements=(_r("experiment_protocol", "methodological_approval",
+                                       "token-level intervention protocol approved", decisions=("D-118", "D-126")),
+                                    _r("experiment_pipeline", "implementation", "token-level experiment pipeline"),
+                                    _AUTH)),
+)}
+
+
+def prerequisite_closure(operation: str) -> set[str]:
+    out: set[str] = set()
+    stack = list(OPERATION_GATES[operation].prerequisites)
+    while stack:
+        op = stack.pop()
+        if op not in out:
+            out.add(op)
+            stack.extend(OPERATION_GATES[op].prerequisites)
+    return out
+
+
+# Status of infrastructure components after M1.1 (documentation and tests; nothing here is validated).
+INFRASTRUCTURE_STATUS: dict[str, str] = {
+    "legacy_slot_registry_and_quotas": "legacy_operational",
+    "legacy_dedup_allocation": "legacy_operational",
+    "legacy_generation_writer": "legacy_operational",
+    "legacy_annotation_readiness_report": "legacy_operational",
+    "shared_pool_contracts": "target_contract_only",
+    "role_assignment_contracts": "target_contract_only",
+    "derived_population_contracts": "target_contract_only",
+    "collection_attempt_contracts": "target_contract_only",
+    "reasoning_trace_contract": "target_contract_only",
+    "historical_claim_contracts": "target_contract_only",
+    "capture_and_index_contracts": "target_contract_only",
+    "retention_contracts": "target_contract_only",
+    "operation_readiness_registry": "target_contract_only",
+    "master_pool_engine": "target_not_implemented",
+    "hf_capture_generation": "target_not_implemented",
+    "activation_storage": "target_not_implemented",
+}
+
+
+# -- evidence and authorization -------------------------------------------------------------------------------------
+
+
+class EvidenceBinding(ContractModel):
+    config_sha256: Optional[Sha256Hex] = None
+    model_id: Optional[str] = None
+    model_revision: Optional[str] = None
+    tokenizer_revision: Optional[str] = None
+    release_id: Optional[str] = None
+
+
+def _content_id(kind: str, record: Record, id_field: str) -> str:
+    payload = record.model_dump(mode="json", exclude={id_field, "provenance"})
+    return artifact_id(kind, {"content": content_digest(payload)})
+
+
+_COMPUTE_ID = "compute_content_id"
+
+
+def content_identifier(model: type[Record], data: Mapping[str, Any]) -> str:
+    """Identifier a record of ``model`` with ``data`` must carry (validated with every other rule). Records read
+    through ``load_record`` never skip the identifier check."""
+    id_field, kind = {GateEvidence: ("evidence_id", "gate_evidence"),
+                      ExecutionAuthorization: ("authorization_id", "execution_authorization")}[model]
+    placeholder = {"evidence_id": "gev_" + "0" * 24, "authorization_id": "xauth_" + "0" * 24}[id_field]
+    record = model.model_validate({**data, id_field: placeholder}, context={_COMPUTE_ID: True})
+    return _content_id(kind, record, id_field)
+
+
+@register_record
+class GateEvidence(Record):
+    schema_name: Literal["gate_evidence"] = "gate_evidence"
+    schema_version: Literal[1] = 1
+
+    evidence_id: str = Field(pattern=r"^gev_[0-9a-f]{24}$")
+    operation: Operation
+    requirement_id: str = Field(min_length=1)
+    kind: RequirementKind
+    infrastructure_track: InfrastructureTrack
+    status: Literal["passed", "failed", "not_run"]
+    implementation_version: Optional[str] = None       # code commit the evidence was produced with
+    bound: EvidenceBinding = EvidenceBinding()
+    procedure: str = Field(min_length=1)
+    report_ref: Optional[str] = None
+    evidence_date: Optional[date] = None
+    measurements: dict[str, float] = {}
+    thresholds_applied: dict[str, Optional[float]] = {}
+    details: dict[str, JsonValue] = {}
+    provenance: RecordProvenance
+
+    @model_validator(mode="after")
+    def _check(self, info: ValidationInfo) -> "GateEvidence":
+        if self.kind == "authorization":
+            raise ValueError("authorization is an ExecutionAuthorization record, not evidence")
+        if self.status == "passed" and (not self.report_ref or self.evidence_date is None):
+            raise ValueError("passed evidence needs a dated report reference")
+        if self.status == "passed" and any(v is None for v in self.thresholds_applied.values()):
+            raise ValueError("evidence cannot pass against an unset threshold")
+        spec = OPERATION_GATES[self.operation]
+        req = next((r for r in spec.requirements if r.requirement_id == self.requirement_id), None)
+        if req is None or req.kind != self.kind:
+            raise ValueError(f"{self.operation} has no {self.kind} requirement {self.requirement_id!r}")
+        for cmp in req.comparisons:
+            m, t = self.measurements.get(cmp.measurement_key), self.thresholds_applied.get(cmp.threshold_key)
+            if self.status in ("passed", "failed") and (m is None or t is None):
+                raise ValueError(f"{self.requirement_id}: a decided result records {cmp.measurement_key} and the "
+                                 f"applied {cmp.threshold_key}")
+            if m is not None and t is not None and self.status in ("passed", "failed") and \
+                    cmp.satisfied(m, t) != (self.status == "passed"):
+                raise ValueError(f"{self.requirement_id}: status {self.status} contradicts {cmp.measurement_key}={m} "
+                                 f"vs {cmp.threshold_key}={t} ({cmp.rule})")
+        if not (info.context or {}).get(_COMPUTE_ID) and                 self.evidence_id != _content_id("gate_evidence", self, "evidence_id"):
+            raise ValueError("evidence_id must be derived from the complete evidence content")
+        return self
+
+
+@register_record
+class ExecutionAuthorization(Record):
+    schema_name: Literal["execution_authorization"] = "execution_authorization"
+    schema_version: Literal[1] = 1
+
+    authorization_id: str = Field(pattern=r"^xauth_[0-9a-f]{24}$")
+    operation: Operation
+    infrastructure_track: InfrastructureTrack
+    authorized_by: str = Field(min_length=1)
+    authorized_at: datetime
+    scope: str = Field(min_length=1)                   # the specific execution authorized (e.g. "pilot-2k round 1")
+    implementation_version: str = Field(min_length=1)
+    bound: EvidenceBinding = EvidenceBinding()
+    resource_budget_ref: Optional[str] = None
+    provenance: RecordProvenance
+
+    @field_validator("authorized_at")
+    @classmethod
+    def _aware(cls, v: datetime) -> datetime:
+        if v.tzinfo is None or v.utcoffset() is None:
+            raise ValueError("timestamps must be timezone-aware")
+        return v
+
+    @model_validator(mode="after")
+    def _check(self, info: ValidationInfo) -> "ExecutionAuthorization":
+        if not OPERATION_GATES[self.operation].scientific:
+            raise ValueError(f"{self.operation} is an engineering operation; it is not authorized for science")
+        if not (info.context or {}).get(_COMPUTE_ID) and                 self.authorization_id != _content_id("execution_authorization", self, "authorization_id"):
+            raise ValueError("authorization_id must be derived from the complete authorization content")
+        return self
+
+
+class OperationContext(ContractModel):
+    """What is about to run: the bindings every piece of evidence and the authorization must match."""
+
+    operation: Operation
+    infrastructure_track: InfrastructureTrack
+    implementation_version: Optional[str] = None
+    execution_scope: Optional[str] = None
+    bound: EvidenceBinding = EvidenceBinding()
+    thresholds: dict[str, Optional[float]] = {}        # current approved values; None = unset
+
+
+class OperationReadinessReport(ContractModel):
+    """Typed evaluation result, bound to its context and the evidence it used. It is an output, never an input:
+    prerequisites are re-evaluated from evidence, so a report cannot be supplied to satisfy another gate."""
+
+    operation: Operation
+    context: OperationContext
+    scientific_operation: bool
+    checks: list[dict[str, Any]]
+    by_kind: dict[str, Optional[bool]]
+    missing_prerequisites: list[str]
+    evidence_ids: list[str]
+    ready: bool
+    scientifically_ready: bool
+    engineering_validated: bool
+    authorized_for_execution: bool
+    blockers: list[str]
+    report_sha256: Sha256Hex
+
+    def __getitem__(self, key: str) -> Any:   # mapping-style read access (M1 callers)
+        return getattr(self, key)
+
+
+def _scientific(record) -> bool:
+    return record.provenance.namespace == "scientific" and not record.provenance.synthetic
+
+
+def _binding_problems(spec: OperationGateSpec, context: OperationContext, bound: EvidenceBinding) -> list[str]:
+    out = []
+    for field in ("config_sha256", "model_id", "model_revision", "tokenizer_revision", "release_id"):
+        want, got = getattr(context.bound, field), getattr(bound, field)
+        if field in spec.required_bindings or want is not None:
+            if got != want:
+                out.append(f"{field} {got!r} != {want!r}")
+    return out
+
+
+def evaluate_operation(context: OperationContext, evidence: Sequence[GateEvidence] = (),
+                       authorizations: Sequence[ExecutionAuthorization] = (),
+                       prerequisite_contexts: Optional[Mapping[str, OperationContext]] = None,
+                       ) -> OperationReadinessReport:
+    """Readiness of one operation from its own requirements and its declared prerequisites, which are re-evaluated
+    from the same evidence under their own contexts."""
+    if not isinstance(context, OperationContext):
+        raise TypeError("context must be an OperationContext")
+    for e in evidence:
+        if not isinstance(e, GateEvidence):
+            raise TypeError(f"evidence must be GateEvidence records, got {type(e).__name__} (legacy release metadata "
+                            "or readiness dictionaries are not evidence)")
+    for a in authorizations:
+        if not isinstance(a, ExecutionAuthorization):
+            raise TypeError("authorizations must be ExecutionAuthorization records")
+    contexts = dict(prerequisite_contexts or {})
+    for op, ctx in contexts.items():
+        if not isinstance(ctx, OperationContext) or ctx.operation != op:
+            raise TypeError(f"prerequisite {op!r} needs a typed OperationContext for that operation; readiness "
+                            "dictionaries or reports are not accepted")
+    spec = OPERATION_GATES[context.operation]
+    legacy = context.infrastructure_track == "legacy_slot_architecture"
+    blockers: list[str] = []
+    missing_bindings = [f for f in spec.required_bindings if getattr(context.bound, f) is None]
+    if missing_bindings:
+        blockers.append(f"required operation bindings unset: {missing_bindings}")
+    if context.implementation_version is None:
+        blockers.append("implementation version unset")
+    checks: list[dict[str, Any]] = []
+    used: list[str] = []
+    for req in spec.requirements:
+        if req.kind == "authorization":
+            continue
+        reasons: list[str] = []
+        ok = False
+        for ev in evidence:
+            if ev.operation != context.operation or ev.requirement_id != req.requirement_id:
+                continue
+            why = []
+            if ev.status != "passed":
+                why.append(f"status {ev.status}")
+            if ev.infrastructure_track != context.infrastructure_track:
+                why.append(f"evidence from {ev.infrastructure_track}")
+            if req.kind not in OFFLINE_KINDS and not _scientific(ev):
+                why.append("test-namespace or synthetic evidence cannot satisfy a scientific requirement")
+            if req.kind in IMPLEMENTATION_BOUND_KINDS and ev.implementation_version != context.implementation_version:
+                why.append(f"implementation {ev.implementation_version!r} != {context.implementation_version!r}")
+            why += _binding_problems(spec, context, ev.bound)
+            for key in req.threshold_keys:
+                current = context.thresholds.get(key)
+                if current is not None and ev.thresholds_applied.get(key) != current:
+                    why.append(f"evaluated against {key}={ev.thresholds_applied.get(key)!r}, current {current!r}")
+            if not why:
+                ok = True
+                used.append(ev.evidence_id)
+                break
+            reasons += why
+        unset = [k for k in req.threshold_keys if context.thresholds.get(k) is None]
+        if unset:
+            ok, reasons = False, reasons + [f"thresholds unset: {unset}"]
+        if not ok and not reasons:
+            reasons = ["no evidence"]
+        checks.append({"requirement_id": req.requirement_id, "kind": req.kind, "passed": ok,
+                       "reasons": [] if ok else reasons})
+    missing_prereqs = []
+    for p in spec.prerequisites:
+        pctx = contexts.get(p)
+        if pctx is None:
+            missing_prereqs.append(p)
+            blockers.append(f"prerequisite {p}: no typed context supplied")
+            continue
+        shared = [f for f in SHARED_IDENTITY_BINDINGS if f in spec.required_bindings
+                  and f in OPERATION_GATES[p].required_bindings]
+        mismatch = [f for f in shared if getattr(pctx.bound, f) != getattr(context.bound, f)]
+        if pctx.infrastructure_track != context.infrastructure_track:
+            mismatch.append("infrastructure_track")
+        if mismatch:
+            missing_prereqs.append(p)
+            blockers.append(f"prerequisite {p} evaluated in a different context ({mismatch})")
+            continue
+        if not evaluate_operation(pctx, evidence, authorizations, contexts).ready:
+            missing_prereqs.append(p)
+            blockers.append(f"prerequisite {p} not ready")
+    by_kind: dict[str, Optional[bool]] = {}
+    for kind in ("methodological_approval", "implementation", "offline_regression", "pretrained_validation",
+                 "empirical_execution", "human_validation", "scientific_readiness"):
+        sel = [c for c in checks if c["kind"] == kind]
+        by_kind[kind] = None if not sel else all(c["passed"] for c in sel)
+    blockers = [f"{c['requirement_id']}: {'; '.join(c['reasons'])}" for c in checks if not c["passed"]] + blockers
+    if legacy and spec.scientific:
+        blockers.append("legacy slot architecture is not approved for revised scientific production (D-158)")
+    ready = all(c["passed"] for c in checks) and not missing_prereqs and not missing_bindings and \
+        context.implementation_version is not None and not (legacy and spec.scientific)
+    authorized = False
+    if spec.scientific and ready:
+        for a in authorizations:
+            if a.operation == context.operation and a.infrastructure_track == context.infrastructure_track and \
+                    _scientific(a) and not _binding_problems(spec, context, a.bound) and \
+                    a.implementation_version == context.implementation_version and \
+                    context.execution_scope is not None and a.scope == context.execution_scope:
+                authorized = True
+                break
+        if not authorized:
+            blockers.append("no matching explicit execution authorization (operation, track, scope, bindings, "
+                            "implementation)")
+    body = {"operation": context.operation, "context": context, "scientific_operation": spec.scientific,
+            "checks": checks, "by_kind": by_kind, "missing_prerequisites": missing_prereqs, "evidence_ids": used,
+            "ready": ready, "scientifically_ready": ready and spec.scientific,
+            "engineering_validated": ready and not spec.scientific, "authorized_for_execution": authorized,
+            "blockers": blockers}
+    digest = content_digest({**body, "context": context.model_dump(mode="json")})
+    return OperationReadinessReport(**body, report_sha256=digest)

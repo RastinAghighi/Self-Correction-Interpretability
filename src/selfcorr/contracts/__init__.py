@@ -4,6 +4,16 @@ from .activation import ActivationRecord
 from .annotation_lifecycle import EvaluationPartition, FreezeManifest
 from .annotation import AnnotationRecord, CorrectionEvent, FinalAnswerCheck, JudgeProvenance, TextSpan
 from .calibration import CalibrationRound
+from .capture import ActivationIndex, CaptureManifest, PositionPolicy, ScientificEligibilityAssessment
+from .collection import CollectionAssignment, GenerationAttempt
+from .compute import ComputeMeasurement
+from .intervention import InterventionCaptureContext
+from .operation_readiness import ExecutionAuthorization, GateEvidence
+from .pool import CanonicalQuestion, DedupReleaseManifest, LeakageGroup, QuestionRelationship
+from .positions import PositionSet
+from .reasoning_trace import HistoricalProvenanceClaim, ReasoningTrace
+from .retention import RetentionRecord
+from .roles import DerivedEvaluationPopulation, RoleAssignmentManifest
 from .base import MIGRATIONS, RECORD_TYPES, Record, load_record, register_migration, register_record
 from .common import RecordProvenance, SamplingParams, StorageRef
 from .dataset_manifest import DatasetManifest, ShardEntry
@@ -27,6 +37,26 @@ from .trace import GenerationTrace
 from .trace_annotation import TraceAnnotation
 
 __all__ = [
+    "ActivationIndex",
+    "CanonicalQuestion",
+    "CaptureManifest",
+    "CollectionAssignment",
+    "ComputeMeasurement",
+    "DedupReleaseManifest",
+    "DerivedEvaluationPopulation",
+    "ExecutionAuthorization",
+    "GateEvidence",
+    "GenerationAttempt",
+    "HistoricalProvenanceClaim",
+    "InterventionCaptureContext",
+    "LeakageGroup",
+    "PositionPolicy",
+    "PositionSet",
+    "QuestionRelationship",
+    "ReasoningTrace",
+    "RetentionRecord",
+    "RoleAssignmentManifest",
+    "ScientificEligibilityAssessment",
     "ActivationRecord",
     "AdjudicationRecord",
     "AssignmentPlan",

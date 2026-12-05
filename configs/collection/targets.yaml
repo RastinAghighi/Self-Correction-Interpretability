@@ -1,0 +1,61 @@
+schema_version: 1
+# TARGET ARCHITECTURE - INACTIVE DRAFT (M1, D-139..D-142, D-145, D-160).
+# "planning" holds planning information, never quotas, caps or stopping rules. Every "provisional" value is unset
+# until a recorded decision sets it; "experimental_candidates" are Stage 7 study candidates, never defaults.
+# The legacy collection targets (configs/experiments/collection_targets.yaml, D-005) are superseded but stay
+# loaded for development and regression tests until M2.
+config_status: draft
+runtime_status: inactive
+planning:
+  initial_selected_traces_estimate: 140000      # correction-enriched corpus; not fixed, not a maximum
+  positive_fraction_estimate: 0.5               # ~50 % successful local self-correction, ~50 % negative
+  probe_tasks: [P1, P2, P3, P4, P5]
+  base_pooled_classifiers: 160                  # 32 layers x 5 tasks for the pinned subject model
+  pilot_questions_estimate: 2000
+  accepted_natural_generations_per_canonical_question: 1
+  candidate_training_position_policies: [causal_step_boundary, fixed_interval, every_processed_token]
+provisional:
+  final_corpus_size: null
+  negative_population_fractions:
+    error_without_correction: null
+    directly_correct: null
+    unsuccessful_correction: null
+  minimum_distinct_events: null
+  task_eligibility_quotas: null
+  natural_evaluation_size: null
+  natural_reservoir_size: null
+  confirmation_population_size: null
+  additional_dataset_admission: null
+  production_judge: null
+  reference_condition: null
+  annotation_acceptance_thresholds: null
+  long_context_strategy: null
+  operational_generation_boundary_tokens: null
+  extended_generation_boundary_tokens: null
+  gpu_inference_batch_size: null
+  candidate_processing_batch_size: null
+  rng_execution_policy: null
+  storage_format: null
+  physical_layout: null
+  shard_size: null
+  queue_and_buffer_sizes: null
+  retention_duration: null
+  final_extraction_policy: null
+  causal_boundary_detector: null
+  production_extraction_intervals: null
+  prediction_horizons: null
+  classifier_optimizer: null
+  classifier_regularization: null
+  normalization_method: null
+  adaptive_collection_increments: null
+  statistical_stopping_criteria: null
+  temporal_context_architecture: null
+  direction_construction_method: null
+  intervention_strength_and_schedule: null
+  sae_training_distribution: null
+  sae_architecture_and_hyperparameters: null
+  cost_aware_optimization_objective: null
+experimental_candidates:
+  extraction_intervals_tokens: [100, 50, 20, 10, 5, 2, 1]
+  temporal_context_lengths_tokens: [1, 2, 5, 10, 20]
+  storage_format_benchmarks: [safetensors, zarr, memory_mapped]

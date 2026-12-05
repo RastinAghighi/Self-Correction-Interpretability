@@ -42,6 +42,28 @@ ID_PREFIXES: dict[str, str] = {
     "human_task": "htask",
     "submission": "hsub",
     "adjudication": "adj",
+    # M1 shared-pool, collection, capture and governance contracts (docs/RESEARCH_DECISIONS.md D-132 onward)
+    "canonical_question": "cq",
+    "question_relationship": "qrel",
+    "leakage_group": "lgrp",
+    "dedup_release": "drel",
+    "role_manifest": "rolemf",
+    "collection_assignment": "coll",
+    "generation_attempt": "att",
+    "reasoning_trace": "rtrace",
+    "capture_manifest": "cap",
+    "activation_index": "aidx",
+    "activation_block": "ablk",
+    "activation_coordinate": "acoord",
+    "eligibility_assessment": "elig",
+    "retention_record": "ret",
+    "intervention_context": "ictx",
+    "compute_measurement": "cmeas",
+    "gate_evidence": "gev",
+    "execution_authorization": "xauth",
+    # M1.1 corrective additions
+    "derived_population": "dpop",
+    "historical_claim": "hclaim",
 }
 _ID_RE = re.compile(r"^(?P<prefix>[a-z]+)_(?P<digest>[0-9a-f]{%d})$" % ID_HEX_LENGTH)
 RUN_ID_RE = re.compile(r"^run_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}_[0-9a-f]{6}$")

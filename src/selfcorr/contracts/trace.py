@@ -10,6 +10,12 @@ Schema history
 * v2 (Stage 4): source data (experiment, dataset revision and split, duplicate group), rendered prompt text and
   template hash, effective sampling settings and seed, device, EOS flag, raw backend stop reason, serving context,
   batch size, library versions and synthetic fixture id. v1 records migrate with the new fields unknown.
+
+M1 (2026-12-05): ``GenerationTrace`` v2 stays the contract of the **legacy** writer (``generation/collection.py``)
+until the atomic M3 writer migration. The revised trace contract is the additive
+:class:`~selfcorr.contracts.reasoning_trace.ReasoningTrace` (canonical question, collection assignment, attempt,
+capture references, emitted/processed accounting, standard and extended views). Legacy records convert through
+``reasoning_trace.from_legacy_generation_trace`` with every new fact marked unknown (D-158).
 """
 
 from __future__ import annotations
@@ -39,6 +45,31 @@ Termination = Literal["eos", "stop_sequence", "max_new_tokens", "context_limit",
 TRUNCATING_TERMINATIONS = frozenset({"max_new_tokens", "context_limit"})
 SeedScope = Literal["request", "batch"]
 DISCOVERY_SPLITS = ("train", "validation", "test")
+
+
+def check_generation_consistency(t) -> None:
+    """Token, termination and synthetic-marking rules shared by ``GenerationTrace`` and the revised
+    ``ReasoningTrace`` (``contracts/reasoning_trace.py``). Raises ValueError (inside pydantic validators)."""
+    if t.generation_length != len(t.generated_token_ids):
+        raise ValueError(
+            f"generation_length {t.generation_length} != len(generated_token_ids) {len(t.generated_token_ids)}"
+        )
+    if t.generation_length > t.sampling.max_new_tokens:
+        raise ValueError("generation_length exceeds sampling.max_new_tokens")
+    if t.truncated != (t.termination in TRUNCATING_TERMINATIONS):
+        raise ValueError("truncated must be true exactly when termination is max_new_tokens or context_limit")
+    if t.termination == "max_new_tokens" and t.generation_length != t.sampling.max_new_tokens:
+        raise ValueError("termination max_new_tokens requires generation_length == sampling.max_new_tokens")
+    if (t.termination == "error") != (t.error is not None):
+        raise ValueError("error text must be present exactly when termination is 'error'")
+    if t.eos_emitted != (t.termination == "eos"):
+        raise ValueError("eos_emitted must be true exactly when termination is 'eos'")
+    if t.max_context_tokens is not None and len(t.prompt_token_ids) + t.generation_length > t.max_context_tokens:
+        raise ValueError("prompt + generated tokens exceed max_context_tokens")
+    if t.backend == "scripted_fixture" and not t.provenance.synthetic:
+        raise ValueError("scripted_fixture traces must be marked synthetic")
+    if t.synthetic_fixture_id is not None and not t.provenance.synthetic:
+        raise ValueError("traces built from synthetic fixtures must be marked synthetic")
 
 
 @register_record
@@ -90,28 +121,8 @@ class GenerationTrace(Record):
                                        self.sampling.model_dump(mode="json"), self.seed, self.sample_index)
         if self.trace_id != expected_id:
             raise ValueError(f"trace_id {self.trace_id} does not match its generation fields (expected {expected_id})")
-        if self.generation_length != len(self.generated_token_ids):
-            raise ValueError(
-                f"generation_length {self.generation_length} != len(generated_token_ids) {len(self.generated_token_ids)}"
-            )
-        if self.generation_length > self.sampling.max_new_tokens:
-            raise ValueError("generation_length exceeds sampling.max_new_tokens")
-        if self.truncated != (self.termination in TRUNCATING_TERMINATIONS):
-            raise ValueError("truncated must be true exactly when termination is max_new_tokens or context_limit")
-        if self.termination == "max_new_tokens" and self.generation_length != self.sampling.max_new_tokens:
-            raise ValueError("termination max_new_tokens requires generation_length == sampling.max_new_tokens")
-        if (self.termination == "error") != (self.error is not None):
-            raise ValueError("error text must be present exactly when termination is 'error'")
-        if self.eos_emitted != (self.termination == "eos"):
-            raise ValueError("eos_emitted must be true exactly when termination is 'eos'")
-        if self.max_context_tokens is not None and \
-                len(self.prompt_token_ids) + self.generation_length > self.max_context_tokens:
-            raise ValueError("prompt + generated tokens exceed max_context_tokens")
+        check_generation_consistency(self)
         namespace = self.provenance.namespace
-        if self.backend == "scripted_fixture" and not self.provenance.synthetic:
-            raise ValueError("scripted_fixture traces must be marked synthetic")
-        if self.synthetic_fixture_id is not None and not self.provenance.synthetic:
-            raise ValueError("traces built from synthetic fixtures must be marked synthetic")
         if namespace == "scientific":
             if self.backend == "scripted_fixture":
                 raise ValueError("scientific traces must come from a real generation backend")

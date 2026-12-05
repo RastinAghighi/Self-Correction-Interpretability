@@ -1,0 +1,32 @@
+schema_version: 1
+# TARGET ARCHITECTURE - INACTIVE DRAFT (M1, docs/RESEARCH_DECISIONS.md D-133..D-137, D-160).
+# Not read by Registry.load or any runtime path. The legacy seven-slot configuration in configs/experiments/ stays
+# operational for development and regression tests until the atomic M2 migration. Nothing here is admitted.
+config_status: draft
+runtime_status: inactive
+relationship_definition_version: leakage-relevance-v1   # Q4 definition, recorded verbatim in D-135
+protected_precedence: locked                            # D-013: protected evaluation data always wins
+complete_dedup_required_before_collection: true
+equal_source_representation_required: false
+source_specific_primary_classifiers_required: false
+sources:
+  # The seven previously registered discovery sources remain candidates (D-009 clarified by D-133).
+  - {dataset_id: numinamath_1_5, admission: candidate}
+  - {dataset_id: deepmath_103k, admission: candidate}
+  - {dataset_id: s1_full59k, admission: candidate}
+  - {dataset_id: deepscaler_difficulty, admission: candidate}
+  - {dataset_id: big_math_rl_verified, admission: candidate}
+  - {dataset_id: mathscaleqa_2m, admission: candidate}
+  - {dataset_id: reasoning_gym, admission: candidate}
+  - {dataset_id: openmathreasoning, admission: candidate, note: "previously backup only"}
+  # Annotation-development resources need inventory, provenance, licence, lifecycle and protected-overlap review
+  # before any discovery admission (D-106, D-112). Not admitted.
+  - {dataset_id: prm800k, admission: pending_inventory_review, note: "PRM800K test derives from MATH-500 (protected)"}
+  - {dataset_id: processbench, admission: pending_inventory_review, note: "reserved for independent judge evaluation"}
+  - {dataset_id: reasoningflow, admission: pending_inventory_review}
+  - {dataset_id: spare, admission: pending_inventory_review, note: "no released corpus"}
+dedup:                                                   # D-008 OPEN: every value unset
+  near_duplicate_threshold: null
+  semantic_threshold: null
+  related_problem_verification_policy: null
+  grouping_method_id: null

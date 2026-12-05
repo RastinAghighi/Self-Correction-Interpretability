@@ -1,5 +1,26 @@
 # Implementation Roadmap
 
+> **M1 (2026-12-05):** the approved implementation order is now M0-M8 (D-154). The numbered stage table below is
+> the historical stage roadmap (Stages 1-13; Stages 1-5D are complete). Rows describing seven experiments, per-experiment quotas, 1,120/224
+> classifiers, vLLM generation, replay-based extraction and per-DTM SAEs are superseded (D-133..D-152).
+
+| Checkpoint | Objective | Status |
+|---|---|---|
+| M0 | Baseline audit and migration specification | done (`docs/M0_BASELINE_AUDIT_AND_MIGRATION_REPORT.md`) |
+| M1 | Decision register and shared data contracts (incl. M1.1 corrections) | done, pending owner review (`docs/M1_DECISION_REGISTER_AND_CONTRACTS_REPORT.md`, M1.1 section) |
+| M2 | Stage 3 revision: master discovery pool, global deduplication, research-role assignment | not started |
+| M3 | Stage 4 revision: Transformers-only generation, attempts, RNG policy, continuation | not started |
+| M4 | Stage 6A: original activation capture | not started |
+| M5 | Stage 6B: transactional activation storage | not started |
+| M6 | Stage 5/6 integration: annotation, collection and retention | not started |
+| M7 | Stage 6C: downstream compatibility and instrumentation | not started |
+| M8 | Integrated offline validation and release audit | not started |
+
+Each checkpoint needs explicit owner authorization. Pretrained-model validation, GPU execution and the ~2K pilot need
+separate authorization (validation levels 2-4, D-153).
+
+## Historical roadmap (Stages 1-13)
+
 Stage 1 (this foundation) is complete when its CPU suite has passed twice; see `docs/STAGE_01_REPORT.md`. Each later
 stage ends with a gate; do not start a stage whose predecessor's gate has not passed. Stage numbers match
 `selfcorr.orchestration.stages.ROADMAP`.

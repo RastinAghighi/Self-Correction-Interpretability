@@ -77,6 +77,20 @@ Stage 1 wrote the suite without executing it. Stage 1B executed it on Python 3.1
 collected cases (303 passed; 2 failures caused by a test-construction defect), then 321 cases after corrections and
 new regression tests, passing in two consecutive runs. Details: `docs/STAGE_01_VERIFICATION_REPORT.md`.
 
+## M1 contract tests (2026-12-05)
+
+| Suite | Covers |
+|---|---|
+| `tests/unit/test_m1_pool_roles.py` | canonical questions and memberships, equivalence vs leakage relevance (Q4), candidate vs verified evidence, reference disagreement and quarantine, protected precedence, dedup release consistency, research-role compatibility, group isolation, frozen evaluation, release references |
+| `tests/unit/test_m1_collection_trace.py` | collection assignments, adaptive rounds, technical retries, accepted-attempt uniqueness, `ReasoningTrace` identities/views/token accounting, historical v1/v2 readability, provenance-preserving migration, the legacy-writer scientific refusal |
+| `tests/unit/test_m1_capture.py` | the 20 activation completeness cases (policy-relative completeness, terminal token, post-termination and padding exclusion, plan fixed before execution, independent integrity/publication/eligibility, origin, native dtype, empty expected set) plus position sets and intervention contexts |
+| `tests/unit/test_m1_retention_readiness.py` | multi-role retention, review vs authorization vs deletion, backup evidence, append-only history, compute measurements, operation-specific readiness |
+| `tests/unit/test_m1_register_and_configs.py` | decision-register integrity (unique ids, superseded references, traceability, Q4 verbatim) and the inactive target configuration schemas |
+| `tests/unit/test_m1_1_corrections.py` | M1.1: group-level lifecycle compatibility from bound evidence, derived balanced evaluation, manifest identity binding, release-level integrity (cross-group leakage edges, extraneous members, conflicting sources, protection, content digests), historical claims, capture cross-record provenance and layer scope, retention temporal semantics, readiness threshold/binding/prerequisite/authorization checks and operation families |
+
+These are contract-level tests on synthetic records. They do not establish runtime enforcement (M2-M8) or any
+scientific readiness.
+
 ## Network policy: what is actually enforced
 
 * Default pytest suite: `tests/conftest.py` blocks `socket.connect`, `connect_ex`, `create_connection` and

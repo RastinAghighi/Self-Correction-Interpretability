@@ -1,5 +1,95 @@
 # Architecture
 
+> **M1 (2026-12-05):** the methodology was revised (Batches A-H, Q1-Q5; `docs/RESEARCH_DECISIONS.md` D-132..D-160).
+> The sections after "Architecture states" describe the **legacy** slot-based architecture, which stays operational
+> for development and regression tests during the migration but is not approved for revised scientific production
+> (D-158). Read "Architecture states" first.
+
+## Architecture states (M1)
+
+### Legacy architecture (operational for development and regression only)
+
+| Component | Where | Replaced by |
+|---|---|---|
+| Seven experiment slots, dataset ownership (D-001, superseded) | `configs/experiments/slot_0*.yaml`, `config/schema.py` `ExperimentSlot`, registry cross-validation | M2 (atomic) |
+| Per-experiment quotas and the 224-classifier aggregate (D-004/D-005, superseded) | `configs/experiments/collection_targets.yaml`, `data/quotas.py` | M2 (atomic) |
+| Dedup allocation priority, keep-one, 80/10/10 split inside dedup (D-068 clauses, superseded) | `dedup/engine.py` `_stage_resolve`, `configs/dedup/global.yaml` | M2 |
+| Slot-derived dedup completeness, `dedup fetch --slot` | `dedup/engine.py` `required_discovery_datasets`, `dedup_cli.py` | M2 |
+| vLLM as pilot/full generation backend; `VLLMBackend` | `configs/profiles/{pilot,full}.yaml`, `generation/backends.py`, `generate_cli.py` | M3 |
+| Legacy generation writer (`GenerationTrace` v2, no attempt provenance, no capture) | `generation/collection.py` | M3 (writer migration) |
+| Replay-dependent eligibility (`technical_activation_replay`) | `annotation/eligibility.py` | M6 |
+| Stage 5C readiness report (vLLM detokenization, replay parity, D-001 blockers) | `annotation/readiness.py`, `configs/annotation/validation_status.yaml` | M2/M3/M6 gates |
+| Pilot/full gates keyed on experiment slots | `orchestration/gates.py` | M2/M3 |
+
+M1 runtime safeguard: `generation.collection.collect` refuses scientific-namespace runs. The legacy writer records no
+collection assignment or attempt provenance and captures no original activations, which can never be recovered
+afterwards (D-144, D-158). Test-namespace behaviour is unchanged.
+
+### Target architecture (contracts implemented in M1; runtime not implemented)
+
+```
+source records (ProblemRecord, prob_)
+   │ verified equivalence (QuestionRelationship, qrel_)            verified leakage relevance (qrel_)
+   ▼                                                                         │
+canonical questions (CanonicalQuestion, cq_) ──── members of ───► leakage groups (LeakageGroup, lgrp_)
+   │                                                                         │
+   └──────────── population of ──► deduplication release (DedupReleaseManifest, drel_)
+                                             │ referenced by exactly one
+                                             ▼
+                          research-role assignment (RoleAssignmentManifest, rolemf_; versioned, frozen evaluation)
+                                             │
+                                             ▼
+                          collection assignment (CollectionAssignment, coll_; protocol, round, candidate order)
+                                             │ 1..n technical attempts
+                                             ▼
+                          generation attempt (GenerationAttempt, att_; retry provenance, acceptance)
+                                             │ completed attempt
+                                             ▼
+                          reasoning trace (ReasoningTrace, rtrace_) ──► capture manifests (CaptureManifest, cap_)
+                                                                              │ policy-relative completeness
+                                                                              ▼
+                          activation index (ActivationIndex, aidx_; native-dtype blocks, integrity, publication)
+                                             │
+                          eligibility (ScientificEligibilityAssessment)   retention (RetentionRecord, ret_)
+                          intervention provenance (InterventionCaptureContext, ictx_)
+                          measurements (ComputeMeasurement)   readiness (GateEvidence, ExecutionAuthorization)
+```
+
+Modules: `contracts/{positions,pool,roles,collection,reasoning_trace,capture,intervention,retention,compute,
+operation_readiness}.py`; inactive drafts `configs/pool/{master_pool,research_roles}.yaml` and
+`configs/collection/targets.yaml` (schemas in `config/target_schema.py`, not read by `Registry.load`).
+
+M1.1 additions (D-161..D-166):
+
+* **Lifecycle evidence**: a role manifest binds versioned `EvaluationPartition` references (`lifecycle_evidence`);
+  `check_lifecycle_compatibility` derives each leakage group's exposure from them and applies the approved policy to
+  every member of the group (development data may enter training, never final evaluation; independent acceptance
+  stays out of classifier and SAE training; undecided pairs stay unestablished).
+* **Derived evaluation populations**: `DerivedEvaluationPopulation` (`dpop_`) records an optional balanced subset of
+  a frozen natural final evaluation (parent manifest and version, release, predefined policy, frozen membership
+  digest, never an independent replication). Independent group-disjoint evaluations remain supported.
+* **Historical claims**: `HistoricalProvenanceClaim` (`hclaim_`) adds verified associations to immutable historical
+  traces without execution or activation history.
+* **Integrity**: content-derived identities for role manifests, relationships, collection assignments, activation
+  indexes and eligibility assessments; release content digests; the release-level validator; capture cross-record
+  checks without wildcards; declared capture scope (primary all-layer sweep vs diagnostic subsets); retention
+  authorization states (`none`, `superseded`, `stale`, `current`); readiness bindings, threshold binding, typed
+  prerequisite re-evaluation and operation families (including the separate token-level experiment).
+
+### Transitional architecture (during M1-M8)
+
+| State | Components |
+|---|---|
+| Operational (legacy) | everything in the legacy table above; Stage 2 adapters; Stage 5 annotation workflow (unchanged methodology) |
+| Operational and preserved into the target | tokenizer loader and parity checks, prompt rendering, `HFTransformersBackend` semantics, alignment, labels, human workflow, judge protocol, lifecycle, contracts v1/v2 |
+| Historical compatibility paths | `GenerationTrace` v1/v2 (readable unchanged) and `reasoning_trace.from_legacy_generation_trace` (unknown provenance stays unknown); `ActivationRecord` v1 (placeholder, never produced) |
+| Contract-only (incomplete) | all target contracts above, including the M1.1 lifecycle, derived-population, historical-claim and readiness corrections; cross-record validators exist but no runtime path calls them yet |
+| Not implemented | master-pool engine and role allocation (M2), HF-only generation with attempts and RNG policy (M3), capture hooks (M4), storage engine (M5), eligibility/retention controllers and causal boundary detector (M6), read paths and instrumentation (M7) |
+| Scientifically blocked | every scientific operation (`contracts/operation_readiness.py`): no operation-specific evidence or authorization exists |
+
+Atomic changes still ahead (M0 §17.9): the slot/quota removal set (M2), the writer switch to `ReasoningTrace` with
+attempts (M3), the profile backend switch with gate and readiness updates (M3), the readiness gate replacement (M6).
+
 ## Principles
 
 1. **One implementation, configured per experiment.** All seven discovery experiments run the same code; they differ

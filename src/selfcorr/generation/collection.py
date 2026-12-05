@@ -340,6 +340,13 @@ def collect(*, registry: "Registry", spec: CollectionSpec, items: Sequence[Gener
     if spec.max_context_tokens and spec.max_prompt_tokens + spec.sampling.max_new_tokens > spec.max_context_tokens:
         raise SafetyGateError(f"max_prompt_tokens {spec.max_prompt_tokens} + max_new_tokens "
                               f"{spec.sampling.max_new_tokens} exceeds the serving context {spec.max_context_tokens}")
+    if spec.namespace == "scientific":
+        # M1 migration safeguard (D-158): this legacy writer records no collection assignment or attempt provenance
+        # and captures no original activations, which can never be recovered afterwards (D-144). Scientific
+        # generation waits for the revised Transformers capture pipeline (M3/M4). Test-namespace runs are unchanged.
+        raise SafetyGateError("scientific generation through the legacy slot-based writer is disabled during the "
+                              "migration (D-158): it would produce traces without collection/attempt provenance and "
+                              "without simultaneous original-activation capture (D-144); see docs/ARCHITECTURE.md")
     git = git_state(repo_root_from_package())
     if spec.namespace == "scientific" and (git["commit"] is None or git["dirty"] is not False):
         raise SafetyGateError(f"scientific generation requires a clean, committed checkout (commit={git['commit']}, "
