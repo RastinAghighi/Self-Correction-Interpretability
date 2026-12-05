@@ -181,15 +181,17 @@ def _pretrained(evidence, auths=(), track="target_shared_pool"):
 
 
 def test_pretrained_validation_needs_scientific_evidence_and_explicit_authorization():
+    # M3 migration (D-192): the scientific precondition is verified pinned model files (pinned_model_files_verified),
+    # no longer the run's own capture-parity result (circular before M3).
     impl = _ev("bounded_pretrained_validation", "hf_generation_and_capture", "implementation", sci=False)
-    parity = _ev("bounded_pretrained_validation", "pretrained_capture_parity", "pretrained_validation")
+    parity = _ev("bounded_pretrained_validation", "pinned_model_files_verified", "pretrained_validation")
     rep = _pretrained([impl])
     assert not rep["ready"] and any("no evidence" in x for x in rep["blockers"])           # missing empirical evidence
     rep = _pretrained([impl, parity])
     assert rep["scientifically_ready"] and not rep["authorized_for_execution"]           # missing authorization
     assert any("authorization" in x for x in rep["blockers"])
     assert _pretrained([impl, parity], [_auth("bounded_pretrained_validation")])["authorized_for_execution"]
-    synthetic = _ev("bounded_pretrained_validation", "pretrained_capture_parity", "pretrained_validation", sci=False)
+    synthetic = _ev("bounded_pretrained_validation", "pinned_model_files_verified", "pretrained_validation", sci=False)
     rep = _pretrained([impl, synthetic])
     assert not rep["ready"] and any("test-namespace or synthetic" in x for x in rep["blockers"])
     assert not _pretrained([impl, parity], [_auth("bounded_pretrained_validation", sci=False)])[
@@ -198,14 +200,14 @@ def test_pretrained_validation_needs_scientific_evidence_and_explicit_authorizat
 
 def test_evidence_must_match_model_and_configuration():
     impl = _ev("bounded_pretrained_validation", "hf_generation_and_capture", "implementation", sci=False)
-    other_model = _ev("bounded_pretrained_validation", "pretrained_capture_parity", "pretrained_validation",
+    other_model = _ev("bounded_pretrained_validation", "pinned_model_files_verified", "pretrained_validation",
                       bound={"config_sha256": CFG, "model_revision": "1" * 40})
     rep = _pretrained([impl, other_model])
     assert not rep["ready"] and any("model_revision" in x for x in rep["blockers"])
-    other_cfg = _ev("bounded_pretrained_validation", "pretrained_capture_parity", "pretrained_validation",
+    other_cfg = _ev("bounded_pretrained_validation", "pinned_model_files_verified", "pretrained_validation",
                     bound={"config_sha256": "d" * 64, "model_revision": REV})
     assert not _pretrained([impl, other_cfg])["ready"]
-    parity = _ev("bounded_pretrained_validation", "pretrained_capture_parity", "pretrained_validation")
+    parity = _ev("bounded_pretrained_validation", "pinned_model_files_verified", "pretrained_validation")
     wrong_auth = _auth("bounded_pretrained_validation", bound={"config_sha256": "d" * 64, "model_revision": REV})
     assert not _pretrained([impl, parity], [wrong_auth])["authorized_for_execution"]
     with pytest.raises(ValidationError, match="has no"):
@@ -215,7 +217,7 @@ def test_evidence_must_match_model_and_configuration():
 def test_legacy_infrastructure_never_obtains_scientific_readiness():
     impl = _ev("bounded_pretrained_validation", "hf_generation_and_capture", "implementation", sci=False,
                track="legacy_slot_architecture")
-    parity = _ev("bounded_pretrained_validation", "pretrained_capture_parity", "pretrained_validation",
+    parity = _ev("bounded_pretrained_validation", "pinned_model_files_verified", "pretrained_validation",
                  track="legacy_slot_architecture")
     rep = _pretrained([impl, parity], [_auth("bounded_pretrained_validation", track="legacy_slot_architecture")],
                       track="legacy_slot_architecture")
@@ -258,5 +260,7 @@ def test_gates_are_operation_specific():
     assert "global_dedup_release" in rep["missing_prerequisites"]
     # M2 added two engineering operations (inventory inspection, synthetic fixture dedup); every other one is
     # scientific and needs explicit authorization.
-    engineering = {"offline_infrastructure_tests", "dataset_inventory_inspection", "synthetic_fixture_dedup"}
+    # M3 added two offline generation engineering operations (scripted fixtures, random-weight tiny models).
+    engineering = {"offline_infrastructure_tests", "dataset_inventory_inspection", "synthetic_fixture_dedup",
+                   "offline_scripted_generation", "offline_tiny_model_generation"}
     assert all(g.scientific == (g.operation not in engineering) for g in OPERATION_GATES.values())

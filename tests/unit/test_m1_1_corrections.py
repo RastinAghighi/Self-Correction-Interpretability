@@ -642,8 +642,10 @@ def _offline(track="target_shared_pool"):
 
 
 def _pretrained_evidence():
+    # M3 migration (D-192): permission to run bounded pinned-model validation no longer requires that run's own
+    # result (pretrained_capture_parity, formerly circular); it requires verified pinned model files instead.
     return [_ev("bounded_pretrained_validation", "hf_generation_and_capture", "implementation", sci=False),
-            _ev("bounded_pretrained_validation", "pretrained_capture_parity", "pretrained_validation")]
+            _ev("bounded_pretrained_validation", "pinned_model_files_verified", "pretrained_validation")]
 
 
 def _contexts(*ops, **over):
@@ -652,6 +654,8 @@ def _contexts(*ops, **over):
 
 def test_threshold_evidence_must_match_the_current_threshold():
     ev = [*_offline(), *_pretrained_evidence(),
+          # M3: the bounded run's capture-parity result is now required by the dependent operation
+          _ev("execution_configuration_validation", "pretrained_capture_parity", "pretrained_validation"),
           _ev("execution_configuration_validation", "batching_numerics", "empirical_execution",
               measurements={"max_abs_activation_difference": 0.5}, thresholds_applied={"activation_tolerance": 0.80})]
     ctxs = _contexts("offline_infrastructure_tests", "bounded_pretrained_validation")
@@ -680,7 +684,7 @@ def test_required_bindings_and_implementation_version_cannot_be_omitted():
     rep = evaluate_operation(tb.readiness_context("bounded_pretrained_validation", bound=no_tok), ev, [], ctxs)
     assert not rep.ready and any("required operation bindings unset: ['tokenizer_revision']" in x for x in rep.blockers)
     evidence_without = [*_offline(), _pretrained_evidence()[0],
-                        _ev("bounded_pretrained_validation", "pretrained_capture_parity", "pretrained_validation",
+                        _ev("bounded_pretrained_validation", "pinned_model_files_verified", "pretrained_validation",
                             bound=no_tok)]
     rep = evaluate_operation(tb.readiness_context("bounded_pretrained_validation"), evidence_without, [], ctxs)
     assert not rep.ready and any("tokenizer_revision None" in x for x in rep.blockers)

@@ -9,10 +9,10 @@
 | M0 | Baseline audit and migration specification | done (`docs/M0_BASELINE_AUDIT_AND_MIGRATION_REPORT.md`) |
 | M1 | Decision register and shared data contracts (incl. M1.1 corrections) | done, accepted by the owner (`docs/M1_DECISION_REGISTER_AND_CONTRACTS_REPORT.md`, M1.1 section) |
 | M2 | Stage 3 revision: master discovery pool, global deduplication, research-role assignment | implemented offline incl. M2.1 corrections, pending owner review (`docs/M2_MASTER_DISCOVERY_POOL_AND_DEDUP_REPORT.md`); no production dedup |
-| M3 | Stage 4 revision: Transformers-only generation, attempts, RNG policy, continuation | not started |
+| M3 | Stage 4 revision: Transformers-only generation, attempts, RNG policy, continuation | implemented offline incl. M3.1 corrections (owner decisions D1-D5 = D-194..D-198; C1-C8 = D-199..D-205) and the M3.1 final closure (F1-F4 recorded; legacy research-model loading fail-closed; D-206, D-207), pending owner acceptance (`docs/M3_TRANSFORMERS_GENERATION_AND_EXECUTION_REPORT.md`, M3.1 section); no pinned-model, pilot or production generation |
 | M4 | Stage 6A: original activation capture | not started |
 | M5 | Stage 6B: transactional activation storage | not started |
-| M6 | Stage 5/6 integration: annotation, collection and retention | not started |
+| M6 | Stage 5/6 integration: annotation, collection and retention | not started. Carries D-206 (indexed authoritative assignment/attempt/acceptance lookup before bulk collection) and D-207 (role-specific reuse of accepted traces) |
 | M7 | Stage 6C: downstream compatibility and instrumentation | not started |
 | M8 | Integrated offline validation and release audit | not started |
 
@@ -24,6 +24,15 @@ real-data profiling (D-186), verification volume/cost and trusted authorization;
 integrity and completeness of the authoritative collected/intermediate database state on resume, and upstream-schema
 verification that adapters preserve all task-defining context (the offline classifier is not proof of completeness).
 It does not reorder M3-M8.
+
+**Production collection-readiness prerequisites (M3.1 final review):** before bulk scientific natural collection
+(not before offline M4-M6): indexed authoritative assignment, attempt and acceptance lookup with bounded processing
+that preserves protocol-level uniqueness, retry history, integrity and resume guarantees, with a review of the other
+repeated history scans (D-206; the current filesystem store scans every assignment record per insertion and is
+accepted for bounded offline development only); a validated authority-transfer or shared-authority mechanism before
+any distributed collection (D-199, F1); a versioned procedure for unresolved completion evidence and an investigation
+of technical-failure and unresolved-completion selection bias (D-202, F2); the retry RNG policy and limit (D-196); the
+capture-failure policy (D-198); trusted owner authorization (M8).
 
 Each checkpoint needs explicit owner authorization. Pretrained-model validation, GPU execution and the ~2K pilot need
 separate authorization (validation levels 2-4, D-153).

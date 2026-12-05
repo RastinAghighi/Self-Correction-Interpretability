@@ -30,11 +30,11 @@ provisional:
   reference_condition: null
   annotation_acceptance_thresholds: null
   long_context_strategy: null
-  operational_generation_boundary_tokens: null
-  extended_generation_boundary_tokens: null
-  gpu_inference_batch_size: null
+  operational_generation_boundary_tokens: null    # M3: GenerationPolicyRef.standard_boundary_tokens (D-020/D-190)
+  extended_generation_boundary_tokens: null       # M3: preassigned extension, same execution (D-190)
+  gpu_inference_batch_size: null                  # M3 engine batch size is technical only (D-188)
   candidate_processing_batch_size: null
-  rng_execution_policy: null
+  rng_execution_policy: null                      # M3: per-question streams; retry seed mode OPEN (D-189)
   storage_format: null
   physical_layout: null
   shard_size: null

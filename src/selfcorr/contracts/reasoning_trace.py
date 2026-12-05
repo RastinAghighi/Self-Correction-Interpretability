@@ -75,11 +75,24 @@ class TraceView(ContractModel):
     generated_token_end: NonNegStrictInt
     processed_generated_tokens: Optional[NonNegStrictInt] = None   # inside this view; None = unknown
     boundary_policy_id: Optional[str] = None                       # operational cap identity (D-020 OPEN)
+    # M3 (D-191): how the view ends. ``processed_generated_tokens`` counts what had been processed when the view's
+    # boundary was reached; ``processed_after_boundary`` counts view tokens processed only later, by the natural
+    # continuation of the same execution (normally the boundary token of a standard view that was extended).
+    termination: Optional[Termination] = None
+    right_censored: Optional[StrictBool] = None        # True: the boundary cut an unfinished generation
+    processed_after_boundary: Optional[NonNegStrictInt] = None
 
     @model_validator(mode="after")
     def _check(self) -> "TraceView":
         if self.processed_generated_tokens is not None and self.processed_generated_tokens > self.generated_token_end:
             raise ValueError("a view cannot process more tokens than it contains")
+        if self.processed_after_boundary is not None and (
+                self.processed_generated_tokens is None or
+                self.processed_generated_tokens + self.processed_after_boundary > self.generated_token_end):
+            raise ValueError("tokens processed after the boundary are counted within the view's own tokens")
+        if self.right_censored is not None and self.termination is not None and \
+                self.right_censored != (self.termination in ("max_new_tokens", "context_limit")):
+            raise ValueError("a view is right-censored exactly when a generation cap or context limit ended it")
         return self
 
 

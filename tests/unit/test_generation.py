@@ -519,7 +519,9 @@ def test_cli_safety_gates(capsys, tmp_path):
     code, _, err = _cli(capsys, "generate", "run", "--artifact-root", root, "--model", "deepseek_r1_distill_llama_8b")
     assert code == 3 and "forbids research model weights" in err
     code, _, err = _cli(capsys, "generate", "run", "--artifact-root", root, "--mode", "pilot")
-    assert code == 3 and "needs a cleaned dataset" in err  # never falls back to fixtures
+    # M3 migration (D-187): legacy per-dataset pilot/full generation is retired before any source is read
+    # (previously: "needs a cleaned dataset"); it never falls back to fixtures either way.
+    assert code == 3 and "legacy per-dataset pilot/full generation is retired" in err
     code, _, err = _cli(capsys, "generate", "run", "--artifact-root", root, "--mode", "pilot", "--model", "tiny_llama_4l")
     assert code == 3 and "requires real research models" in err
     code, _, err = _cli(capsys, "generate", "run", "--artifact-root", root, "--backend", "vllm")

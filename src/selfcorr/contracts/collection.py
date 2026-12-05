@@ -30,7 +30,8 @@ from .base import ContractModel, Record, register_record
 from .common import (NonNegStrictInt, PosStrictInt, RecordProvenance, SamplingParams, Sha256Hex,
                      ensure_scientific_model_pins)
 from .pool import CQ_PATTERN, DREL_PATTERN, LG_PATTERN
-from .roles import ROLE_MF_PATTERN, TRAINING_COLLECTION_ROLES, ResearchRole, RoleAssignmentManifest
+from .roles import (ROLE_MF_PATTERN, TRAINING_COLLECTION_ROLES, ResearchRole, RoleAssignmentManifest,
+                    roles_compatible)
 from .trace import Termination
 
 COLL_PATTERN = r"^coll_[0-9a-f]{24}$"
@@ -82,16 +83,45 @@ class GenerationPolicyRef(ContractModel):
     standard_boundary_tokens: Optional[PosStrictInt] = None   # operational cap (D-020 OPEN); unset in drafts
     backend: Literal["hf_transformers", "scripted_fixture"]   # vLLM is not an approved subject backend (D-143)
     capture_policy_id: Optional[str] = None
+    # M3 (D-187, D-190): a preassigned extended-generation boundary (outcome-blind, fixed before generation) and the
+    # execution-engine identity, so an engine change is never invisible under an unchanged policy identity.
+    extended_boundary_tokens: Optional[PosStrictInt] = None
+    execution_engine: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _check_boundaries(self) -> "GenerationPolicyRef":
+        if self.extended_boundary_tokens is not None:
+            if self.standard_boundary_tokens is None or self.extended_boundary_tokens <= self.standard_boundary_tokens:
+                raise ValueError("an extended boundary continues a declared, smaller standard boundary")
+            if self.sampling.max_new_tokens != self.extended_boundary_tokens:
+                raise ValueError("an extension-assigned policy generates up to its extended boundary "
+                                 "(sampling.max_new_tokens == extended_boundary_tokens)")
+        elif self.standard_boundary_tokens is not None and self.execution_engine is not None and \
+                self.sampling.max_new_tokens != self.standard_boundary_tokens:
+            raise ValueError("without an extension the generation cap is the standard boundary")
+        return self
+
+
+# Fields added after M1; omitted from the identity payload while unset so existing identities are unchanged.
+_POLICY_FIELDS_ADDED_M3 = ("extended_boundary_tokens", "execution_engine")
+
+
+def _policy_identity(policy: "GenerationPolicyRef") -> dict:
+    data = policy.model_dump(mode="json")
+    return {k: v for k, v in data.items() if not (k in _POLICY_FIELDS_ADDED_M3 and v is None)}
 
 
 def collection_assignment_id(protocol_id: str, canonical_question_id: str, role_manifest_id: str,
-                             round_id: str, *, research_role: str, generation_policy: "GenerationPolicyRef") -> str:
+                             round_id: str, *, research_role: str, generation_policy: "GenerationPolicyRef",
+                             covered_roles: Sequence[str] = ()) -> str:
     """M1.1: also binds the research role and the complete generation policy (model and tokenizer revisions,
-    sampling, boundary, backend, capture policy), so neither can change under an unchanged identifier."""
-    return artifact_id("collection_assignment", {"protocol": protocol_id, "question": canonical_question_id,
-                                                 "role_manifest": role_manifest_id, "round": round_id,
-                                                 "role": research_role,
-                                                 "generation_policy": generation_policy.model_dump(mode="json")})
+    sampling, boundary, backend, capture policy), so neither can change under an unchanged identifier.
+    M3: also binds the compatible roles one natural generation serves (``covered_roles``), when declared."""
+    payload = {"protocol": protocol_id, "question": canonical_question_id, "role_manifest": role_manifest_id,
+               "round": round_id, "role": research_role, "generation_policy": _policy_identity(generation_policy)}
+    if covered_roles:
+        payload["covered_roles"] = sorted(covered_roles)
+    return artifact_id("collection_assignment", payload)
 
 
 @register_record
@@ -111,13 +141,23 @@ class CollectionAssignment(Record):
     generation_policy: GenerationPolicyRef
     max_accepted_generations: Literal[1] = 1
     technical_retry_limit: Optional[PosStrictInt] = None   # provisional; unset until approved
+    # M3 (D-138 compatible overlap): every research role of the manifest that this ONE natural generation serves
+    # (e.g. training + natural_training_reservoir). Empty = only ``research_role`` (M1 records).
+    covered_roles: list[ResearchRole] = []
     provenance: RecordProvenance
 
     @model_validator(mode="after")
     def _check(self) -> "CollectionAssignment":
+        if self.covered_roles:
+            if self.covered_roles != sorted(set(self.covered_roles)) or self.research_role not in self.covered_roles:
+                raise ValueError("covered_roles is a sorted set that includes research_role")
+            bad = [(a, b) for a in self.covered_roles for b in self.covered_roles if not roles_compatible(a, b)]
+            if bad:
+                raise ValueError(f"one natural generation cannot serve incompatible roles {bad[0]} (D-138)")
         expected = collection_assignment_id(self.protocol_id, self.canonical_question_id, self.role_manifest_id,
                                             self.round.round_id, research_role=self.research_role,
-                                            generation_policy=self.generation_policy)
+                                            generation_policy=self.generation_policy,
+                                            covered_roles=self.covered_roles)
         if self.assignment_id != expected:
             raise ValueError(f"assignment_id must be derived from protocol, question, manifest and round ({expected})")
         if self.research_role in ("excluded", "protected_external_evaluation"):
@@ -327,6 +367,9 @@ def check_assignment_against_manifest(assignment: CollectionAssignment, manifest
     if assignment.research_role not in roles:
         raise SchemaError(f"{assignment.canonical_question_id} is not assigned role {assignment.research_role!r} "
                           f"(manifest roles {list(roles)})")
+    extra = sorted(set(assignment.covered_roles) - set(roles))
+    if extra:
+        raise SchemaError(f"{assignment.canonical_question_id}: covered roles {extra} are not assigned by the manifest")
     group = next(a.leakage_group_id for a in manifest.assignments
                  if assignment.canonical_question_id in a.canonical_question_ids)
     if group != assignment.leakage_group_id:

@@ -420,7 +420,7 @@ class ProfileConfig(StrictModel):
     subject_model: Identifier
     annotator_model: Optional[Identifier]
     annotation_backend: Literal["mock", "vllm", "hf_transformers"]
-    generation_backend: Literal["scripted_fixture", "vllm", "hf_transformers"]
+    generation_backend: Literal["scripted_fixture", "hf_transformers"]   # M3: vLLM retired as subject backend (D-143)
     resource_limits: ResourceLimits
     checkpointing: bool
     resume_supported: bool

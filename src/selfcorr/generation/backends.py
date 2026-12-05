@@ -24,7 +24,7 @@ from typing import Any, Mapping, Optional, Sequence
 from ..contracts.common import SamplingParams
 from ..errors import ConfigError, SafetyGateError
 from .interventions import BatchLayout, Intervention, no_intervention
-from .models import library_versions
+from .models import authorize_execution_model, library_versions
 
 DECODE = {"skip_special_tokens": False, "clean_up_tokenization_spaces": False}
 
@@ -74,6 +74,9 @@ class HFTransformersBackend:
                  max_context_tokens: Optional[int] = None, intervention: Intervention = no_intervention):
         if tokenizer.pad_token_id is None:
             raise ConfigError("tokenizer has no pad_token_id; set one before generating")
+        # M3.1 closure (D-200): before anything touches the model - only an authorized offline fixture, or a research
+        # model returned by load_research_model after its readiness gate (impossible in M3), is executable here.
+        self.authorized_operation = authorize_execution_model(model)
         self.model, self.tokenizer, self.precision = model, tokenizer, precision
         self.batch_size, self.intervention = batch_size, intervention
         self.device = str(next(model.parameters()).device)
@@ -116,6 +119,7 @@ class HFTransformersBackend:
         return {**eff, "batch_size": batch, "padding_side": "left", "decode": DECODE}
 
     def generate(self, requests: Sequence[GenerationRequest]) -> list[GenerationResult]:
+        authorize_execution_model(self.model)   # re-checked per call (weights may not change after construction)
         for r in requests:
             _check_ids(r.prompt_token_ids, f"{r.request_id}: prompt_token_ids")
             if self.max_context_tokens and len(r.prompt_token_ids) + r.sampling.max_new_tokens > self.max_context_tokens:
@@ -194,11 +198,11 @@ class VLLMBackend:
         tokenizer must agree with it on the parity probe before any generation (transformers#45488)."""
         if intervention is not None:
             raise SafetyGateError("interventions are not supported on the vLLM backend (see generation.interventions)")
-        if vllm_module is None:  # pragma: no cover - requires a Linux/GPU vLLM install
-            try:
-                import vllm as vllm_module
-            except ImportError as exc:
-                raise ConfigError("the vLLM backend needs vllm==0.33.0 on Linux with CUDA (`.[generation]`)") from exc
+        # M3.1 closure (D-143, D-200): vLLM is retired as the subject-model backend and would load pretrained weights
+        # in its engine; only contract stubs are accepted here (no real-engine path, no override).
+        if vllm_module is None or getattr(vllm_module, "__name__", None) == "vllm":
+            raise SafetyGateError("the vLLM engine is retired as the subject-model backend (D-143) and pretrained "
+                                  "execution is not authorized in M3; only contract stubs are accepted")
         self.vllm = vllm_module
         self.precision, self.max_context_tokens, self.device = precision, max_model_len, "cuda"
         self.engine_args = dict(model=model, tokenizer=model, revision=revision, tokenizer_revision=tokenizer_revision,

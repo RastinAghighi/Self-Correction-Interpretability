@@ -43,7 +43,7 @@ from .common import (
 
 Termination = Literal["eos", "stop_sequence", "max_new_tokens", "context_limit", "error"]
 TRUNCATING_TERMINATIONS = frozenset({"max_new_tokens", "context_limit"})
-SeedScope = Literal["request", "batch"]
+SeedScope = Literal["request", "batch", "per_question_stream"]   # M3: one generator per question
 DISCOVERY_SPLITS = ("train", "validation", "test")
 
 

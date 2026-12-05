@@ -40,7 +40,6 @@ class GenerationDefaults(StrictModel):
     base_seed: int = Field(0, ge=0)
     samples_per_question: int = Field(1, ge=1)
     hf_batch_size: int = Field(1, ge=1)
-    vllm_batch_size: int = Field(256, ge=1)
     shard_size: int = Field(256, ge=1)
     max_attempts: int = Field(3, ge=1)
 

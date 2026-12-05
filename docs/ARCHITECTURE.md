@@ -9,6 +9,84 @@
 > that mention slots, allocation priority, keep-one or the 80/10/10 split are historical. Read "Shared master
 > discovery pool (M2)" first.
 
+## M3.1 corrections to the generation boundary (2026-12-05)
+
+Owner decisions D1-D5 (D-194..D-198) and corrective entries D-199..D-205; report addendum in
+`docs/M3_TRANSFORMERS_GENERATION_AND_EXECUTION_REPORT.md` (section "M3.1").
+
+```
+CollectionAuthority(root)  authority.json (random id)            <- protocol.storage_authority_id must equal it
+  protocols/<proto_..>/    ONE authoritative history per collection protocol (single-writer protocol.lock)
+     protocol.json         protocol digest + execution identity (resume refused on any change)
+     runs/<run_id>/        subordinate execution invocations (never independent histories)
+     assignments/ attempts/ traces/ completions/ accepted/ compute/ quarantine/
+
+run_collection: checks (environment, authority binding, readiness, fixture authorization, assignments) -> lock ->
+  recover every assignment with check_generation_acceptance -> queue in candidate order ->
+  per physical batch (executor.batch_size): render+validate ONLY this batch -> planned -> running (dispatched) ->
+  execute -> trace (exclusive publish, read back) -> completion record (authoritative digest) ->
+  check_generation_acceptance -> acceptance marker -> completed(accepted) -> measurements (per attempt: tokens;
+  per batch: shared timings) -> final verify_store (same validator)
+```
+
+* **Authoritative storage domain** (D-199): one local filesystem; a protocol bound to authority A is refused under any
+  other root; a second assignment for an assigned question (other round/role/run) is refused. Cross-authority,
+  distributed and multi-host execution are unsupported (fail closed); no authority transfer is implemented.
+* **Controlled execution** (D-200): `models.authorize_offline_model` - only unchanged `build_tiny_model` fixtures
+  (registered + weight fingerprint), CPU, within the offline bounds; checked by the executor, by `DecodingSession`
+  construction and every `run`/continuation, and by `run_collection` before any record. Not an adversarial sandbox.
+* **Lifecycle** (D-201): planned = prepared, not dispatched (reused, no retry consumed); running = dispatched, start
+  not established (recovered as `process_interrupted`, `execution_start: uncertain`).
+* **Acceptance** (D-195, D-202): first compliant, integrity-validated attempt; one validator for acceptance, recovery,
+  resume and audit; completion evidence binds the trace digest; unresolved evidence is preserved, never accepted,
+  never retried. Publication: hard-link exclusive creation only (fails closed without hard links); atomic visibility
+  and process-crash recovery on a local filesystem; no power-loss or distributed-filesystem guarantee.
+* **Observer lifecycle** (D-203): forward identity `session_id#forward_index`; `before_forward` -> forward ->
+  `after_forward`; optional `abort_forward(ctx, failure)` with origin and `model_completed`; optional
+  `close(summary)` always; secondary errors never hide the original. Observation outcome is separate from generation
+  (D-198): `completed` + acceptance `not_decided` when only the observation failed; `capture_failure` never retried
+  automatically.
+* **Forward-time phase** (D-204): `RowForward.segment` (logical view) and `RowForward.execution_phase`
+  (`prompt_prefill` | `standard` | `continuation`, prefix-local).
+* **Timing** (D-205): measured times are per physical batch (`subject_kind="run"`); per-attempt timings `unknown`.
+* **Historical model loading (M3.1 closure, D-200):** `models.load_research_model` requires a named pinned-model
+  operation and its readiness gate (refused in M3) before Transformers is imported; `HFTransformersBackend` (the
+  `generate()` reference path) runs only `authorize_execution_model` models (an authorized fixture, or a model from
+  the gated loader); `VLLMBackend` accepts contract stubs only. One authority per protocol (F1); store scalability is
+  an M6 prerequisite (D-206); accepted traces are reused downstream, never regenerated for another use (D-207).
+
+## Transformers-only natural generation (M3, 2026-12-05)
+
+Offline implementation (D-187..D-193; `docs/M3_TRANSFORMERS_GENERATION_AND_EXECUTION_REPORT.md`):
+
+```
+ValidatedMasterPool --> CollectionProtocol (one release + manifest, generation policy, seed policy)
+        |                       |
+        v                       v
+ build_assignments  --> CollectionAssignment (one per canonical question; covered_roles for training+reservoir)
+        |
+        v
+ run_collection --> GenerationAttempt planned/running --> executor (TransformersExecutor | ScriptedExecutor)
+                                                            |  DecodingSession: per-row torch.Generator, HF warpers,
+                                                            |  DynamicCache, finished-row compaction, views,
+                                                            |  ForwardContext observers (M4 seam, metadata only)
+                                                            v
+                      ReasoningTrace (atomic) --> acceptance marker (exclusive) --> attempt completed/accepted
+                                                            + ComputeMeasurement records
+```
+
+* `generation/assignments.py` - protocol, assignments, seeded candidate order, pool re-checks, release binding (D-183).
+* `generation/sampling.py` - `SeedPolicy` (versioned SHA-256 seeds; retry mode explicit) and `RowSampler`.
+* `generation/engine.py` - the decoding loop, `SequenceRequest`/`SequenceOutcome`, `ForwardContext`/`RowForward`,
+  `TransformersExecutor`, `ScriptedExecutor`.
+* `generation/natural.py` - `NaturalCollectionStore` (transactional layout, recovery, quarantine, verification) and
+  `run_collection`.
+* `generation/readiness.py` - operation-specific generation readiness; every scientific generation operation is
+  refused in M3.
+* CLI: `selfcorr generate collect` (synthetic fixture pool only) and `selfcorr generate readiness`. The per-dataset
+  `generate plan/run/fixtures` path and `generation/collection.py` are historical (test namespace only); vLLM is
+  retired as the subject-model backend (profiles, schema, CLI).
+
 ## Shared master discovery pool (M2, 2026-12-05)
 
 M2 replaced the slot-based Stage 3 runtime with the shared master pool (D-133..D-138, D-167..D-176). The data flow:
@@ -81,8 +159,8 @@ Details: `docs/M2_MASTER_DISCOVERY_POOL_AND_DEDUP_REPORT.md`.
 | Per-experiment quotas and the 224-classifier aggregate (D-004/D-005, superseded) | historical targets, `data/quotas.py` (historical arithmetic) | **retired in M2** |
 | Dedup allocation priority, keep-one, 80/10/10 split inside dedup (D-068 clauses, superseded) | removed from `dedup/engine.py`; config schema 3 | **retired in M2** |
 | Slot-derived dedup completeness, `dedup fetch --slot` | replaced by `completeness_blockers` (inventory admission) | **retired in M2** |
-| vLLM as pilot/full generation backend; `VLLMBackend` | `configs/profiles/{pilot,full}.yaml`, `generation/backends.py`, `generate_cli.py` | M3 |
-| Legacy generation writer (`GenerationTrace` v2, no attempt provenance, no capture) | `generation/collection.py` | M3 (writer migration) |
+| vLLM as pilot/full generation backend; `VLLMBackend` | `configs/profiles/{pilot,full}.yaml`, `generation/backends.py`, `generate_cli.py` | **retired in M3** (profiles/schema/CLI; class kept as historical code) |
+| Legacy generation writer (`GenerationTrace` v2, no attempt provenance, no capture) | `generation/collection.py` | **replaced in M3** by `generation/natural.py` (legacy kept for test-namespace regression; pilot/full refused) |
 | Replay-dependent eligibility (`technical_activation_replay`) | `annotation/eligibility.py` | M6 |
 | Stage 5C readiness report (vLLM detokenization, replay parity, D-001 blockers) | `annotation/readiness.py`, `configs/annotation/validation_status.yaml` | M2/M3/M6 gates |
 | Pilot/full gates keyed on experiment slots | `orchestration/gates.py` (now `shared_pool_prerequisites`, always refusing) | **retired in M2**; revised gates M3-M6 |
@@ -150,7 +228,7 @@ M1.1 additions (D-161..D-166):
 | Operational and preserved into the target | tokenizer loader and parity checks, prompt rendering, `HFTransformersBackend` semantics, alignment, labels, human workflow, judge protocol, lifecycle, contracts v1/v2 |
 | Historical compatibility paths | `GenerationTrace` v1/v2 (readable unchanged) and `reasoning_trace.from_legacy_generation_trace` (unknown provenance stays unknown); `ActivationRecord` v1 (placeholder, never produced) |
 | Contract-only (incomplete) | all target contracts above, including the M1.1 lifecycle, derived-population, historical-claim and readiness corrections; cross-record validators exist but no runtime path calls them yet |
-| Not implemented | master-pool engine and role allocation (M2), HF-only generation with attempts and RNG policy (M3), capture hooks (M4), storage engine (M5), eligibility/retention controllers and causal boundary detector (M6), read paths and instrumentation (M7) |
+| Not implemented | capture hooks (M4), storage engine (M5), eligibility/retention controllers and causal boundary detector (M6), read paths and instrumentation (M7) |
 | Scientifically blocked | every scientific operation (`contracts/operation_readiness.py`): no operation-specific evidence or authorization exists |
 
 Atomic changes still ahead (M0 §17.9): the slot/quota removal set (M2), the writer switch to `ReasoningTrace` with

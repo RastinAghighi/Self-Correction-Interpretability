@@ -44,6 +44,7 @@ from .common import RecordProvenance, Sha256Hex
 Operation = Literal[
     "offline_infrastructure_tests", "dataset_inventory_inspection", "synthetic_fixture_dedup",
     "bounded_dedup_validation", "global_dedup_execution", "global_dedup_release", "research_role_assignment",
+    "offline_scripted_generation", "offline_tiny_model_generation", "bounded_pretrained_generation_validation",
     "bounded_pretrained_validation", "execution_configuration_validation", "human_annotation_calibration",
     "judge_development", "independent_judge_acceptance", "pilot_2k", "original_activation_capture",
     "bulk_natural_generation", "supervised_corpus_release", "classifier_training", "steering_evaluation",
@@ -123,6 +124,10 @@ def _r(rid: str, kind: str, desc: str, *, thresholds: tuple[str, ...] = (), leve
 
 
 _AUTH = _r("authorization", "authorization", "explicit resource and execution authorization by the project owner")
+# Result of a bounded pinned-model capture-validation run; required by the operations that depend on it, never by the
+# permission to perform that run (M3, D-192).
+_PARITY = _r("pretrained_capture_parity", "pretrained_validation",
+             "pinned-model capture equals an independent hooked forward; layer 31 is pre-RMSNorm", level=2)
 _SUBJECT = ("config_sha256", "model_id", "model_revision", "tokenizer_revision")
 _JUDGE = ("config_sha256", "model_id", "model_revision")
 OPERATION_GATES: dict[str, OperationGateSpec] = {g.operation: g for g in (
@@ -188,18 +193,42 @@ OPERATION_GATES: dict[str, OperationGateSpec] = {g.operation: g for g in (
                       requirements=(_r("role_sizes", "methodological_approval", "role allocation sizes approved",
                                        decisions=("D-138", "D-160")),
                                     _r("role_allocator", "implementation", "M2 role allocator"), _AUTH)),
+    # -- M3 generation family (D-192). Offline engineering operations run only synthetic/test inputs with scripted or
+    # random-weight models and never authorize anything scientific. Permission to run a bounded pinned-model run is
+    # separate from the evidence that run produces: a validation run never requires its own successful results
+    # (M3 correction of the M1 circular prerequisite); the results are required by the operations that depend on them.
+    OperationGateSpec(operation="offline_scripted_generation", family="engineering", scientific=False,
+                      implementation_checkpoint="M3", prerequisites=("offline_infrastructure_tests",),
+                      requirements=(_r("revised_generation_pipeline", "implementation",
+                                       "M3 pool-driven assignment, attempt and ReasoningTrace pipeline"),)),
+    OperationGateSpec(operation="offline_tiny_model_generation", family="engineering", scientific=False,
+                      implementation_checkpoint="M3", prerequisites=("offline_infrastructure_tests",),
+                      requirements=(_r("revised_generation_pipeline", "implementation",
+                                       "M3 pool-driven assignment, attempt and ReasoningTrace pipeline"),
+                                    _r("transformers_decoding_engine", "implementation",
+                                       "M3 Transformers decoding engine (per-question RNG, accounting, views)"))),
+    OperationGateSpec(operation="bounded_pretrained_generation_validation", family="primary_mechanistic",
+                      scientific=True, implementation_checkpoint="M3", prerequisites=("offline_infrastructure_tests",),
+                      required_bindings=_SUBJECT,
+                      requirements=(_r("transformers_decoding_engine", "implementation",
+                                       "M3 Transformers decoding engine (per-question RNG, accounting, views)"),
+                                    _r("pinned_model_files_verified", "pretrained_validation",
+                                       "pinned model and tokenizer files present locally and verified against their "
+                                       "pinned revisions and hashes (a precondition, not the run's result)"),
+                                    _AUTH)),
     OperationGateSpec(operation="bounded_pretrained_validation", family="primary_mechanistic", scientific=True,
                       implementation_checkpoint="M3/M4", prerequisites=("offline_infrastructure_tests",),
                       required_bindings=_SUBJECT,
                       requirements=(_r("hf_generation_and_capture", "implementation", "HF generation with capture"),
-                                    _r("pretrained_capture_parity", "pretrained_validation",
-                                       "pinned-model capture equals an independent hooked forward; layer 31 is "
-                                       "pre-RMSNorm", level=2),
+                                    _r("pinned_model_files_verified", "pretrained_validation",
+                                       "pinned model and tokenizer files present locally and verified against their "
+                                       "pinned revisions and hashes (a precondition, not the run's result)"),
                                     _AUTH)),
     OperationGateSpec(operation="execution_configuration_validation", family="primary_mechanistic", scientific=True,
                       implementation_checkpoint="M3", prerequisites=("bounded_pretrained_validation",),
                       required_bindings=_SUBJECT,
-                      requirements=(_r("batching_numerics", "empirical_execution",
+                      requirements=(_PARITY,
+                                    _r("batching_numerics", "empirical_execution",
                                        "batched vs unbatched numerics within frozen tolerances",
                                        thresholds=("activation_tolerance",), level=3,
                                        comparisons=(ThresholdComparison(
@@ -233,6 +262,7 @@ OPERATION_GATES: dict[str, OperationGateSpec] = {g.operation: g for g in (
                       implementation_checkpoint="M4/M5", prerequisites=("bounded_pretrained_validation",),
                       required_bindings=_SUBJECT,
                       requirements=(_r("capture_and_storage", "implementation", "capture and transactional storage"),
+                                    _PARITY,
                                     _r("storage_round_trip", "empirical_execution",
                                        "native-dtype bitwise round trip on the target storage"),
                                     _AUTH)),
@@ -315,13 +345,15 @@ def prerequisite_closure(operation: str) -> set[str]:
 INFRASTRUCTURE_STATUS: dict[str, str] = {
     "legacy_slot_registry_and_quotas": "legacy_retired_historical",
     "legacy_dedup_allocation": "legacy_retired_historical",
-    "legacy_generation_writer": "legacy_operational",
+    "legacy_generation_writer": "legacy_operational",          # test-namespace historical regression only
+    "revised_generation_pipeline": "target_offline_implemented",
+    "transformers_decoding_engine": "target_offline_implemented",
     "legacy_annotation_readiness_report": "legacy_operational",
     "shared_pool_contracts": "target_offline_implemented",
     "role_assignment_contracts": "target_offline_implemented",
     "derived_population_contracts": "target_contract_only",
-    "collection_attempt_contracts": "target_contract_only",
-    "reasoning_trace_contract": "target_contract_only",
+    "collection_attempt_contracts": "target_offline_implemented",
+    "reasoning_trace_contract": "target_offline_implemented",
     "historical_claim_contracts": "target_contract_only",
     "capture_and_index_contracts": "target_contract_only",
     "retention_contracts": "target_contract_only",
@@ -329,7 +361,7 @@ INFRASTRUCTURE_STATUS: dict[str, str] = {
     "master_pool_engine": "target_offline_implemented",
     "research_role_allocator": "target_offline_implemented",
     "master_pool_inventory": "target_offline_implemented",
-    "hf_capture_generation": "target_not_implemented",
+    "hf_capture_generation": "target_not_implemented",          # M4
     "activation_storage": "target_not_implemented",
 }
 

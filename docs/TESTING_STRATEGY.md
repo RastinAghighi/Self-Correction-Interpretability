@@ -111,6 +111,60 @@ inventory/paths/counts/conflicts, bounded exact-candidate insertion, the validat
 engine-level execution-boundary and prepared-input tests in `tests/unit/test_dedup.py`; the corrected integrated
 pipeline in `tests/end_to_end/test_m2_integrated_pool.py`.
 
+## M3 generation tests (2026-12-05)
+
+`tests/unit/test_m3_generation.py` (offline; synthetic infrastructure-test pool, scripted fixtures and the 4-layer
+random-weight tiny Llama on CPU):
+
+| Area | Covers |
+|---|---|
+| Assignments | one per canonical question from `ValidatedMasterPool`; training+reservoir served by one assignment; protected/excluded never assigned; deterministic seeded order; cross-release refusal (D-183); unchanged M1/M2 identities |
+| RNG | versioned SHA-256 seeds stable across processes (`PYTHONHASHSEED` changed); retry modes; warper order |
+| Engine | token-for-token parity with `generate()` at batch size 1 (sampled, greedy); batch-composition and order independence; emitted vs processed; immediate EOS; padding columns; forward contexts (logical positions processed exactly once, no inactive rows); extension continuity and views; natural EOS never extended; live continuation; objective failures |
+| Store | end-to-end scripted collection; compute accounting; idempotent resume; technical retries with reasons; recovery at every interruption point; quarantine; accepted traces never regenerated; single acceptance; identity mismatch refusal; batch-size invariance through the pipeline |
+| Readiness / CLI | noncircular bounded validation; every scientific generation operation refused; `generate collect`/`readiness`; vLLM retired |
+
+Migrated tests (documented in place): `test_generation.py::test_cli_safety_gates` (pilot through the legacy writer is
+refused as retired), `test_m1_1_corrections.py` and `test_m1_retention_readiness.py` readiness tests (the bounded
+pinned-model run requires verified pinned files, not its own capture-parity result). Tiny-model results establish
+engineering behaviour only, never pinned-model behaviour.
+
+## M3.1 corrective tests (2026-12-05)
+
+`tests/unit/test_m3_1_corrections.py` and `tests/end_to_end/test_m3_1_integrated_generation.py` (offline; synthetic
+pool, scripted fixtures, random-weight tiny Llama on CPU; local fault injection with a `BaseException` standing in for
+process death):
+
+| Area | Covers |
+|---|---|
+| C1 protocol history | two invocations / store objects share one history; retry history persists across runs; later round and reservoir-role duplicates refused; compatible roles share one generation; storage-root redirection and unbound protocols refused; single writer; independent protocols distinct |
+| C2 execution boundary | authorized fixture and scripted paths work; unregistered model with cleared metadata, pretrained-labelled fixture, changed weights, non-CPU device, oversized fixture, workload bounds and scientific relabelling refused with zero forwards (forward pre-hook spies); continuation re-authorized and refused after weight change or close |
+| C3 lifecycle | only the dispatched batch is rendered/recorded; crash after planning reuses the unstarted attempt; crash before the first forward is `process_interrupted` with uncertain start; a failed later batch keeps earlier accepted work; candidate order kept |
+| C4 unified validation | 16 digest-consistent tampers (release, manifest, question, assignment, attempt, model/tokenizer revision, prompt ids, template, sampling, seed, termination, standard cap, processed count, generated ids, trace id) rejected by the validator, by recovery (unresolved, nothing rerun) and by the audit; extension views; first-compliant order; plausible forged marker |
+| C5 completion | recovery after completion before acceptance; no completion, altered tokens with a fresh local checksum, partial completion, completion of another attempt or trace -> unresolved, never accepted, never regenerated |
+| C6 publication | idempotent/conflicting exclusive creation; no hard links -> fails closed before any authority record; interruption before commit leaves nothing; partial, malformed, conflicting and re-pointed markers rejected; abandoned temporaries never count and are swept to quarantine |
+| C7 observer | success sequence and unique forward ids; model / before / after failures aborted with origin and `model_completed`; failed observations never in completed contexts; secondary abort and cleanup errors keep the original; cleanup failure after success fails the observation only; collection keeps the generation as `completed`/`not_decided` and never retries `capture_failure` |
+| C8 phase | the standard-boundary token is logically `standard` and processed in `continuation` (with and without an explicit boundary stop); per-row phases with different boundaries, natural termination and compaction |
+| Timing | one measured prefill/decode per physical batch; per-attempt timings unknown; shared session ids; scripted unknown never zero |
+
+Migrated M3 tests (each documented in place): `test_engine_failure_becomes_objective_error_outcomes` (failure
+injected into an authorized fixture), `test_resume_recovers_every_interruption_point` (only the dispatched batch is
+interrupted; crash simulated by a `BaseException`), `test_corruption_is_quarantined_and_accepted_traces_never_regenerated`
+and the e2e partial-write variant (uncommitted digest mismatch is unresolved, not retried; accepted traces preserved
+in place), `test_resume_refuses_a_different_identity` (store bound to one protocol; redirection refused),
+`test_lower_level_paths_cannot_bypass_the_m3_refusal` (authority exists, no protocol history written), and every
+store construction (`gf.store_for`, protocol bound to an authority).
+
+## M3.1 closure tests (2026-12-05)
+
+`tests/unit/test_m3_1_closure.py` (spies only; `AutoModelForCausalLM.from_pretrained` replaced by a spy, forward
+pre-hooks count model calls): authorized tiny-model `generate smoke` and `HFTransformersBackend` still run; research-model
+loading under the pilot/full profiles is refused for every pinned-model operation, without or with a wrong operation,
+and with a locally constructed authorization record, before `from_pretrained`; the loader has no override argument;
+the historical CLI `_backend` research branch and the `generate run/plan` commands refuse; the historical backend
+refuses unregistered, relabelled and weight-changed models with zero forwards; the real vLLM engine is refused; the
+revised `DecodingSession`/`TransformersExecutor` stay fixture-only even for a model in the (M3-empty) research registry.
+
 ## Network policy: what is actually enforced
 
 * Default pytest suite: `tests/conftest.py` blocks `socket.connect`, `connect_ex`, `create_connection` and

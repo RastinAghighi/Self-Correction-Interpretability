@@ -6,7 +6,9 @@
 * ``tiny_tokenizer`` is a real Hugging Face fast tokenizer (byte-level BPE without merges, so any text round-trips
   exactly) with DeepSeek-R1's special-token strings and the same chat-template structure, built in memory.
 * Research models load with ``from_pretrained`` at the pinned revision, safetensors only, after
-  ``guard_model_load`` (test profiles can never load them).
+  ``guard_model_load`` (test profiles can never load them) AND the operation-readiness gate of a named pinned-model
+  operation (M3.1 closure, D-200): in M3 that gate refuses every such operation, so no supported interface reaches
+  ``from_pretrained`` for weights. The loader is preserved for later, separately authorized validation.
 
 Design reference (not copied; D-030 is OPEN): RastinAghighi/Self-Correction-Steering @ 4e7238c ``tests/tiny.py``
 (LlamaConfig-built tiny model, in-memory tokenizer, DeepSeek-like template).
@@ -93,7 +95,128 @@ def build_tiny_model(model_cfg: "ModelConfig", tokenizer: Any = None, *, seed: O
     with torch.random.fork_rng(devices=[]):  # deterministic init without disturbing the caller's RNG
         torch.manual_seed(int(seed))
         model = LlamaForCausalLM(config)
-    return model.to(getattr(torch, dtype)).eval()
+    model = model.to(getattr(torch, dtype)).eval()
+    _register_offline_fixture(model, model_cfg.id, int(seed))
+    return model
+
+
+# -- controlled offline execution fixtures (M3.1 C2, D-200) ----------------------------------------------------------
+#
+# The revised decoding engine executes an actual Transformers model only if it was produced by
+# :func:`build_tiny_model` in this process and is unchanged since: the builder registers the instance (weak
+# reference) with a fingerprint of its weights. Clearing ``_name_or_path``, changing a namespace or an operation
+# label, or calling ``DecodingSession`` directly cannot make an unregistered model executable, and loading other
+# weights into a registered fixture changes its fingerprint. This constrains the supported runtime interfaces; it is
+# not an adversarial sandbox (code with unrestricted process access can bypass any in-process check).
+
+# Current offline resource restrictions (technical fixture bounds, not scientific policy).
+OFFLINE_FIXTURE_LIMITS = {"max_parameters": 5_000_000, "max_layers": 64, "devices": ("cpu",)}
+
+
+class _FixtureRecord:
+    __slots__ = ("model_config_id", "seed", "parameters", "layers", "fingerprint")
+
+    def __init__(self, model_config_id: str, seed: int, parameters: int, layers: int, fingerprint: str):
+        self.model_config_id, self.seed, self.parameters = model_config_id, seed, parameters
+        self.layers, self.fingerprint = layers, fingerprint
+
+
+_FIXTURES: Any = None
+
+
+def _fixture_registry():
+    global _FIXTURES
+    if _FIXTURES is None:
+        import weakref
+
+        _FIXTURES = weakref.WeakKeyDictionary()
+    return _FIXTURES
+
+
+def _weights_fingerprint(model) -> str:
+    import hashlib
+
+    torch, _ = _torch()
+    h = hashlib.sha256()
+    with torch.no_grad():
+        for name, tensor in model.state_dict().items():
+            h.update(name.encode("utf-8"))
+            h.update(str(tuple(tensor.shape)).encode("ascii"))
+            h.update(str(tensor.dtype).encode("ascii"))
+            h.update(tensor.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes())
+    return h.hexdigest()
+
+
+def _register_offline_fixture(model, model_config_id: str, seed: int) -> None:
+    params = sum(p.numel() for p in model.parameters())
+    if params > OFFLINE_FIXTURE_LIMITS["max_parameters"]:
+        raise ConfigError(f"{model_config_id}: {params} parameters exceed the offline fixture bound "
+                          f"{OFFLINE_FIXTURE_LIMITS['max_parameters']}")
+    _fixture_registry()[model] = _FixtureRecord(model_config_id, seed, params, len(model.model.layers),
+                                                _weights_fingerprint(model))
+
+
+def authorize_offline_model(model) -> "_FixtureRecord":
+    """Fail closed unless ``model`` is an unchanged random-weight fixture from :func:`build_tiny_model`, on an
+    allowed device and within the current offline bounds. Called before the first forward of every revised
+    execution path (executor construction, decoding-session construction and every ``run``/continuation)."""
+    try:
+        record = _fixture_registry().get(model)
+    except TypeError:
+        record = None
+    if record is None:
+        raise SafetyGateError("model execution refused: only random-weight fixtures constructed by "
+                              "build_tiny_model in this process are executable offline (M3.1); absent pretrained "
+                              "metadata does not establish authorized construction")
+    problems = []
+    if getattr(getattr(model, "config", None), "_name_or_path", ""):
+        problems.append("the model carries a pretrained name or path")
+    devices = sorted({p.device.type for p in model.parameters()})
+    if any(d not in OFFLINE_FIXTURE_LIMITS["devices"] for d in devices):
+        problems.append(f"device {devices} is not an allowed offline device {OFFLINE_FIXTURE_LIMITS['devices']}")
+    params = sum(p.numel() for p in model.parameters())
+    if params > OFFLINE_FIXTURE_LIMITS["max_parameters"] or record.layers > OFFLINE_FIXTURE_LIMITS["max_layers"]:
+        problems.append(f"{params} parameters / {record.layers} layers exceed the offline fixture bounds")
+    if params != record.parameters or len(model.model.layers) != record.layers:
+        problems.append("the architecture changed after construction")
+    if not problems and _weights_fingerprint(model) != record.fingerprint:
+        problems.append("the weights changed after construction (fingerprint mismatch)")
+    if problems:
+        raise SafetyGateError("model execution refused: " + "; ".join(problems))
+    return record
+
+
+# Research models that passed :func:`load_research_model` (its readiness gate) in this process. Empty in M3: the gate
+# refuses every pinned-model operation, so nothing can be registered here.
+_RESEARCH_MODELS: Any = None
+
+# Operations under which pinned research weights may ever be loaded (each needs its own readiness evaluation).
+PRETRAINED_OPERATIONS = ("bounded_pretrained_generation_validation", "bounded_pretrained_validation",
+                         "original_activation_capture", "execution_configuration_validation", "pilot_2k",
+                         "bulk_natural_generation")
+
+
+def _research_registry():
+    global _RESEARCH_MODELS
+    if _RESEARCH_MODELS is None:
+        import weakref
+
+        _RESEARCH_MODELS = weakref.WeakKeyDictionary()
+    return _RESEARCH_MODELS
+
+
+def authorize_execution_model(model) -> str:
+    """Execution check for the historical ``HFTransformersBackend`` (``generate()`` reference path): a model loaded by
+    :func:`load_research_model` after its readiness gate, or else an authorized offline fixture
+    (:func:`authorize_offline_model`). Returns the operation the model is authorized for."""
+    try:
+        operation = _research_registry().get(model)
+    except TypeError:
+        operation = None
+    if operation is not None:
+        return operation
+    authorize_offline_model(model)
+    return "offline_tiny_model_generation"
 
 
 def decoder_layers(model) -> list:
@@ -102,18 +225,37 @@ def decoder_layers(model) -> list:
 
 
 def load_research_model(model_cfg: "ModelConfig", profile: "ProfileConfig", *, device: str,
-                        dtype: str = "bfloat16"):  # pragma: no cover - research weights are never loaded in tests
-    """``from_pretrained`` at the pinned revision; safetensors only (no pickle), after the profile gate."""
+                        operation: Optional[str] = None, dtype: str = "bfloat16", evidence=(), authorizations=(),
+                        implementation_version: Optional[str] = None):
+    """``from_pretrained`` at the pinned revision; safetensors only (no pickle).
+
+    Fail closed, in this order, before Transformers is imported (M3.1 closure, D-200): the profile gate
+    (``guard_model_load``); a named pinned-model ``operation``; that operation's readiness gate
+    (``readiness.require_generation_operation``), which refuses every pinned-model operation in M3 whatever records
+    are supplied (locally created authorization records are not owner consent, M8); a pinned revision. There is no
+    override argument: a later checkpoint authorizes loading by changing the readiness gate, not this function."""
     from ..orchestration.gates import guard_model_load
+    from .readiness import require_generation_operation
 
     guard_model_load(model_cfg, profile)
-    torch, _ = _torch()
-    from transformers import AutoModelForCausalLM
+    if operation not in PRETRAINED_OPERATIONS:
+        raise SafetyGateError(f"research-model loading needs a named pinned-model operation {PRETRAINED_OPERATIONS}; "
+                              f"got {operation!r} (tiny offline fixtures use build_tiny_model)")
+    if not model_cfg.revision or not model_cfg.tokenizer_revision:
+        raise SafetyGateError(f"{model_cfg.id}: research weights need pinned model and tokenizer revisions")
+    require_generation_operation(operation, namespace="scientific", synthetic=False, release_kind="scientific",
+                                 backend="hf_transformers", pretrained=True,
+                                 implementation_version=implementation_version, evidence=evidence,
+                                 authorizations=authorizations, model_id=model_cfg.id,
+                                 model_revision=model_cfg.revision, tokenizer_revision=model_cfg.tokenizer_revision)
+    torch, _ = _torch()  # pragma: no cover - unreachable in M3 (the readiness gate above always refuses)
+    from transformers import AutoModelForCausalLM  # pragma: no cover
 
-    if not model_cfg.revision:
-        raise SafetyGateError(f"{model_cfg.id}: research weights need a pinned revision")
-    return AutoModelForCausalLM.from_pretrained(model_cfg.hf_repo, revision=model_cfg.revision,
-                                                dtype=getattr(torch, dtype), use_safetensors=True).to(device).eval()
+    model = AutoModelForCausalLM.from_pretrained(  # pragma: no cover
+        model_cfg.hf_repo, revision=model_cfg.revision, dtype=getattr(torch, dtype),
+        use_safetensors=True).to(device).eval()
+    _research_registry()[model] = operation  # pragma: no cover
+    return model  # pragma: no cover
 
 
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json")

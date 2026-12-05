@@ -1,5 +1,10 @@
 """``selfcorr generate ...``: plan, smoke-test, fixtures, research generation, status, resume and inspection.
 
+M3 (D-143, D-187): the revised pipeline is ``generate collect`` (collection assignments from a validated master pool,
+per-question RNG, transactional ReasoningTrace writer; offline fixtures only in M3) and ``generate readiness``. The
+per-dataset ``plan``/``run``/``fixtures`` actions are the historical legacy writer, kept for test-namespace regression
+only: pilot/full through them is refused, and vLLM is retired as the subject-model backend.
+
 Safety gates (unchanged from Stage 1-3 and enforced here):
 * test mode never loads research weights, runs with Python sockets blocked and Hugging Face offline, and writes
   only to the ``test`` namespace;
@@ -20,7 +25,8 @@ from typing import Any, Optional
 from .config.registry import Registry
 from .errors import ConfigError, SafetyGateError
 
-ACTIONS = ("plan", "smoke", "fixtures", "run", "status", "inspect", "validate-tokenizer")
+ACTIONS = ("plan", "smoke", "fixtures", "run", "status", "inspect", "validate-tokenizer", "collect", "readiness",
+           "collection-inspect")
 
 
 def register(sub, common: argparse.ArgumentParser) -> None:
@@ -34,7 +40,7 @@ def register(sub, common: argparse.ArgumentParser) -> None:
     gen.add_argument("--dataset", help="discovery dataset id (required with a cleaned source)")
     gen.add_argument("--source", default="fixtures",
                      help="'fixtures' (test mode) or 'cleaned:<dir>' (a cleaned dataset from `selfcorr dedup fetch`)")
-    gen.add_argument("--backend", choices=("hf_transformers", "vllm", "scripted_fixture"),
+    gen.add_argument("--backend", choices=("hf_transformers", "scripted_fixture", "vllm"),   # vllm: refused (D-143)
                      help="default: the profile's backend (test: hf_transformers with the tiny model)")
     gen.add_argument("--model", help="model id (default: the profile's subject model)")
     gen.add_argument("--samples-per-question", type=int, help="independent generations per question")
@@ -54,8 +60,6 @@ def register(sub, common: argparse.ArgumentParser) -> None:
     gen.add_argument("--use-backup", action="store_true")
     gen.add_argument("--allow-infrastructure-test", action="store_true",
                      help="test mode only: accept infrastructure-test cleaned data")
-    gen.add_argument("--gpu-memory-utilization", type=float, default=0.90)
-    gen.add_argument("--tensor-parallel-size", type=int, default=1)
 
     act.add_parser("plan", parents=[common, root, gen], help="dry run: gates, spec, run directory, counts")
     act.add_parser("run", parents=[common, root, gen], help="generate (test, or authorized pilot/full); resumable")
@@ -74,6 +78,21 @@ def register(sub, common: argparse.ArgumentParser) -> None:
                         help="load the pinned tokenizer files only (production loader) and check parity against "
                              "tokenizer.json, the chat template and special tokens (network unless --local-dir)")
     vt.add_argument("--model", default="deepseek_r1_distill_llama_8b")
+    co = act.add_parser("collect", parents=[common, root],
+                        help="M3 offline natural collection over the synthetic fixture pool (scripted or tiny model)")
+    co.add_argument("--source", default="fixtures", help="only 'fixtures' is permitted in M3")
+    co.add_argument("--engine", choices=("scripted", "tiny"), default="scripted")
+    co.add_argument("--run-dir")
+    co.add_argument("--batch-size", type=int, default=1, help="technical CPU batch size (production value unset)")
+    co.add_argument("--standard-boundary", type=int, help="test boundary (production cap unset, D-020)")
+    co.add_argument("--extended-boundary", type=int, help="test extension assigned before generation")
+    co.add_argument("--resume", action="store_true")
+    co.add_argument("--break-lock", action="store_true")
+    act.add_parser("readiness", parents=[common, root], help="readiness of every generation operation")
+    ci = act.add_parser("collection-inspect", parents=[common, root],
+                        help="verify an M3 collection run and show its attempts and traces")
+    ci.add_argument("--run-dir", required=True, help="the collection authority directory (containing authority.json)")
+    ci.add_argument("--limit", type=int, default=5)
     vt.add_argument("--local-dir", help="directory already holding tokenizer.json + tokenizer_config.json "
                                         "(no download)")
 
@@ -107,8 +126,13 @@ def _prepare(reg: Registry, args) -> dict:
     backend = args.backend or ("hf_transformers" if profile.mode == "test" else profile.generation_backend)
     if scientific and backend == "scripted_fixture":
         raise SafetyGateError("pilot/full generation never uses scripted fixtures")
-    if profile.mode == "test" and backend == "vllm":
-        raise SafetyGateError("test mode runs on CPU without vLLM (use hf_transformers or scripted_fixture)")
+    if backend == "vllm":
+        raise SafetyGateError("vLLM is retired as the subject-model backend (D-143): generation runs Hugging Face "
+                              "Transformers without vLLM (use hf_transformers or scripted_fixture)")
+    if scientific:
+        raise SafetyGateError("legacy per-dataset pilot/full generation is retired (M3, D-187): scientific natural "
+                              "generation uses collection assignments from a validated master pool and is not "
+                              "authorized in M3 (see `selfcorr generate readiness`)")
 
     # source
     if args.source == "fixtures":
@@ -181,7 +205,7 @@ def _prepare(reg: Registry, args) -> dict:
         max_context_tokens=context)
     # No per-experiment 50,000-question pool any more (D-004 superseded by D-139): default to every supplied item.
     pool = args.max_questions or limits.max_questions_per_dataset or len(items)
-    batch = args.batch_size or (gcfg.defaults.vllm_batch_size if backend == "vllm" else gcfg.defaults.hf_batch_size)
+    batch = args.batch_size or gcfg.defaults.hf_batch_size
     hours = args.max_hours if args.max_hours is not None else None
     budget = Budget(args.max_traces, args.max_generated_tokens, hours * 3600 if hours is not None else None)
     return {"profile": profile, "model": model, "spec": spec, "items": items, "template": template,
@@ -198,7 +222,7 @@ def _tokenizer(model, profile):
 
 
 def _backend(ctx: dict, args):
-    from .generation.backends import HFTransformersBackend, ScriptedBackend, VLLMBackend
+    from .generation.backends import HFTransformersBackend, ScriptedBackend
 
     spec, model, tok = ctx["spec"], ctx["model"], ctx["tokenizer"]
     if spec.backend == "scripted_fixture":
@@ -206,7 +230,9 @@ def _backend(ctx: dict, args):
 
         scripts = {f.problem_id: f.text for f in BY_ID.values()}
         return ScriptedBackend(tok, scripts, max_context_tokens=spec.max_context_tokens)
-    if spec.backend == "hf_transformers":
+    if spec.backend != "hf_transformers":   # pragma: no cover - refused in _prepare
+        raise SafetyGateError(f"unsupported subject-model backend {spec.backend!r}")
+    if True:
         if model.random_init:
             from .generation.models import build_tiny_model
 
@@ -214,14 +240,11 @@ def _backend(ctx: dict, args):
         else:  # pragma: no cover - research weights
             from .generation.models import load_research_model
 
-            m = load_research_model(model, ctx["profile"], device=ctx["profile"].device)
+            # M3.1 closure: the loader's readiness gate refuses every pinned-model operation in M3
+            m = load_research_model(model, ctx["profile"], device=ctx["profile"].device,
+                                    operation="bounded_pretrained_generation_validation")
         return HFTransformersBackend(m, tok, precision=model.precision, batch_size=ctx["batch"],
                                      max_context_tokens=spec.max_context_tokens)
-    return VLLMBackend(model=model.hf_repo, revision=model.revision,  # pragma: no cover - Linux/GPU
-                       tokenizer_revision=model.tokenizer_revision, max_model_len=spec.max_context_tokens,
-                       precision=model.precision, engine_seed=spec.base_seed,
-                       gpu_memory_utilization=args.gpu_memory_utilization,
-                       tensor_parallel_size=args.tensor_parallel_size, reference_tokenizer=tok)
 
 
 # -- actions -------------------------------------------------------------------------------------------------------
@@ -389,8 +412,98 @@ def validate_research_tokenizer(reg: Registry, model_id: str, *, local_dir: Opti
             "template": tmpl, "parity": parity, "ok": bool(parity["ok"] and tmpl["ok"] and special_ok)}
 
 
+def _collect(reg: Registry, args) -> int:
+    """M3 offline natural collection over a synthetic infrastructure-test pool (scripted or tiny random-weight
+    model). Real releases, pinned models, pilot and production collection are refused in M3."""
+    import tempfile
+
+    from .contracts.common import RecordProvenance
+    from .generation.assignments import build_assignments
+    from .generation.engine import ENGINE, ScriptedExecutor
+    from .generation.natural import CollectionAuthority, run_collection, verify_store
+    from .generation.readiness import require_generation_operation
+    from .orchestration.planner import execution_environment
+    from .testing import generation_fixtures as gf
+
+    if args.source != "fixtures":
+        raise SafetyGateError("M3 collects only from the synthetic fixture pool; collection from a real master-pool "
+                              "release is a scientific operation and is not authorized in M3")
+    profile = reg.profile("test")
+    scripted = args.engine == "scripted"
+    operation = "offline_scripted_generation" if scripted else "offline_tiny_model_generation"
+    require_generation_operation(operation, namespace="test", synthetic=True, release_kind="infrastructure_test",
+                                 backend="scripted_fixture" if scripted else "hf_transformers")
+    run_dir = Path(args.run_dir) if args.run_dir else _artifact_root(args) / "test" / "m3_collection" / args.engine
+    with execution_environment(profile):  # sockets blocked, HF offline
+        if (run_dir / "collection").exists() and not args.resume:
+            raise ConfigError(f"{run_dir} exists; pass --resume to continue it")
+        with tempfile.TemporaryDirectory() as tmp:     # the synthetic pool is deterministic: same release identity
+            pool = gf.fixture_pool(Path(tmp))
+        from .generation.models import tiny_tokenizer
+
+        tok = tiny_tokenizer()
+        proto = gf.test_protocol(pool, backend="scripted_fixture" if scripted else "hf_transformers",
+                                 engine=None if scripted else ENGINE, standard=args.standard_boundary,
+                                 extended=args.extended_boundary)
+        prov = RecordProvenance(**gf.PROV)
+        assignments = build_assignments(pool, proto, prov)
+        executor = (ScriptedExecutor(gf.scripted_scripts(pool, proto, tok), eos_token_id=tok.eos_token_id,
+                                     model_id="tiny_llama_4l") if scripted else None)
+        env = gf.tiny_environment(pool, proto, executor=executor, batch_size=args.batch_size)
+        # M3.1 (C1): the fixture protocol is bound to the authority at <run_dir>/collection (created on first use);
+        # every later invocation resumes that one protocol history
+        authority = CollectionAuthority(run_dir / "collection", create=True)
+        env.protocol = env.protocol.model_copy(update={"storage_authority_id": authority.authority_id})
+        store = authority.protocol_store(env.protocol.protocol_id)
+        report = run_collection(store, env, assignments, break_lock=args.break_lock)
+        _print({"operation": operation, "run_dir": str(store.root), "report": report.to_dict(),
+                "verification": verify_store(store, pool, render=env.render),
+                "note": "offline engineering run: synthetic pool and scripted/random-weight model only; not "
+                        "evidence about the pinned subject model"})
+    return 0
+
+
+def _readiness(reg: Registry, args) -> int:
+    from .generation.readiness import readiness_overview
+
+    model = reg.model("deepseek_r1_distill_llama_8b")
+    ov = readiness_overview(implementation_version=None, model_id=model.id, model_revision=model.revision,
+                            tokenizer_revision=model.tokenizer_revision)
+    if args.json:
+        _print(ov)
+    else:
+        for op, r in ov["operations"].items():
+            print(f"{op:44s} scientific={r['scientific']!s:5s} authorized={r['authorized_for_execution']}")
+    return 0
+
+
+def _collection_inspect(reg: Registry, args) -> int:
+    from .generation.natural import CollectionAuthority, NaturalCollectionStore, verify_store
+
+    authority = CollectionAuthority(Path(args.run_dir))       # refuses a directory that is not an authority
+    bindings = sorted((authority.root / "protocols").glob("proto_*/protocol.json"))
+    if len(bindings) != 1:
+        raise ConfigError(f"{authority.root}: expected one protocol history, found {len(bindings)}")
+    import json as _json
+
+    pid = _json.loads(bindings[0].read_text(encoding="utf-8"))["protocol_id"]
+    store = NaturalCollectionStore(authority, pid)
+    traces = store.traces()[: args.limit]
+    _print({"identity": store.identity(), "verification": verify_store(store),
+            "attempts": [{"attempt_id": a.attempt_id, "assignment_id": a.assignment_id, "status": a.status,
+                          "acceptance": a.acceptance.status,
+                          "failure": a.failure.reason_code if a.failure else None} for a in store.all_attempts()],
+            "traces": [{"trace_id": t.trace_id, "canonical_question_id": t.binding.canonical_question_id,
+                        "research_role": t.binding.research_role, "termination": t.termination,
+                        "emitted": t.generation_length, "processed": t.processed_generated_tokens,
+                        "views": [v.model_dump(mode="json") for v in t.views],
+                        "activation_capture": t.activation_capture} for t in traces]})
+    return 0
+
+
 HANDLERS = {"plan": _plan, "run": _run, "smoke": _smoke, "fixtures": _fixtures, "status": _status,
-            "inspect": _inspect, "validate-tokenizer": _validate_tokenizer}
+            "inspect": _inspect, "validate-tokenizer": _validate_tokenizer, "collect": _collect,
+            "readiness": _readiness, "collection-inspect": _collection_inspect}
 
 
 def run(reg: Registry, args) -> int:
