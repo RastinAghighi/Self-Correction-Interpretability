@@ -50,7 +50,7 @@ def register(sub, common: argparse.ArgumentParser) -> None:
     gen.add_argument("--resume", action="store_true")
     gen.add_argument("--break-lock", action="store_true")
     gen.add_argument("--authorize-pilot", action="store_true")
-    gen.add_argument("--authorize-full", metavar="EXPERIMENT")
+    gen.add_argument("--authorize-full", metavar="SCOPE")
     gen.add_argument("--use-backup", action="store_true")
     gen.add_argument("--allow-infrastructure-test", action="store_true",
                      help="test mode only: accept infrastructure-test cleaned data")
@@ -152,8 +152,9 @@ def _prepare(reg: Registry, args) -> dict:
                                   "--max-hours")
         experiment_key = plan.experiment_key
     else:
-        exp = reg.experiment_for_dataset(dataset_id) if dataset_id else None
-        experiment_key = exp.id if exp else f"unassigned_{dataset_id or 'fixtures'}"
+        # Legacy per-dataset run key: no experiment slot exists since M2 (D-133); M3 replaces it with collection
+        # assignments bound to a role manifest.
+        experiment_key = f"unassigned_{dataset_id or 'fixtures'}"
 
     limits = profile.resource_limits
     max_new = args.max_new_tokens or (model.generation_defaults.max_new_tokens if profile.mode == "test"
@@ -178,7 +179,8 @@ def _prepare(reg: Registry, args) -> dict:
         sampling=sampling, samples_per_question=args.samples_per_question or gcfg.defaults.samples_per_question,
         base_seed=gcfg.defaults.base_seed, backend=backend, precision=model.precision, max_prompt_tokens=max_prompt,
         max_context_tokens=context)
-    pool = args.max_questions or limits.max_questions_per_dataset or reg.collection.initial_candidate_pool
+    # No per-experiment 50,000-question pool any more (D-004 superseded by D-139): default to every supplied item.
+    pool = args.max_questions or limits.max_questions_per_dataset or len(items)
     batch = args.batch_size or (gcfg.defaults.vllm_batch_size if backend == "vllm" else gcfg.defaults.hf_batch_size)
     hours = args.max_hours if args.max_hours is not None else None
     budget = Budget(args.max_traces, args.max_generated_tokens, hours * 3600 if hours is not None else None)

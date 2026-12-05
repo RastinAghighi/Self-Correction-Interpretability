@@ -1,8 +1,9 @@
 """Operation-specific readiness gates, evidence and execution authorization (M1; D-153, D-158; corrected M1.1, D-165).
 
-This is the target-architecture gate registry. It is a *contract and evaluator*, not yet wired into any runtime
-path (integration: M2 dedup release and role assignment, M3/M4 pretrained validation and generation/capture, M6
-annotation and corpus release, M8 audit). The Stage 5C annotation readiness report (``annotation/readiness.py``,
+This is the target-architecture gate registry. M2 wires the deduplication operations into their runtime entry points
+(``selfcorr.dedup.readiness``: inventory inspection, synthetic fixture deduplication, bounded real-data validation,
+production execution, release publication, role assignment). Integration of the remaining operations: M3/M4
+pretrained validation and generation/capture, M6 annotation and corpus release, M8 audit and trusted authorization. The Stage 5C annotation readiness report (``annotation/readiness.py``,
 D-130) keeps working unchanged as the legacy annotation gate report.
 
 Rules encoded here:
@@ -41,7 +42,8 @@ from .base import ContractModel, Record, register_record
 from .common import RecordProvenance, Sha256Hex
 
 Operation = Literal[
-    "offline_infrastructure_tests", "global_dedup_release", "research_role_assignment",
+    "offline_infrastructure_tests", "dataset_inventory_inspection", "synthetic_fixture_dedup",
+    "bounded_dedup_validation", "global_dedup_execution", "global_dedup_release", "research_role_assignment",
     "bounded_pretrained_validation", "execution_configuration_validation", "human_annotation_calibration",
     "judge_development", "independent_judge_acceptance", "pilot_2k", "original_activation_capture",
     "bulk_natural_generation", "supervised_corpus_release", "classifier_training", "steering_evaluation",
@@ -56,7 +58,9 @@ RequirementKind = Literal[
 OFFLINE_KINDS = frozenset({"implementation", "offline_regression"})
 IMPLEMENTATION_BOUND_KINDS = frozenset({"implementation", "offline_regression", "pretrained_validation",
                                         "empirical_execution"})
-BindingField = Literal["config_sha256", "model_id", "model_revision", "tokenizer_revision", "release_id"]
+BindingField = Literal["config_sha256", "model_id", "model_revision", "tokenizer_revision", "release_id",
+                       "inventory_sha256", "verifier_config_sha256"]
+BINDING_FIELDS: tuple[str, ...] = BindingField.__args__  # type: ignore[attr-defined]
 # Identity bindings a prerequisite must share with the operation that depends on it (configurations differ by design).
 SHARED_IDENTITY_BINDINGS = ("model_id", "model_revision", "tokenizer_revision", "release_id")
 InfrastructureTrack = Literal["legacy_slot_architecture", "target_shared_pool"]
@@ -127,8 +131,48 @@ OPERATION_GATES: dict[str, OperationGateSpec] = {g.operation: g for g in (
                       requirements=(_r("contracts_implemented", "implementation", "contracts and code exist"),
                                     _r("offline_suite", "offline_regression", "safe offline suite passes",
                                        level=1))),
-    OperationGateSpec(operation="global_dedup_release", family="deduplication", scientific=True,
+    # -- M2 deduplication family. Permission to run a bounded validation is separate from evidence that it succeeded;
+    # the release never authorizes the verification work that establishes it (execution binds the inventory and the
+    # verifier, publication binds the release produced by that execution).
+    OperationGateSpec(operation="dataset_inventory_inspection", family="engineering", scientific=False,
+                      implementation_checkpoint="M2",
+                      requirements=(_r("inventory_reader", "implementation", "local inventory and admission reader"),)),
+    OperationGateSpec(operation="synthetic_fixture_dedup", family="engineering", scientific=False,
                       implementation_checkpoint="M2", prerequisites=("offline_infrastructure_tests",),
+                      requirements=(_r("master_pool_engine", "implementation", "M2 master-pool engine"),)),
+    OperationGateSpec(operation="bounded_dedup_validation", family="deduplication", scientific=True,
+                      implementation_checkpoint="M2", prerequisites=("offline_infrastructure_tests",),
+                      required_bindings=("config_sha256", "inventory_sha256", "verifier_config_sha256"),
+                      requirements=(_r("master_pool_engine", "implementation", "M2 master-pool engine"), _AUTH)),
+    OperationGateSpec(operation="global_dedup_execution", family="deduplication", scientific=True,
+                      implementation_checkpoint="M2", prerequisites=("offline_infrastructure_tests",),
+                      required_bindings=("config_sha256", "inventory_sha256", "verifier_config_sha256"),
+                      requirements=(_r("dedup_thresholds", "methodological_approval", "D-008 thresholds approved",
+                                       thresholds=("near_duplicate_threshold", "semantic_threshold"),
+                                       decisions=("D-008",)),
+                                    _r("source_admission", "methodological_approval",
+                                       "approved discovery-source admission (inventory review)",
+                                       decisions=("D-133", "D-160")),
+                                    _r("relationship_policy", "methodological_approval",
+                                       "relationship-verification and grouping policy approved",
+                                       decisions=("D-135", "D-160")),
+                                    _r("master_pool_engine", "implementation", "M2 master-pool engine"),
+                                    _r("verifier_acceptance", "empirical_execution",
+                                       "production relationship verifier accepted for this configuration",
+                                       decisions=("D-011", "D-105")),
+                                    _r("bounded_validation_results", "empirical_execution",
+                                       "bounded real-data validation reviewed (recall, verification volume, cost)"),
+                                    _r("production_readiness_checkpoint", "scientific_readiness",
+                                       "mandatory production deduplication readiness checkpoint passed: approved "
+                                       "inventory, current revisions/licences, protected sources, retrieval recall "
+                                       "and thresholds, accepted verification methodology and verifier, grouping, "
+                                       "uncertainty and reference policies, production-scalable release construction "
+                                       "and bounded-memory validation, validated semantic retrieval, bounded "
+                                       "real-data profiling, verification volume/cost, trusted authorization",
+                                       decisions=("D-185",)),
+                                    _AUTH)),
+    OperationGateSpec(operation="global_dedup_release", family="deduplication", scientific=True,
+                      implementation_checkpoint="M2", prerequisites=("global_dedup_execution",),
                       required_bindings=("config_sha256", "release_id"),
                       requirements=(_r("dedup_thresholds", "methodological_approval", "D-008 thresholds approved",
                                        thresholds=("near_duplicate_threshold", "semantic_threshold"),
@@ -266,22 +310,25 @@ def prerequisite_closure(operation: str) -> set[str]:
     return out
 
 
-# Status of infrastructure components after M1.1 (documentation and tests; nothing here is validated).
+# Status of infrastructure components after M2 (documentation and tests; nothing here is scientifically validated).
+# "target_offline_implemented": implemented and offline-tested on synthetic fixtures only (no empirical validation).
 INFRASTRUCTURE_STATUS: dict[str, str] = {
-    "legacy_slot_registry_and_quotas": "legacy_operational",
-    "legacy_dedup_allocation": "legacy_operational",
+    "legacy_slot_registry_and_quotas": "legacy_retired_historical",
+    "legacy_dedup_allocation": "legacy_retired_historical",
     "legacy_generation_writer": "legacy_operational",
     "legacy_annotation_readiness_report": "legacy_operational",
-    "shared_pool_contracts": "target_contract_only",
-    "role_assignment_contracts": "target_contract_only",
+    "shared_pool_contracts": "target_offline_implemented",
+    "role_assignment_contracts": "target_offline_implemented",
     "derived_population_contracts": "target_contract_only",
     "collection_attempt_contracts": "target_contract_only",
     "reasoning_trace_contract": "target_contract_only",
     "historical_claim_contracts": "target_contract_only",
     "capture_and_index_contracts": "target_contract_only",
     "retention_contracts": "target_contract_only",
-    "operation_readiness_registry": "target_contract_only",
-    "master_pool_engine": "target_not_implemented",
+    "operation_readiness_registry": "target_offline_implemented",
+    "master_pool_engine": "target_offline_implemented",
+    "research_role_allocator": "target_offline_implemented",
+    "master_pool_inventory": "target_offline_implemented",
     "hf_capture_generation": "target_not_implemented",
     "activation_storage": "target_not_implemented",
 }
@@ -296,6 +343,8 @@ class EvidenceBinding(ContractModel):
     model_revision: Optional[str] = None
     tokenizer_revision: Optional[str] = None
     release_id: Optional[str] = None
+    inventory_sha256: Optional[Sha256Hex] = None          # M2: master-pool inventory identity
+    verifier_config_sha256: Optional[Sha256Hex] = None    # M2: relationship-verifier fingerprint
 
 
 def _content_id(kind: str, record: Record, id_field: str) -> str:
@@ -434,7 +483,7 @@ def _scientific(record) -> bool:
 
 def _binding_problems(spec: OperationGateSpec, context: OperationContext, bound: EvidenceBinding) -> list[str]:
     out = []
-    for field in ("config_sha256", "model_id", "model_revision", "tokenizer_revision", "release_id"):
+    for field in BINDING_FIELDS:
         want, got = getattr(context.bound, field), getattr(bound, field)
         if field in spec.required_bindings or want is not None:
             if got != want:

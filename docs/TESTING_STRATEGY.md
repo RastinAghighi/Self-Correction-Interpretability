@@ -32,7 +32,7 @@ Every synthetic record is marked `synthetic` and confined to the `test` namespac
 |---|---|
 | Valid/invalid configuration loading, missing fields, typos, wrong types | `test_config_loading.py` |
 | Registry completeness, unique ids/aliases, roles, active vs backup, protected evaluation, pinning, adding a dataset | `test_dataset_registry.py` |
-| Seven experiment slots, owners, OPEN ownership, assignment rules | `test_experiments.py` |
+| Seven experiment slots (historical since M2), owners, OPEN ownership, assignment rules | `test_experiments.py` |
 | Quota arithmetic, split ratios, 224 classifiers, table/aggregate consistency | `test_quotas.py` |
 | Profile validation, incompatible settings | `test_profiles.py` |
 | No research weights in test mode, no accidental pilot/full, storage/budget/authorization gates | `test_safety_gates.py` |
@@ -90,6 +90,26 @@ new regression tests, passing in two consecutive runs. Details: `docs/STAGE_01_V
 
 These are contract-level tests on synthetic records. They do not establish runtime enforcement (M2-M8) or any
 scientific readiness.
+
+## M2 shared-pool tests (2026-12-05)
+
+| Suite | Covers |
+|---|---|
+| `tests/unit/test_dedup.py` (migrated) | engine stages on planted fixtures: byte-identity vs normalized candidates, multi-source membership (no ownership), protected precedence, fail-closed unverified pairs, two-dimensional and single-dimension verifiers over a loopback stub, resume, verifier invalidation and cache reuse, completeness from inventory admission, scientific-operation gate, historical cleaned-export publish/fetch, model-file integrity |
+| `tests/unit/test_m2_master_pool.py` | equivalence vs leakage relevance on scripted evidence, transitive groups vs pairwise verification, uncertain/incomplete/malformed verdicts, inconsistent equivalence, references (agreement, conflict, unsupported, resolution), protected screening, release publication/tamper/partial/validator strengthenings, normalization collisions, verification-cache binding, blocked kNN vs full search |
+| `tests/unit/test_m2_roles_readiness.py` | outcome-blind group-level allocation, infeasible sizes, reservoir overlap, pending/protected groups, frozen evaluation across versions, lifecycle restrictions per leakage group, omitted/missing lifecycle evidence, undecided pairs, independent and nested evaluation contracts, runtime boundary and CLI, dedup readiness operations and bindings, inventory/admission, legacy outputs |
+| `tests/end_to_end/test_m2_integrated_pool.py` | integrated pipeline through the real adapters and Math-Verify on planted scenarios, role assignment with lifecycle evidence, contaminated/incomplete variants rejected at the boundary, interrupted verification, cache reuse, corrupted intermediates, changed configuration and inputs |
+| `tests/unit/test_experiments.py`, `test_quotas.py` (migrated) | the retired slot architecture is absent from the active registry and readable, unchanged and internally validated, as history; pooled planning (160 = 32 x 5) |
+
+All verdicts, admissions and allocation sizes are synthetic: these tests establish runtime behaviour, not judge
+accuracy, retrieval recall or real-data scale.
+
+M2.1 (2026-12-05): `tests/unit/test_m2_1_corrections.py` (task-context identity, derived leakage relevance,
+historical-verdict acceptance, deferred protected-internal pairs, whole-group pool eligibility, forged manifests at
+validation/publication, predecessor and frozen checks, release continuity, staged vs committed releases, index
+inventory/paths/counts/conflicts, bounded exact-candidate insertion, the validated master-pool access boundary);
+engine-level execution-boundary and prepared-input tests in `tests/unit/test_dedup.py`; the corrected integrated
+pipeline in `tests/end_to_end/test_m2_integrated_pool.py`.
 
 ## Network policy: what is actually enforced
 

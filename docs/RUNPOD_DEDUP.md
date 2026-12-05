@@ -1,5 +1,14 @@
 # RunPod: global deduplication
 
+> **M2 (2026-12-05) - historical operating guide.** This guide describes the slot-era engine (judge YES/NO verdicts,
+> allocation priority, per-dataset cleaned exports, `--slot`). The master-pool engine (D-133..D-137, D-167..D-176)
+> produces a validated release instead (`selfcorr dedup run` -> `release/<drel id>/`), uses a two-dimensional
+> relationship verifier, and refuses scientific-namespace runs without an explicit evaluated operation; production
+> execution is not authorized. Do not follow this guide for a scientific run. See
+> `docs/M2_MASTER_DISCOVERY_POOL_AND_DEDUP_REPORT.md` (bounded real-data profiling proposal, §10.5 and M2.1-H).
+> M2.1: every scientific dedup operation (including bounded validation) is refused until separately authorized and
+> the mandatory production readiness checkpoint (D-185) is passed.
+
 Every step is resumable: if the pod stops, re-run the same command (add `--resume` to `dedup run`).
 Scientific runs need a **clean, committed checkout**. Fixture and sample data can never be mixed with real data.
 
@@ -134,8 +143,8 @@ selfcorr dedup publish --to-dir /workspace/shared/cleaned --infrastructure-test
 pip install -e ".[data,dedup]"    # in your own environment
 export SELFCORR_DATA_ROOT=/workspace/selfcorr-data
 selfcorr dedup fetch --from hf:<ORG>/selfcorr-cleaned --dataset deepmath_103k
-# or from shared storage, or by experiment slot once D-001 assigns it:
-selfcorr dedup fetch --from /workspace/shared/cleaned --slot slot_03
+# or from shared storage (the historical --slot selector was removed in M2; D-001 was superseded):
+selfcorr dedup fetch --from /workspace/shared/cleaned --dataset deepmath_103k
 # infrastructure-test data only with --infrastructure-test (refused for anything else)
 ```
 

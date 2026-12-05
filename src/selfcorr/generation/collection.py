@@ -164,10 +164,12 @@ class BudgetStop:
 
 @dataclass
 class AnnotationQuotaStop:
-    """Interface for annotation-driven stopping (e.g. 10,000 positives and 10,000 negatives per experiment).
+    """Interface for annotation-driven stopping (training-role collection only, D-140).
 
-    Not active: annotation does not exist yet (roadmap stage 4b). Constructing it is allowed so schedulers can be
-    wired. Evaluating it raises until the annotation stage provides counts.
+    Not active: annotation-aware collection control is M6. Constructing it is allowed so schedulers can be wired.
+    Evaluating it raises until the annotation stage provides counts. M2: the per-experiment quotas (10,000
+    positives / 10,000 negatives per experiment, D-005) were retired; the pooled ~140K planning target (D-139) is
+    not a stopping threshold, so no target can be derived from the registry.
     """
 
     positives_target: int
@@ -175,8 +177,9 @@ class AnnotationQuotaStop:
 
     @classmethod
     def from_registry(cls, registry: "Registry") -> "AnnotationQuotaStop":
-        r = registry.quota_report
-        return cls(r.per_experiment_positive, r.per_experiment_negative)
+        raise ConfigError("per-experiment collection quotas were retired with the slot architecture (D-139); "
+                          "annotation-aware stopping parameters are unset (D-160) and the planning estimate is not a "
+                          "stopping threshold")
 
     def reason(self, progress: Progress) -> Optional[str]:
         raise StageNotImplementedError("annotation-driven collection stopping needs the annotation stage")

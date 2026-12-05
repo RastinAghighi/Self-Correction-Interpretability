@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Iterable, Literal, Optional, Sequence
+from typing import Iterable, Literal, Mapping, Optional, Sequence, Union
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -250,6 +250,10 @@ class VerificationEvidence(ContractModel):
     config_sha256: Optional[Sha256Hex] = None         # prompt + decoding + parser identity
     raw_verdict_ref: Optional[str] = None
     notes: str = ""
+    # M2.1 (D2 / D-178): how the leakage verdict was obtained. "derived_from_equivalence": it follows logically from
+    # an accepted verified equivalence (Q4: equivalent questions are leakage-relevant); it is not a separate empirical
+    # assessment. None = not stated (historical records).
+    leakage_assessment: Optional[Literal["assessed", "derived_from_equivalence"]] = None
 
 
 SubjectKind = Literal["source_record", "canonical_question"]
@@ -312,6 +316,10 @@ class QuestionRelationship(Record):
             raise ValueError("the basis 'mathematical_equivalence' applies exactly to equivalent questions")
         if len(set(self.leakage_basis)) != len(self.leakage_basis):
             raise ValueError("duplicate leakage basis")
+        if self.verification is not None and self.verification.leakage_assessment == "derived_from_equivalence" and (
+                self.status != "verified" or self.equivalence != "equivalent"
+                or self.leakage_basis != ["mathematical_equivalence"]):
+            raise ValueError("leakage relevance can be derived only from a verified equivalence (D-178)")
         return self
 
     @property
@@ -509,11 +517,18 @@ def _connected(nodes: Sequence[str], edges: Iterable[tuple[str, str]]) -> bool:
     return len({find(n) for n in nodes}) <= 1
 
 
+def _index(records, key: str) -> Mapping:
+    """Accept a pre-built ``{id: record}`` mapping (M2: the release validator indexes once, keeping validation
+    linear in release size) or any iterable of records."""
+    return records if isinstance(records, Mapping) else {getattr(r, key): r for r in records}
+
+
 def check_canonical_question_evidence(question: CanonicalQuestion,
-                                      relationships: Iterable[QuestionRelationship]) -> None:
+                                      relationships: Union[Iterable[QuestionRelationship],
+                                                           Mapping[str, QuestionRelationship]]) -> None:
     """Every member must be linked to the others by *verified equivalence* between source records; candidate
     retrieval scores, uncertain verdicts and leakage-only relationships never merge questions."""
-    by_id = {r.relationship_id: r for r in relationships}
+    by_id = _index(relationships, "relationship_id")
     members = [m.source_record_id for m in question.members]
     edges = []
     for rid in question.equivalence_relationship_ids:
@@ -530,10 +545,12 @@ def check_canonical_question_evidence(question: CanonicalQuestion,
         raise SchemaError(f"{question.canonical_question_id}: members are not connected by verified equivalence")
 
 
-def check_leakage_group(group: LeakageGroup, questions: Iterable[CanonicalQuestion],
-                        relationships: Iterable[QuestionRelationship]) -> None:
-    by_q = {q.canonical_question_id: q for q in questions}
-    by_r = {r.relationship_id: r for r in relationships}
+def check_leakage_group(group: LeakageGroup,
+                        questions: Union[Iterable[CanonicalQuestion], Mapping[str, CanonicalQuestion]],
+                        relationships: Union[Iterable[QuestionRelationship],
+                                             Mapping[str, QuestionRelationship]]) -> None:
+    by_q = _index(questions, "canonical_question_id")
+    by_r = _index(relationships, "relationship_id")
     for m in group.members:
         q = by_q.get(m)
         if q is None:
@@ -617,11 +634,12 @@ def check_dedup_release(release: DedupReleaseManifest, questions: Sequence[Canon
             if other != q.canonical_question_id:
                 raise SchemaError(f"source record {mem.source_record_id} belongs to two canonical questions "
                                   f"({other}, {q.canonical_question_id})")
-    # per-record evidence (existing helpers)
+    # per-record evidence (existing helpers, given pre-built indexes: linear instead of quadratic, M2)
+    by_rel = {r.relationship_id: r for r in relationships}
     for q in questions:
-        check_canonical_question_evidence(q, relationships)
+        check_canonical_question_evidence(q, by_rel)
     for g in groups:
-        check_leakage_group(g, questions, relationships)
+        check_leakage_group(g, by_q, by_rel)
     # global relationship consistency
     for r in relationships:
         if r.subject_kind == "canonical_question":
@@ -642,6 +660,25 @@ def check_dedup_release(release: DedupReleaseManifest, questions: Sequence[Canon
         if r.is_verified_leakage_relevance and qa.leakage_group_id != qb.leakage_group_id:
             raise SchemaError(f"{r.relationship_id}: verified leakage-relevant questions {qa.canonical_question_id} "
                               f"and {qb.canonical_question_id} are in different leakage groups")
+        # M2 runtime-integration strengthening (D-166 follow-up): evidence the release cannot ignore.
+        if r.status in ("candidate", "uncertain") and "eligible" in (qa.pool_status, qb.pool_status):
+            raise SchemaError(f"{r.relationship_id}: unresolved ({r.status}) relationship evidence touches an eligible "
+                              "canonical question; unresolved required verification fails closed")
+        if r.status == "verified" and r.equivalence == "not_equivalent" and \
+                qa.canonical_question_id == qb.canonical_question_id:
+            if qa.pool_status != "pending_review" or not any(
+                    s.startswith("inconsistent_equivalence_evidence") and r.relationship_id in s
+                    for s in qa.status_reasons):
+                raise SchemaError(f"{r.relationship_id}: verified not-equivalent members inside one canonical question "
+                                  "must be recorded as inconsistent equivalence evidence (pending review)")
+        if r.subject_kind == "canonical_question" and r.verification is not None and \
+                r.verification.method == "rule" and r.verification.verifier_id.startswith("lift-source-relationship"):
+            src = by_rel.get(r.verification.raw_verdict_ref or "")
+            if src is None or src.subject_kind != "source_record" or not src.is_verified_leakage_relevance or \
+                    src.equivalence != r.equivalence or \
+                    {source_owner.get(src.subject_a), source_owner.get(src.subject_b)} != {r.subject_a, r.subject_b}:
+                raise SchemaError(f"{r.relationship_id}: lifted canonical relationship does not reference a matching "
+                                  "verified source-record relationship of this release")
     # protection and inventory
     inventory = {s.dataset_id: s for s in release.source_inventory}
     for q in questions:

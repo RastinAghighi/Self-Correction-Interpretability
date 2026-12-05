@@ -124,12 +124,14 @@ def test_target_configs_are_inactive_drafts_with_unset_provisional_values(regist
             require_executable(c, namespace="scientific")
 
 
-def test_target_configs_do_not_change_the_legacy_registry(registry, config_copy):
-    # The legacy seven-slot registry ignores the new directories: removing them changes nothing it loads.
-    shutil.rmtree(config_copy / "pool")
+def test_target_configs_do_not_change_the_registry(registry, config_copy):
+    # M2: the registry reads only the locked protected list from configs/pool/; the draft target files are read by the
+    # shared-pool runtime, never by Registry.load, so removing them changes nothing it loads. No slots exist.
+    for name in ("master_pool.yaml", "research_roles.yaml"):
+        (config_copy / "pool" / name).unlink()
     shutil.rmtree(config_copy / "collection")
     assert Registry.load(config_copy).config_digest == registry.config_digest
-    assert len(registry.experiments) == 7
+    assert not hasattr(registry, "experiments")
 
 
 def _variant(path: Path, **changes) -> dict:
@@ -154,7 +156,7 @@ def test_approved_configs_with_missing_parameters_are_rejected(repo_root):
         require_executable(test_cfg, namespace="scientific")
     with pytest.raises(ConfigError, match="inactive"):
         require_executable(test_cfg, namespace="test")
-    with pytest.raises(ValueError, match="only an approved configuration can be active"):
+    with pytest.raises(ValueError, match=r"only an approved \(or test-only\) configuration can be active"):
         CollectionTargetsConfig.model_validate(_variant(path, runtime_status="active"))
 
 

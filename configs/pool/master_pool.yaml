@@ -1,7 +1,13 @@
 schema_version: 1
-# TARGET ARCHITECTURE - INACTIVE DRAFT (M1, docs/RESEARCH_DECISIONS.md D-133..D-137, D-160).
-# Not read by Registry.load or any runtime path. The legacy seven-slot configuration in configs/experiments/ stays
-# operational for development and regression tests until the atomic M2 migration. Nothing here is admitted.
+# SHARED MASTER DISCOVERY POOL - DRAFT INVENTORY (M1 draft; read by the M2 runtime; D-133..D-137, D-160).
+# M2 (2026-12-05): the inventory, dedup engine and release builder read this file. It stays a DRAFT: it lists
+# candidates and their review states, admits nothing, and keeps every D-008 parameter unset, so it can drive offline
+# fixtures and inspection (`selfcorr dedup inventory`) but never a scientific release. Admission states (M2.1):
+# candidate, pending_*_review/validation/screening, admitted (approved configs only; test configs synthetically),
+# excluded, quarantined, rejected. Registration or an implemented adapter never implies admission. The retired
+# slot architecture lives in configs/historical/slot_architecture/.
+# M2.1: full-scale deduplication additionally needs the mandatory production readiness checkpoint (D-185); the draft
+# stays inactive and nothing here is a production default.
 config_status: draft
 runtime_status: inactive
 relationship_definition_version: leakage-relevance-v1   # Q4 definition, recorded verbatim in D-135
@@ -25,6 +31,9 @@ sources:
   - {dataset_id: processbench, admission: pending_inventory_review, note: "reserved for independent judge evaluation"}
   - {dataset_id: reasoningflow, admission: pending_inventory_review}
   - {dataset_id: spare, admission: pending_inventory_review, note: "no released corpus"}
+  # Process-verifier resources recorded in the judge catalogue (D-124); no question corpus is registered.
+  - {dataset_id: genprm, admission: pending_inventory_review, note: "verifier model; training data not registered"}
+  - {dataset_id: thinkprm, admission: pending_inventory_review, note: "verifier model; training data not registered"}
 dedup:                                                   # D-008 OPEN: every value unset
   near_duplicate_threshold: null
   semantic_threshold: null

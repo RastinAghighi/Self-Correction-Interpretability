@@ -306,6 +306,20 @@ def check_single_accepted_generation(assignments: Sequence[CollectionAssignment]
         raise SchemaError(f"several accepted scientific generations for one canonical question: {multiple}")
 
 
+def check_protocol_release_binding(assignments: Sequence[CollectionAssignment]) -> None:
+    """M2.1 (D-183): a collection protocol stays bound to one approved master-pool release. Assignments of the same
+    protocol that reference different releases are rejected: canonical and leakage-group identities are
+    membership-derived, so switching releases could silently reset generation history, frozen evaluation, group
+    restrictions and lifecycle exposure. A cross-release migration needs a separately validated reconciliation (not
+    implemented). M3 must call this when creating assignments and accepting generations."""
+    bound: dict[str, str] = {}
+    for a in assignments:
+        other = bound.setdefault(a.protocol_id, a.dedup_release_id)
+        if other != a.dedup_release_id:
+            raise SchemaError(f"collection protocol {a.protocol_id!r} references releases {other} and "
+                              f"{a.dedup_release_id}: unsupported cross-release continuation (D-183)")
+
+
 def check_assignment_against_manifest(assignment: CollectionAssignment, manifest: RoleAssignmentManifest) -> None:
     if assignment.role_manifest_id != manifest.manifest_id or assignment.dedup_release_id != manifest.dedup_release_id:
         raise SchemaError("collection assignment references a different role manifest or dedup release")

@@ -7,8 +7,10 @@ Three draft files describe the shared-pool architecture without activating it:
 * ``configs/pool/research_roles.yaml`` - research roles, compatibility, frozen roles, allocation (unset sizes);
 * ``configs/collection/targets.yaml`` - planning information and every provisional parameter (unset).
 
-``Registry.load`` does not read these files and no runtime path uses them in M1: the seven-slot configuration in
-``configs/experiments/`` stays the operational (legacy) configuration until the atomic M2 migration.
+M2: the shared-pool runtime reads them (inventory, deduplication release, research-role assignment). The draft files
+stay drafts: they describe candidates and keep every provisional value unset, so they can drive offline fixtures and
+inspection but never scientific execution. Synthetic admissions and test-only parameters live in ``test``
+configurations confined to the test namespace.
 
 Statuses: ``draft`` (planning, never executable), ``test`` (test-only values, test namespace), ``approved``
 (executable only when every required provisional parameter is set). :func:`require_executable` rejects anything
@@ -37,17 +39,25 @@ class _Target(StrictModel):
 
     @model_validator(mode="after")
     def _inactive_in_m1(self) -> "_Target":
-        if self.runtime_status == "active" and self.config_status != "approved":
-            raise ValueError("only an approved configuration can be active")
+        if self.runtime_status == "active" and self.config_status == "draft":
+            raise ValueError("only an approved (or test-only) configuration can be active")
         return self
 
 
 # -- master pool ---------------------------------------------------------------------------------------------------
 
 
+AdmissionState = Literal["candidate", "pending_inventory_review", "pending_metadata_review", "pending_license_review",
+                         "pending_lifecycle_review", "pending_adapter_validation",
+                         "pending_protected_overlap_screening", "admitted", "excluded", "quarantined", "rejected"]
+ADMISSION_STATES: tuple[str, ...] = AdmissionState.__args__  # type: ignore[attr-defined]
+
+
 class PoolSource(StrictModel):
+    """Admission state of one resource (M2.1). Registration or an implemented adapter never implies admission."""
+
     dataset_id: Identifier
-    admission: Literal["candidate", "pending_inventory_review", "admitted", "rejected"]
+    admission: AdmissionState
     note: str = ""
 
 
@@ -75,8 +85,9 @@ class MasterPoolConfig(_Target):
         ids = [s.dataset_id for s in self.sources]
         if len(ids) != len(set(ids)):
             raise ValueError("each source is listed once")
-        if self.config_status != "approved" and any(s.admission == "admitted" for s in self.sources):
-            raise ValueError("sources are admitted only in an approved configuration (inventory review, M2)")
+        if self.config_status == "draft" and any(s.admission == "admitted" for s in self.sources):
+            raise ValueError("sources are admitted only in an approved configuration (inventory review, M2) or, "
+                             "synthetically, in a test configuration confined to the test namespace")
         return self
 
 
@@ -286,7 +297,8 @@ def require_executable(cfg: TargetConfig, *, namespace: Literal["test", "scienti
         if missing:
             raise ConfigError(f"approved configuration is incomplete; unset required parameters: {missing}")
     if cfg.runtime_status != "active":
-        raise ConfigError("target configuration is inactive (M1: the shared-pool runtime does not exist yet)")
+        raise ConfigError("target configuration is inactive (it describes the shared-pool design but is not approved "
+                          "to drive execution)")
 
 
 def check_planning_against_model(cfg: CollectionTargetsConfig, num_layers: int) -> None:

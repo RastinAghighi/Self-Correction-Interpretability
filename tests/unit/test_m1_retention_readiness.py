@@ -224,8 +224,12 @@ def test_legacy_infrastructure_never_obtains_scientific_readiness():
     # legacy evidence cannot satisfy the target track either
     rep = _pretrained([impl, parity])
     assert not rep["ready"] and any("evidence from legacy_slot_architecture" in x for x in rep["blockers"])
-    assert set(INFRASTRUCTURE_STATUS.values()) <= {"legacy_operational", "target_contract_only",
-                                                   "target_not_implemented"}   # nothing validated in M1
+    # M2: the slot registry/allocation are retired (historical) and the shared-pool engine is implemented offline;
+    # still nothing is empirically or scientifically validated.
+    assert set(INFRASTRUCTURE_STATUS.values()) <= {"legacy_operational", "legacy_retired_historical",
+                                                   "target_contract_only", "target_offline_implemented",
+                                                   "target_not_implemented"}
+    assert not any("validated" in v or "scientific" in v for v in INFRASTRUCTURE_STATUS.values())
 
 
 def test_unset_thresholds_block_and_cannot_be_passed():
@@ -252,4 +256,7 @@ def test_gates_are_operation_specific():
     assert "independent_judge_acceptance" not in prerequisite_closure("bounded_pretrained_validation")
     rep = evaluate_operation(_ctx("research_role_assignment"), [], [], {})
     assert "global_dedup_release" in rep["missing_prerequisites"]
-    assert all(g.scientific == (g.operation != "offline_infrastructure_tests") for g in OPERATION_GATES.values())
+    # M2 added two engineering operations (inventory inspection, synthetic fixture dedup); every other one is
+    # scientific and needs explicit authorization.
+    engineering = {"offline_infrastructure_tests", "dataset_inventory_inspection", "synthetic_fixture_dedup"}
+    assert all(g.scientific == (g.operation not in engineering) for g in OPERATION_GATES.values())

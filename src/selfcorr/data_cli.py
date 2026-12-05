@@ -341,12 +341,14 @@ def _prepare_all(reg: Registry, args) -> int:
     from .data.pipeline import PrepareRequest, prepare
     from .data.provision import execute_provision, load_marker, plan_provision, snapshot_dir
     from .data.store import PreparedDir
-    from .dedup.engine import load_dedup_config, scope_datasets
+    from .dedup.engine import scope_datasets
+    from .dedup.inventory import load_pool_config
     from .errors import SelfCorrError
 
     root = _root(args)
-    cfg, _ = load_dedup_config()
-    discovery, protected = scope_datasets(reg, cfg)
+    # M2: the dedup scope is the master-pool inventory (every listed, non-excluded registered source) plus every
+    # protected evaluation dataset; preparation never admits a source.
+    discovery, protected = scope_datasets(reg, load_pool_config(reg))
     wanted = protected + discovery
     if args.only:
         only = [reg.dataset(x).id for x in args.only.split(",")]

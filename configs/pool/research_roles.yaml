@@ -1,6 +1,9 @@
 schema_version: 1
-# TARGET ARCHITECTURE - INACTIVE DRAFT (M1, D-137, D-138). Role assignment is a separate, versioned operation that
-# references one deduplication release (Q5). Allocation is implemented in M2; every size is unset.
+# RESEARCH ROLES - DRAFT (M1, D-137, D-138; read by the M2 runtime). Role assignment is a separate, versioned
+# operation that references one validated deduplication release (Q5): `selfcorr dedup assign-roles`. The allocator
+# exists since M2 but this file stays a draft: every size, the method, seed and the evaluation design are unset, so it
+# can never drive an allocation (`require_executable` refuses drafts). Offline fixtures use test-only configurations
+# confined to the test namespace.
 config_status: draft
 runtime_status: inactive
 roles:

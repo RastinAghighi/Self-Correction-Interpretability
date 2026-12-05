@@ -1,8 +1,9 @@
 """Pydantic models for every configuration file under ``configs/``.
 
 All models forbid unknown keys, so a typo in a YAML file is an error rather than a silently ignored setting.
-Cross-file consistency (profiles referring to models, experiments referring to datasets, adapters existing, quota
-arithmetic) is checked in :mod:`selfcorr.config.registry`.
+Cross-file consistency (profiles referring to models, adapters existing, the protected-evaluation list) is checked
+in :mod:`selfcorr.config.registry`. The retired slot-architecture models (``ExperimentSlot``, ``CollectionTargets``)
+live in :mod:`selfcorr.config.historical` (M2; D-133).
 """
 
 from __future__ import annotations
@@ -473,54 +474,22 @@ class ProfileConfig(StrictModel):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Experiments and collection targets
+# Protected evaluation list (active, locked)
 # ---------------------------------------------------------------------------------------------------------------
 
 
-class ExperimentSlot(StrictModel):
-    schema_version: Literal[1]
-    id: Annotated[str, StringConstraints(pattern=r"^slot_[0-9]{2}$")]
-    owner: str = Field(min_length=1)
-    responsibilities: list[str] = Field(min_length=1)
-    dataset: Optional[Identifier]
-    assignment_status: Literal["open", "locked"]
-    candidate_datasets: list[Identifier] = []
-    candidate_note: str = ""
+class ProtectedEvaluationList(StrictModel):
+    """``configs/pool/protected_evaluation.yaml``: the locked list of protected evaluation datasets (D-007, D-010,
+    D-012, D-013). It moved unchanged from the retired slot-era ``collection_targets.yaml`` in M2; the registry checks
+    it against every dataset's own ``protected`` flag in both directions."""
 
-    @model_validator(mode="after")
-    def _check_assignment(self) -> "ExperimentSlot":
-        if (self.dataset is None) != (self.assignment_status == "open"):
-            raise ValueError("dataset must be null exactly when assignment_status is 'open'")
-        if len(set(self.candidate_datasets)) != len(self.candidate_datasets):
-            raise ValueError("candidate_datasets must be unique")
-        if self.dataset is not None and self.candidate_datasets and self.dataset not in self.candidate_datasets:
-            raise ValueError(f"dataset {self.dataset!r} is not among candidate_datasets {self.candidate_datasets}")
-        return self
-
-
-class ExpectedAggregate(StrictModel):
-    candidate_questions: NonNegativeInt
-    positive_traces: NonNegativeInt
-    negative_traces: NonNegativeInt
-    labelled_traces: NonNegativeInt
-    train_traces: NonNegativeInt
-    validation_traces: NonNegativeInt
-    test_traces: NonNegativeInt
-    layer_classifiers_per_extraction_position: NonNegativeInt
-
-
-class CollectionTargets(StrictModel):
     schema_version: Literal[1]
     status: Literal["locked"]
-    num_discovery_experiments: PositiveInt
-    initial_candidate_pool: PositiveInt
-    candidate_pool_expandable: bool
-    positive_classes: list[TraceClassName] = Field(min_length=1)
-    class_targets: dict[TraceClassName, PositiveInt]
-    split_ratios: dict[SplitName, float]
-    split_allocations: dict[TraceClassName, dict[SplitName, NonNegativeInt]]
-    split_grouping: Literal["duplicate_group"]
-    expected_aggregate: ExpectedAggregate
-    learning_curve_train_sizes: list[PositiveInt] = Field(min_length=1)  # PROVISIONAL (D-067)
-    preserve_all_traces: Literal[True]
+    decisions: list[str] = Field(min_length=1)
     protected_evaluation_datasets: list[Identifier] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique(self) -> "ProtectedEvaluationList":
+        if len(set(self.protected_evaluation_datasets)) != len(self.protected_evaluation_datasets):
+            raise ValueError("protected_evaluation_datasets must be unique")
+        return self

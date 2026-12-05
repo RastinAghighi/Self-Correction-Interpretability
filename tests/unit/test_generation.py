@@ -474,8 +474,11 @@ def test_generation_requires_cleared_records_from_a_release(registry, tmp_path):
 def test_seeds_and_annotation_stopping_interface(registry):
     s = {derive_seed(0, f"slot_0{e}", "problem_x", k) for e in range(1, 8) for k in range(4)}
     assert len(s) == 28 and all(0 <= x < 2 ** 63 for x in s)
-    stop = AnnotationQuotaStop.from_registry(registry)
-    assert (stop.positives_target, stop.negatives_target) == (10000, 10000)
+    # M2: per-experiment quotas (10,000/10,000) are retired (D-139); the pooled planning target is not a stopping
+    # threshold, so no stopping target can be derived from the registry (annotation-aware stopping is M6, D-160).
+    with pytest.raises(ConfigError, match="retired"):
+        AnnotationQuotaStop.from_registry(registry)
+    stop = AnnotationQuotaStop(positives_target=1, negatives_target=1)
     with pytest.raises(StageNotImplementedError, match="annotation"):
         stop.reason(Progress(0, 0, 0, 0, 0.0))
 

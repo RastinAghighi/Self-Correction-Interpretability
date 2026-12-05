@@ -378,6 +378,27 @@ def check_lifecycle_compatibility(manifest: RoleAssignmentManifest,
             "scientific_eligibility": "not_established_by_lifecycle_compatibility"}
 
 
+ORDINARY_RESEARCH_EXEMPT = frozenset({"excluded", "protected_external_evaluation"})
+
+
+def check_pool_eligibility(manifest: RoleAssignmentManifest, questions: Sequence) -> None:
+    """M2.1 (C1, D-184): every member of a group assigned an ordinary research role must be a canonical question with
+    ``pool_status == "eligible"`` in the referenced release. Quarantined (e.g. unresolved reference disagreement),
+    pending and excluded members make the whole leakage group unavailable for ordinary research roles (an eligible
+    member cannot conceal an ineligible sibling). Only ``excluded`` and, for protected groups,
+    ``protected_external_evaluation`` are exempt; that assignment does not establish downstream evaluation
+    requirements (reference correctness, final-evaluation eligibility) for its members."""
+    status = {q.canonical_question_id: q.pool_status for q in questions}
+    for a in manifest.assignments:
+        ordinary = set(a.roles) - ORDINARY_RESEARCH_EXEMPT
+        if not ordinary:
+            continue
+        bad = sorted(f"{q}={status.get(q, 'unknown')}" for q in a.canonical_question_ids if status.get(q) != "eligible")
+        if bad:
+            raise SchemaError(f"{a.leakage_group_id}: roles {sorted(ordinary)} assigned to a group with ineligible "
+                              f"members {bad} (D-184)")
+
+
 def check_role_isolation(manifest: RoleAssignmentManifest, groups: Sequence[LeakageGroup]) -> None:
     """No leakage group is split across assignments (questions of one group under several assignments)."""
     owner = {m: g.leakage_group_id for g in groups for m in g.members}

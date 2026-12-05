@@ -2,8 +2,8 @@ schema_version: 1
 # TARGET ARCHITECTURE - INACTIVE DRAFT (M1, D-139..D-142, D-145, D-160).
 # "planning" holds planning information, never quotas, caps or stopping rules. Every "provisional" value is unset
 # until a recorded decision sets it; "experimental_candidates" are Stage 7 study candidates, never defaults.
-# The legacy collection targets (configs/experiments/collection_targets.yaml, D-005) are superseded but stay
-# loaded for development and regression tests until M2.
+# M2: the slot-era collection targets (D-004/D-005) were retired from the active registry; their files are kept,
+# read-only, in configs/historical/slot_architecture/. `selfcorr quotas` shows this pooled planning information.
 config_status: draft
 runtime_status: inactive
 planning:

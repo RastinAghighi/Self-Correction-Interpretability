@@ -1,28 +1,34 @@
-"""Global deduplication across all discovery and protected evaluation datasets (Stage 3).
+"""Global deduplication of the shared master discovery pool (Stage 3, revised in M2; D-133..D-137).
 
 Stages run in order, each checkpointed under ``<data root>/dedup/<run id>/`` so an interrupted run resumes:
 
-1. ``collect``  - every protected record and every *accepted* discovery record from the latest complete full
-   preparation of each dataset goes into ``work.sqlite`` (protection re-derived from the registry).
-2. ``exact``    - identical normalized text: the only duplicate evidence accepted without the judge.
-3. ``minhash``  - near-duplicate *candidate retrieval* (DataTrove MinHash by default, native for comparison).
-4. ``embed``    - dense embeddings per chunk (``embeddings/part-NNNNN.npy``); the model is released afterwards.
-5. ``knn``      - semantic *candidate retrieval*: exact top-k cosine search (GPU with torch when available).
-6. ``judge``    - the equivalence verifier decides every MinHash and semantic candidate pair (verdicts cached per
-   judge fingerprint). Retrieval similarity is never treated as proof of equivalence; auto-accept thresholds exist
-   only for infrastructure testing and block a final release.
-7. ``resolve``  - union-find over exact edges and judged duplicates. Protected precedence (D-013, LOCKED): every
-   discovery member of a cluster containing a protected problem is excluded. Cross-experiment clusters are kept by
-   the first dataset in ``allocation_priority``; within a dataset ``keep_one`` or ``group``. Kept problems get a
-   ``duplicate_group_id``, a deterministic group-hash research split (80/10/10) and ``generation_clearance=cleared``.
-8. ``export``   - one cleaned dataset per discovery dataset, a frozen hash manifest per protected dataset, the full
-   list of verification decisions (``verification.jsonl``) and the release status.
+1. ``collect``  - every protected record and every *accepted* record of each inventory source (the latest complete
+   full preparation) goes into ``work.sqlite`` with its complete source-membership metadata; protection is
+   re-derived from the registry. Collection never admits a source.
+2. ``exact``    - byte-identical question text is verified *identity* (one representative per identical text);
+   identical *normalized* text (NFKC, lowercase, whitespace) is only a candidate: the normalization is lossy for
+   mathematics (``x²``/``x2``, ``x``/``X``). Template groups add candidate pairs.
+3. ``minhash``  - near-duplicate candidate retrieval (DataTrove MinHash by default, native for comparison), streamed.
+4. ``embed``    - dense embeddings per chunk (``embeddings/part-NNNNN.npy``, float16, checksummed).
+5. ``knn``      - semantic candidate retrieval: exact top-k cosine search; on CPU over memory-mapped parts in blocks.
+6. ``verify``   - every unique candidate pair (all channels merged, mapped to identical-text representatives) gets a
+   two-dimensional verdict - mathematical equivalence and leakage relevance (D-135) - from the relationship
+   verifier, reusing compatible verdicts from the cross-run :class:`~.relationships.VerificationCache`.
+7. ``release``  - canonical questions (verified-equivalence clusters, every membership kept), leakage groups
+   (verified leakage edges between distinct questions), reference sets, protected screening and the content-bound
+   :class:`~selfcorr.contracts.pool.DedupReleaseManifest`, validated by the complete cross-record validator and
+   published transactionally under ``release/<release id>/``.
 
-Embedding stages can run in separate invocations (``stop_after``) so the embedder, the search and the judge server
-never need to share GPU memory. A changed configuration, input or embedder gives a new run id; a changed judge
-(model, revision, prompt, decoding, parser) invalidates the cached judge, resolve and export results of the run.
+There is no allocation step: no dataset owns a question, no cluster keeps "one representative per dataset" and no
+research split is assigned here (research roles are a separate, versioned operation, :mod:`selfcorr.roles`). The
+retired slot-era outputs (per-dataset ``cleaned/`` exports with ``generation_clearance=cleared`` and an 80/10/10
+split) are still *readable* through :func:`iter_cleaned` for historical inspection; nothing produces them any more.
 
-Only ``release_status`` decides whether outputs are the final release; every other run is ``infrastructure_test``.
+Run identity binds the engine version, the dedup configuration, the master-pool inventory digest, every input's
+prepared-manifest digest (and so its source revision), the missing sources and the retrieval backends. A changed
+relationship verifier invalidates only the verification and release results (verdicts stay cached per verifier
+fingerprint). Scientific-namespace inputs need an explicit, evaluated operation (bounded validation with a matching
+authorization; production execution is refused in M2).
 """
 
 from __future__ import annotations
@@ -30,14 +36,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import sqlite3
 import tempfile
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional
 
@@ -46,23 +50,28 @@ from pydantic import Field
 
 from .. import __version__
 from ..config.loader import find_config_dir, parse_config, repo_root_from_package
-from ..config.schema import SPLITS, Identifier, StrictModel
+from ..config.schema import StrictModel
 from ..contracts.checks import check_problem_against_registry
-from ..contracts.io import read_jsonl, write_jsonl
-from ..contracts.problem import ProblemRecord
+from ..contracts.io import read_jsonl
+from ..contracts.pool import RetrievalEvidence, SourceInventoryEntry, SourceMembership, VerificationEvidence
+from ..contracts.problem import ProblemRecord, question_digest
 from ..data.adapters import get_adapter
-from ..data.quotas import ratio_fractions
 from ..data.store import atomic_write_json, list_prepared, sha256_file
 from ..errors import ConfigError, SafetyGateError
 from ..orchestration.provenance import git_state
+from .task_context import TASK_CONTEXT_VERSION, assess as assess_task_context
 from .minhash import (MinHashCfg, backend_spec as minhash_backend_spec, datatrove_candidates, native_candidates,
                       native_params, native_signature)
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..config.registry import Registry
-    from .backends import EmbeddingBackend, Verifier
+    from ..config.target_schema import MasterPoolConfig
+    from .backends import EmbeddingBackend
+    from .master_pool import ReferenceComparator
+    from .relationships import RelationshipVerifier
 
-STAGES = ("collect", "exact", "minhash", "embed", "knn", "judge", "resolve", "export")
+ENGINE_ID = "selfcorr-master-pool-engine-v2"   # v2 (M2.1): task-context identity, verified inputs
+STAGES = ("collect", "exact", "minhash", "embed", "knn", "verify", "release")
 CLEANED_SCHEMA = "cleaned_dataset"
 
 
@@ -77,17 +86,15 @@ class Normalization(StrictModel):
 
 class ExactCfg(StrictModel):
     enabled: bool = True
+    # M2.1: candidate pairs inside one collision group are streamed into SQLite in batches of this size, so the
+    # temporary Python allocation is bounded (the number of pairs in a group of n is still n(n-1)/2).
+    insert_batch_size: int = Field(10000, ge=1)
 
 
 class FileMeta(StrictModel):
     size: int = Field(ge=0)
     sha256: Optional[str] = None     # LFS files, as published by the Hub
     git_sha1: Optional[str] = None   # non-LFS files: Git blob id
-
-
-class UnverifiedPolicy(StrictModel):
-    protected_pair: Literal["duplicate", "distinct"] = "duplicate"
-    discovery_pair: Literal["duplicate", "distinct"] = "distinct"
 
 
 class SemanticCfg(StrictModel):
@@ -101,27 +108,40 @@ class SemanticCfg(StrictModel):
     embedding_files: dict[str, FileMeta] = {}
 
 
-class VerificationCfg(StrictModel):
-    # Retrieval similarity at or above these values is accepted without the judge. null = never (required for a
-    # final release: MinHash and embeddings are insensitive to changed numbers, operators and conditions).
-    minhash_auto_accept: Optional[float] = Field(None, gt=0, le=1)
-    semantic_auto_accept: Optional[float] = Field(None, gt=-1, le=1)
-    # Pairs without a definite verdict (no judge, or an unparseable answer) in infrastructure runs only.
-    unverified_policy: UnverifiedPolicy = UnverifiedPolicy()
+class RelationshipVerificationCfg(StrictModel):
+    definition_version: Literal["leakage-relevance-v1"] = "leakage-relevance-v1"
+    verify_protected_internal_pairs: bool = False
+    batch_size: int = Field(256, ge=1)
+
+
+class GroupingCfg(StrictModel):
+    method_id: str = "verified-edge-connected-components-v1"
+    representative_policy: Literal["lowest-source-record-id-v1"] = "lowest-source-record-id-v1"
+    exclude_protected_group_members: Literal[True] = True   # approved D5 (D-181): not configurable off
+
+
+class DiagnosticsCfg(StrictModel):
+    large_equivalence_cluster: Optional[int] = Field(None, ge=1)
+    large_leakage_group: Optional[int] = Field(None, ge=1)
+    many_sources: Optional[int] = Field(None, ge=1)
+    high_degree_record: Optional[int] = Field(None, ge=1)
+
+
+class KnnCfg(StrictModel):
+    block_rows: int = Field(4096, ge=1)
 
 
 class DedupConfig(StrictModel):
-    schema_version: Literal[2]
+    schema_version: Literal[3]
     status: Literal["provisional", "locked"]
-    include_backup_discovery: bool = True
     normalization: Normalization = Normalization()
     exact: ExactCfg = ExactCfg()
     minhash: MinHashCfg = MinHashCfg()
     semantic: SemanticCfg = SemanticCfg()
-    verification: VerificationCfg = VerificationCfg()
-    within_dataset: Literal["keep_one", "group"] = "keep_one"
-    allocation_priority: list[Identifier] = []
-    split_salt: str = Field("selfcorr-split-v1", min_length=1)
+    relationship_verification: RelationshipVerificationCfg = RelationshipVerificationCfg()
+    grouping: GroupingCfg = GroupingCfg()
+    diagnostics: DiagnosticsCfg = DiagnosticsCfg()
+    knn: KnnCfg = KnnCfg()
     shard_size: int = Field(5000, ge=1)
 
 
@@ -137,6 +157,7 @@ def load_dedup_config(path: Optional[Path] = None) -> tuple[DedupConfig, str]:
 
 
 def normalize(text: str, cfg: Normalization) -> str:
+    """Candidate key for exact *retrieval*. Lossy for mathematics: never accepted as verified equivalence."""
     if cfg.unicode != "none":
         text = unicodedata.normalize(cfg.unicode, text)
     if cfg.lowercase:
@@ -157,19 +178,20 @@ class DedupInput:
     manifest_sha256: str
     origin: str
     namespace: str
+    revision: str = ""
+    records: Optional[int] = None
 
 
-def scope_datasets(registry: "Registry", cfg: DedupConfig) -> tuple[list[str], list[str]]:
-    roles = {"discovery", "discovery_backup"} if cfg.include_backup_discovery else {"discovery"}
-    discovery = sorted(d.id for d in registry.datasets.values() if d.role in roles and not d.protected)
-    protected = sorted(registry.collection.protected_evaluation_datasets)
-    return discovery, protected
+def scope_datasets(registry: "Registry", pool: "MasterPoolConfig") -> tuple[list[str], list[str]]:
+    from .inventory import collection_scope
+
+    return collection_scope(registry, pool)
 
 
-def select_inputs(registry: "Registry", data_root: Path, cfg: DedupConfig, *,
+def select_inputs(registry: "Registry", data_root: Path, pool: "MasterPoolConfig", *,
                   allow_missing_discovery: bool = False) -> tuple[list[DedupInput], dict[str, str]]:
-    """Latest complete *full* preparation per dataset. Every protected dataset is mandatory (D-013)."""
-    discovery, protected = scope_datasets(registry, cfg)
+    """Latest complete *full* preparation per inventory source. Every protected dataset is mandatory (D-013)."""
+    discovery, protected = scope_datasets(registry, pool)
     inputs: list[DedupInput] = []
     missing: dict[str, str] = {}
     for ds_id in protected + discovery:
@@ -188,7 +210,8 @@ def select_inputs(registry: "Registry", data_root: Path, cfg: DedupConfig, *,
             continue
         _, p, m = max(runs, key=lambda r: r[0])
         inputs.append(DedupInput(ds_id, ds.protected, p.path, sha256_file(p.manifest), m["data_origin"],
-                                 m["provenance"]["namespace"]))
+                                 m["provenance"]["namespace"], m.get("revision", ""),
+                                 sum(s.get("records", 0) for s in m.get("shards", []))))
     missing_protected = sorted(set(missing) & set(protected))
     if missing_protected:
         raise SafetyGateError(f"global dedup needs every protected evaluation dataset; missing {missing_protected} "
@@ -202,15 +225,57 @@ def select_inputs(registry: "Registry", data_root: Path, cfg: DedupConfig, *,
     return inputs, missing
 
 
+def verify_prepared_inputs(state: dict, *, shards: bool) -> list[str]:
+    """Problems with the prepared inputs a run was created from (M2.1, C6; empty = consistent).
+
+    Always (cheap, every execution/resume): the manifest still exists, still has the digest bound into the run
+    identity, is ``complete``, names the same dataset and revision and the run's namespace, and every listed shard
+    file exists. With ``shards=True`` (before a source is collected): every shard checksum and record count, through
+    the existing preparation check :func:`selfcorr.data.store.verify_shards`."""
+    from types import SimpleNamespace
+
+    from ..data.store import verify_shards
+
+    problems: list[str] = []
+    for inp in state["inputs"]:
+        ds, prepared = inp["dataset"], Path(inp["prepared"])
+        mpath = prepared / "manifest.json"
+        if not mpath.is_file():
+            problems.append(f"{ds}: prepared manifest missing")
+            continue
+        if sha256_file(mpath) != inp["manifest_sha256"]:
+            problems.append(f"{ds}: prepared manifest changed since the run was created")
+            continue
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        if m.get("status") != "complete":
+            problems.append(f"{ds}: preparation is not complete")
+        if m.get("dataset_id", ds) != ds:
+            problems.append(f"{ds}: manifest names dataset {m.get('dataset_id')!r}")
+        if m.get("revision", "") != inp.get("revision", m.get("revision", "")):
+            problems.append(f"{ds}: source revision {m.get('revision')!r} != {inp.get('revision')!r}")
+        if (m.get("provenance") or {}).get("namespace") != state["namespace"]:
+            problems.append(f"{ds}: prepared namespace {(m.get('provenance') or {}).get('namespace')!r} != run "
+                            f"namespace {state['namespace']!r}")
+        entries = m.get("shards", [])
+        if inp.get("records") is not None and sum(e.get("records", 0) for e in entries) != inp["records"]:
+            problems.append(f"{ds}: shard record total differs from the run's recorded count")
+        if shards:
+            problems += [f"{ds}: {x}" for x in verify_shards(SimpleNamespace(path=prepared), entries)]
+        else:
+            problems += [f"{ds}: missing shard {e['relpath']}" for e in entries if not (prepared / e["relpath"]).is_file()]
+    return problems
+
+
 # -- run directory ------------------------------------------------------------------------------------------------
 
 
-def _save_npy(path: Path, arr: np.ndarray) -> None:
+def _save_npy(path: Path, arr: np.ndarray) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     with os.fdopen(fd, "wb") as fh:
         np.save(fh, arr)
     os.replace(tmp, path)
+    return sha256_file(path)
 
 
 class DedupRun:
@@ -232,14 +297,15 @@ class DedupRun:
         conn = sqlite3.connect(str(self.path / "work.sqlite"))
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS items (idx INTEGER PRIMARY KEY, problem_id TEXT UNIQUE, dataset TEXT,
-                protected INTEGER, norm_sha TEXT, template_group TEXT, question TEXT);
-            CREATE TABLE IF NOT EXISTS edges (a INTEGER, b INTEGER, method TEXT, score REAL, PRIMARY KEY (a, b, method));
+                protected INTEGER, norm_sha TEXT, raw_sha TEXT, template_group TEXT, question TEXT, meta TEXT,
+                rep INTEGER, task_sha TEXT, context_complete INTEGER);
+            CREATE INDEX IF NOT EXISTS items_raw ON items(raw_sha);
             CREATE TABLE IF NOT EXISTS candidates (a INTEGER, b INTEGER, method TEXT, score REAL,
                 PRIMARY KEY (a, b, method));
-            CREATE TABLE IF NOT EXISTS verdicts (judge TEXT, a INTEGER, b INTEGER, verdict TEXT, raw TEXT,
-                PRIMARY KEY (judge, a, b));
-            CREATE TABLE IF NOT EXISTS decisions (idx INTEGER PRIMARY KEY, cluster TEXT, keep INTEGER, reason TEXT,
-                matched TEXT, group_id TEXT, split TEXT);
+            CREATE TABLE IF NOT EXISTS rep_pairs (a INTEGER, b INTEGER, method TEXT, score REAL,
+                PRIMARY KEY (a, b, method));
+            CREATE TABLE IF NOT EXISTS pair_verdicts (fp TEXT, a INTEGER, b INTEGER, verdict TEXT, source TEXT,
+                PRIMARY KEY (fp, a, b));
         """)
         return conn
 
@@ -248,99 +314,17 @@ def runs_root(data_root: Path) -> Path:
     return data_root / "dedup"
 
 
-def compute_run_id(cfg_sha: str, inputs: list[DedupInput], missing: dict, backends: dict) -> str:
-    key = json.dumps({"config": cfg_sha, "inputs": [(i.dataset_id, i.manifest_sha256) for i in inputs],
+def compute_run_id(cfg_sha: str, inputs: list[DedupInput], missing: dict, backends: dict, inventory: str) -> str:
+    key = json.dumps({"engine": ENGINE_ID, "config": cfg_sha, "inventory": inventory,
+                      "inputs": [(i.dataset_id, i.manifest_sha256) for i in inputs],
                       "missing": sorted(missing), "backends": backends}, sort_keys=True)
     return "dedup-" + hashlib.sha256(key.encode()).hexdigest()[:12]
 
 
-_HEX40 = re.compile(r"^[0-9a-f]{40}$")
-
-
-def required_discovery_datasets(registry: "Registry") -> tuple[list[str], list[str]]:
-    """Discovery datasets a final release must contain, derived from the experiment registry.
-
-    Each slot contributes its assigned dataset or, while ownership is OPEN (D-001), all of its candidate datasets.
-    A dataset is replaced only by editing the registry (slot candidates/assignment and dataset role); nothing here
-    substitutes one dataset for another, and backup datasets never count towards completeness.
-    """
-    required: set[str] = set()
-    problems: list[str] = []
-    for slot in sorted(registry.experiments.values(), key=lambda s: s.id):
-        wanted = [slot.dataset] if slot.dataset else list(slot.candidate_datasets)
-        if not wanted:
-            problems.append(f"{slot.id}: no assigned or candidate dataset")
-        required.update(wanted)
-    for ds_id in sorted(required):
-        ds = registry.datasets.get(ds_id)
-        if ds is None or ds.role != "discovery":
-            problems.append(f"{ds_id}: required by an experiment slot but not an active discovery dataset")
-    return sorted(required), problems
-
-
-def release_status(registry: "Registry", cfg: DedupConfig, state: dict) -> tuple[bool, list[str]]:
-    """Is this run a complete, scientific, fully verified global dedup that may be distributed as the final release?"""
-    blockers = []
-    if state["namespace"] != "scientific":
-        blockers.append(f"inputs are in the {state['namespace']!r} namespace (fixture or sample data)")
-    present = {i["dataset"] for i in state["inputs"]}
-    required, problems = required_discovery_datasets(registry)
-    blockers += problems
-    missing = [d for d in required if d not in present]
-    if missing:
-        blockers.append(f"selected discovery datasets missing from the run: {missing}")
-    protected = [d for d in registry.collection.protected_evaluation_datasets if d not in present]
-    if protected:
-        blockers.append(f"protected evaluation datasets missing: {protected}")
-    for name in ("exact", "minhash", "semantic"):
-        if not getattr(cfg, name).enabled:
-            blockers.append(f"{name} deduplication is disabled")
-    emb = (state.get("backends") or {}).get("embedding") or {}
-    if cfg.semantic.enabled:
-        if emb.get("test_only") or not _HEX40.match(str(emb.get("revision") or "")):
-            blockers.append("embedding model is test-only or its revision is not pinned to a 40-hex commit")
-        if not emb.get("files_manifest_sha256"):
-            blockers.append("embedding weights are not verified against a pinned file manifest (local load required)")
-    if cfg.verification.minhash_auto_accept is not None or cfg.verification.semantic_auto_accept is not None:
-        blockers.append("auto-accept without the equivalence judge is enabled (verification.*_auto_accept)")
-    if state.get("stages", {}).get("judge") != "done":
-        blockers.append("equivalence verification (judge stage) has not completed")
-    else:
-        judge = state.get("judge_backend") or {}
-        if judge.get("backend") in (None, "none"):
-            blockers.append("equivalence verification is disabled (--verifier none)")
-        elif not _HEX40.match(str(judge.get("revision") or "")):
-            blockers.append("judge model revision is not pinned to a 40-hex commit (--verifier-revision)")
-        stats = (state.get("judge") or {}).get("verdicts", {})
-        for key in ("uncertain", "unverified"):
-            if stats.get(key):
-                blockers.append(f"{stats[key]} candidate pairs have no definite verdict ({key})")
-    return not blockers, blockers
-
-
 def judge_fingerprint(spec: dict) -> str:
-    return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
+    from .relationships import verifier_fingerprint
 
-
-# -- union-find ---------------------------------------------------------------------------------------------------
-
-
-class UnionFind:
-    def __init__(self, n: int):
-        self.parent = list(range(n))
-
-    def find(self, x: int) -> int:
-        root = x
-        while self.parent[root] != root:
-            root = self.parent[root]
-        while self.parent[x] != root:
-            self.parent[x], x = root, self.parent[x]
-        return root
-
-    def union(self, a: int, b: int) -> None:
-        ra, rb = self.find(a), self.find(b)
-        if ra != rb:
-            self.parent[max(ra, rb)] = min(ra, rb)
+    return verifier_fingerprint(spec)
 
 
 # -- engine -------------------------------------------------------------------------------------------------------
@@ -352,25 +336,39 @@ class DedupEngine:
     data_root: Path
     cfg: DedupConfig
     cfg_sha: str
+    pool_cfg: Optional["MasterPoolConfig"] = None
     embedder: Optional["EmbeddingBackend"] = None
-    verifier: Optional["Verifier"] = None
+    verifier: Optional["RelationshipVerifier"] = None
     log: Callable[[str], None] = print
-    verifier_choice: Optional[str] = None  # "openai" | "none"; required once the judge stage is reached
+    verifier_choice: Optional[str] = None  # a backend name or "none"; required once the verify stage is reached
     stop_after: Optional[str] = None       # stop cleanly after this stage (sequential GPU phases)
     knn_device: Optional[str] = None
     crash_after: Optional[str] = None      # tests: raise after this stage (simulated interruption)
-    _items_n: int = field(default=0, init=False)
+    reference_comparator: Optional["ReferenceComparator"] = None
+    reference_resolutions: dict = field(default_factory=dict)
+    cache_path: Optional[Path] = None      # cross-run verification cache (default <data root>/dedup/verification_cache)
+    operation: Optional[str] = None        # scientific inputs: "bounded_dedup_validation" | "global_dedup_execution"
+    readiness_evidence: list = field(default_factory=list)
+    readiness_authorizations: list = field(default_factory=list)
+    execution_scope: Optional[str] = None
+    fail_verification_after: Optional[int] = None   # tests: simulated verifier failure after N batches
+
+    def __post_init__(self) -> None:
+        if self.pool_cfg is None:
+            from .inventory import load_pool_config
+
+            self.pool_cfg = load_pool_config(self.registry)
 
     # -- setup ------------------------------------------------------------------------------------------------
 
     def backends_spec(self) -> dict:
-        # The judge is not part of the run identity: it may be attached later (sequential GPU phases). It is locked
-        # into the run when the judge stage starts.
+        # The verifier is not part of the run identity: it may be attached later (sequential GPU phases). It is locked
+        # into the run when the verify stage starts.
         return {"embedding": self.embedder.spec() if self.embedder else None,
                 "minhash": minhash_backend_spec(self.cfg.minhash) if self.cfg.minhash.enabled else None}
 
     def judge_identity(self) -> Optional[tuple[dict, str]]:
-        """(spec, fingerprint) of the judge chosen for this invocation, or None if no choice was made."""
+        """(spec, fingerprint) of the relationship verifier chosen for this invocation, or None if no choice."""
         if self.verifier is not None:
             spec = self.verifier.spec()
         elif self.verifier_choice == "none":
@@ -379,8 +377,32 @@ class DedupEngine:
             return None
         return spec, judge_fingerprint(spec)
 
+    def inventory_sha256(self) -> str:
+        from .inventory import build_inventory, inventory_digest
+
+        return inventory_digest(build_inventory(self.registry, self.pool_cfg))
+
+    def _authorize_scientific(self, inputs: list[DedupInput], git: dict, inventory: str) -> dict:
+        """Scientific inputs: evaluate the explicit operation's gate with mandatory bindings (D-165)."""
+        from .readiness import require_dedup_operation
+
+        if self.operation not in ("bounded_dedup_validation", "global_dedup_execution"):
+            raise SafetyGateError("scientific-namespace inputs need an explicit operation: bounded_dedup_validation "
+                                  "(with a matching execution authorization) or global_dedup_execution (refused in M2)")
+        identity = self.judge_identity()
+        if identity is None or self.verifier is None:
+            raise SafetyGateError("a scientific dedup operation binds its relationship verifier at the start")
+        report = require_dedup_operation(
+            self.operation, config_sha256=self.cfg_sha, inventory_sha256=inventory,
+            verifier_config_sha256=identity[1], implementation_version=git["commit"], scope=self.execution_scope,
+            evidence=self.readiness_evidence, authorizations=self.readiness_authorizations,
+            thresholds={"near_duplicate_threshold": self.pool_cfg.dedup.near_duplicate_threshold,  # type: ignore
+                        "semantic_threshold": self.pool_cfg.dedup.semantic_threshold})       # type: ignore
+        return {"operation": self.operation, "report_sha256": report.report_sha256, "scope": self.execution_scope,
+                "authorization_provenance": "structural record only; trusted owner provenance is M8 work"}
+
     def open_run(self, *, resume: bool, allow_missing_discovery: bool = False) -> DedupRun:
-        inputs, missing = select_inputs(self.registry, self.data_root, self.cfg,
+        inputs, missing = select_inputs(self.registry, self.data_root, self.pool_cfg,  # type: ignore[arg-type]
                                         allow_missing_discovery=allow_missing_discovery)
         namespace = inputs[0].namespace if inputs else "test"
         scientific = namespace == "scientific"
@@ -388,41 +410,54 @@ class DedupEngine:
             raise ConfigError("semantic dedup is enabled: choose --embedding-backend (or disable it in the config)")
         if scientific and self.embedder is not None and self.embedder.test_only:
             raise SafetyGateError("the hashing embedder is test-only; scientific inputs need a real embedding model")
+        if scientific and self.verifier is not None and getattr(self.verifier, "test_only", False):
+            raise SafetyGateError("a test-only relationship verifier cannot run on scientific inputs")
         git = git_state(repo_root_from_package())
         if scientific and (git["commit"] is None or git["dirty"] is not False):
             raise SafetyGateError("global dedup over scientific inputs requires a clean, committed checkout "
                                   f"(commit={git['commit']}, dirty={git['dirty']})")
-        run_id = compute_run_id(self.cfg_sha, inputs, missing, self.backends_spec())
+        inventory = self.inventory_sha256()
+        operation = {"operation": "synthetic_fixture_dedup" if not scientific else None}
+        if scientific:
+            operation = self._authorize_scientific(inputs, git, inventory)
+        run_id = compute_run_id(self.cfg_sha, inputs, missing, self.backends_spec(), inventory)
         run = DedupRun(runs_root(self.data_root) / run_id)
         if self.stop_after is not None and self.stop_after not in STAGES:
             raise ConfigError(f"--stop-after must be one of {STAGES}")
         if run.state_path.is_file():
             state = run.load()
-            if state.get("stages", {}).get("export") == "done":
+            if state.get("stages", {}).get("release") == "done":
                 return run
             if not resume:
                 raise ConfigError(f"{run.path} exists and is incomplete: pass --resume to continue it")
             return run
         run.path.mkdir(parents=True, exist_ok=True)
+        created = datetime.now(timezone.utc)
         run.save({
-            "run_id": run_id, "created_at": datetime.now(timezone.utc).isoformat(), "package_version": __version__,
-            "code_commit": git["commit"], "code_dirty": git["dirty"], "config_digest": self.registry.config_digest,
-            "dedup_config": self.cfg.model_dump(), "dedup_config_sha256": self.cfg_sha,
-            "thresholds_status": self.cfg.status, "namespace": namespace, "synthetic": namespace != "scientific",
+            "run_id": run_id, "engine_id": ENGINE_ID, "created_at": created.isoformat(),
+            "package_version": __version__, "code_commit": git["commit"], "code_dirty": git["dirty"],
+            "config_digest": self.registry.config_digest, "dedup_config": self.cfg.model_dump(),
+            "dedup_config_sha256": self.cfg_sha, "thresholds_status": self.cfg.status,
+            "pool_config_status": self.pool_cfg.config_status, "inventory_sha256": inventory,  # type: ignore
+            "namespace": namespace, "synthetic": namespace != "scientific", "operation": operation,
             "inputs": [{"dataset": i.dataset_id, "protected": i.protected, "prepared": str(i.prepared_path),
-                        "manifest_sha256": i.manifest_sha256, "origin": i.origin} for i in inputs],
-            "missing_discovery": missing, "backends": self.backends_spec(), "stages": {},
+                        "manifest_sha256": i.manifest_sha256, "origin": i.origin, "revision": i.revision,
+                        "records": i.records} for i in inputs],
+            "missing_discovery": missing, "backends": self.backends_spec(), "stages": {}, "metrics": {},
         })
-        state = run.load()
-        final, blockers = release_status(self.registry, self.cfg, state)
-        state["release"] = {"final": final, "blockers": blockers}
-        run.save(state)
         return run
 
     def run(self, run: DedupRun) -> dict:
+        """Execute or resume a run. The execution boundary is enforced here, not only in :meth:`open_run`: a caller
+        holding a :class:`DedupRun` (resume, lower-level entry) is checked before any stage or backend runs."""
         state = run.load()
+        if state.get("engine_id") != ENGINE_ID:
+            raise ConfigError(f"{run.path} was produced by {state.get('engine_id', 'the slot-era engine')!r}; it is "
+                              "historical and cannot be resumed by the master-pool engine")
+        self._check_execution_boundary(run, state)
         conn = run.db()
         try:
+            self._check_intermediates(run, state)
             identity = self.judge_identity()
             if identity and state.get("judge_fp") and identity[1] != state["judge_fp"]:
                 self._invalidate_judge(run, conn, state, identity[0])
@@ -430,9 +465,12 @@ class DedupEngine:
                 if state["stages"].get(stage) == "done":
                     continue
                 self.log(f"[dedup] {run.run_id}: stage {stage}")
+                t0 = datetime.now(timezone.utc)
                 getattr(self, f"_stage_{stage}")(run, conn, state)
                 conn.commit()
                 state["stages"][stage] = "done"
+                state.setdefault("metrics", {}).setdefault("stage_seconds", {})[stage] = round(
+                    (datetime.now(timezone.utc) - t0).total_seconds(), 6)
                 run.save(state)
                 if self.crash_after == stage:
                     raise RuntimeError(f"simulated interruption after {stage}")
@@ -443,27 +481,87 @@ class DedupEngine:
             conn.close()
         return run.load()
 
+    def _check_execution_boundary(self, run: DedupRun, state: dict) -> None:
+        """M2.1 (C3, C6): before any stage or backend call -
+
+        * scientific runs are refused (every scientific dedup operation is refused in M2/M2.1, including bounded
+          validation; a structurally valid authorization record is not trusted owner consent);
+        * the engine must be the one that created the run: same dedup configuration, inventory digest and retrieval
+          backends (otherwise a resumed run would execute under an identity it does not have);
+        * every prepared input must still be the manifest the run was created with (digest, dataset, revision,
+          namespace, completeness); a changed preparation needs a new run."""
+        from .readiness import require_dedup_operation
+
+        if state["run_id"] != run.path.name:
+            raise SafetyGateError(f"{run.path}: run state names {state['run_id']}, not this directory")
+        if state.get("namespace") != "test" or not state.get("synthetic", False):
+            op = (state.get("operation") or {}).get("operation")
+            if op not in ("bounded_dedup_validation", "global_dedup_execution"):
+                op = "global_dedup_execution"     # a scientific run is never evaluated as an engineering operation
+            identity = self.judge_identity()
+            require_dedup_operation(op, config_sha256=self.cfg_sha, inventory_sha256=state.get("inventory_sha256"),
+                                    verifier_config_sha256=identity[1] if identity else None,
+                                    implementation_version=state.get("code_commit"), scope=self.execution_scope,
+                                    evidence=self.readiness_evidence, authorizations=self.readiness_authorizations)
+        problems = []
+        if self.cfg_sha != state.get("dedup_config_sha256"):
+            problems.append("dedup configuration differs from the run's configuration")
+        if self.inventory_sha256() != state.get("inventory_sha256"):
+            problems.append("master-pool inventory differs from the run's inventory")
+        if json.loads(json.dumps(self.backends_spec(), sort_keys=True)) != state.get("backends"):
+            problems.append("retrieval backends differ from the run's backends")
+        problems += verify_prepared_inputs(state, shards=False)
+        if problems:
+            raise SafetyGateError(f"{run.run_id}: cannot execute or resume under this run identity: {problems}; the "
+                                  "existing run is preserved - start a new run for changed inputs or configuration")
+
+    def _check_intermediates(self, run: DedupRun, state: dict) -> None:
+        """A resumed run never trusts a damaged intermediate: corrupted embedding parts are removed and every stage
+        from ``embed`` on is redone (never silently skipped)."""
+        parts = state.get("embedding_parts") or {}
+        bad = [name for name, sha in parts.items()
+               if not (run.path / "embeddings" / name).is_file() or sha256_file(run.path / "embeddings" / name) != sha]
+        if bad:
+            for name in bad:
+                (run.path / "embeddings" / name).unlink(missing_ok=True)
+                parts.pop(name, None)
+            for stage in STAGES[STAGES.index("embed"):]:
+                state["stages"].pop(stage, None)
+            state.setdefault("recoveries", []).append({"corrupted_embedding_parts": sorted(bad),
+                                                       "redone_from": "embed"})
+            run.save(state)
+            self.log(f"[dedup] corrupted intermediate embedding parts {bad}: redoing embed and later stages")
+
     def _invalidate_judge(self, run: DedupRun, conn: sqlite3.Connection, state: dict, new_spec: dict) -> None:
-        """A different judge: drop judge-dependent results (verdicts of the old judge stay, keyed by fingerprint)."""
+        """A different verifier: drop verifier-dependent results (verdicts of the old verifier stay cached)."""
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         target = run.path / "superseded" / f"{stamp}-{state['judge_fp'][:8]}"
-        for name in ("cleaned", "protected", "report.json", "verification.jsonl"):
-            if (run.path / name).exists():
-                target.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(run.path / name), str(target / name))
-        conn.execute("DELETE FROM edges WHERE method != 'exact'")
-        conn.execute("DELETE FROM decisions")
-        conn.commit()
+        if (run.path / "release").exists():
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(run.path / "release"), str(target / "release"))
         state.setdefault("invalidations", []).append({"at": stamp, "previous_judge": state.get("judge_backend"),
                                                       "new_judge": new_spec, "superseded_outputs": str(target)})
-        for key in ("judge", "judge_backend", "judge_fp", "judge_server", "report", "exported", "release_id"):
+        for key in ("verification", "judge_backend", "judge_fp", "judge_server", "release", "release_id"):
             state.pop(key, None)
-        for stage in ("judge", "resolve", "export"):
+        for stage in ("verify", "release"):
             state["stages"].pop(stage, None)
         run.save(state)
-        self.log(f"[dedup] judge changed: judge, resolve and export results invalidated (moved to {target})")
+        self.log(f"[dedup] verifier changed: verification and release results invalidated (moved to {target})")
 
     # -- stages -----------------------------------------------------------------------------------------------
+
+    def _membership(self, rec: ProblemRecord, protected: bool) -> dict:
+        ds = self.registry.datasets[rec.source_dataset]
+        q_sha = rec.question_sha256 or question_digest(rec.question)
+        return SourceMembership(
+            source_record_id=rec.problem_id, dataset_id=rec.source_dataset, dataset_revision=rec.source_revision,
+            source_config=rec.source_config, source_split=rec.source_split, original_row_id=rec.original_row_id,
+            question_sha256=q_sha, question_text=rec.question, reference_answer=rec.reference_answer,
+            reference_solution_available=None if rec.reference_solution is None else bool(rec.reference_solution),
+            difficulty=rec.difficulty, difficulty_scale=rec.difficulty_scale if rec.difficulty is not None else None,
+            domain=list(rec.topic), license=ds.license.spdx,
+            answer_verification=rec.answer_check.status if rec.answer_check else None,
+            protected=protected).model_dump(mode="json")
 
     def _stage_collect(self, run: DedupRun, conn: sqlite3.Connection, state: dict) -> None:
         done = set(state.setdefault("collected", []))
@@ -472,21 +570,41 @@ class DedupEngine:
             ds_id = inp["dataset"]
             if ds_id in done:
                 continue
+            conn.execute("DELETE FROM items WHERE dataset = ?", (ds_id,))   # redo a partially collected source
+            problems = verify_prepared_inputs({**state, "inputs": [inp]}, shards=True)   # full shard integrity
+            if problems:
+                raise SafetyGateError(f"prepared input {ds_id} failed verification: {problems}")
             m = json.loads((Path(inp["prepared"]) / "manifest.json").read_text(encoding="utf-8"))
             n_skip = 0
+            ds_cfg = self.registry.datasets[ds_id]
             for shard in m["shards"]:
                 rows = []
                 for rec in read_jsonl(Path(inp["prepared"]) / shard["relpath"], expected=ProblemRecord):
                     check_problem_against_registry(rec, self.registry)
+                    if rec.source_dataset != ds_id or rec.provenance.namespace != state["namespace"]:
+                        raise SafetyGateError(f"{rec.problem_id}: record belongs to {rec.source_dataset!r} in the "
+                                              f"{rec.provenance.namespace!r} namespace, not this run's input")
                     protected = self.registry.datasets[rec.source_dataset].protected
                     if not protected and (rec.eligibility is None or rec.eligibility.status != "accepted"):
                         n_skip += 1
                         continue
+                    flags = set(rec.eligibility.flags) if rec.eligibility else set()
+                    reliability = ("model_generated" if "model_generated_reference" in flags else
+                                   "majority_vote" if "reference_is_majority_vote" in flags else "source_reported")
+                    ctx = assess_task_context(
+                        rec.question, adapter=ds_cfg.adapter, metadata=rec.source_metadata,
+                        answer_kind="choice" if rec.answer_check and rec.answer_check.method == "choice_letter"
+                        else None)
+                    meta = {"membership": self._membership(rec, protected), "reliability": reliability,
+                            "answer_status": rec.answer_check.status if rec.answer_check else None,
+                            "task_context": ctx.to_dict()}
                     norm = normalize(rec.question, self.cfg.normalization)
                     rows.append((rec.problem_id, ds_id, int(protected), hashlib.sha256(norm.encode()).hexdigest(),
-                                 rec.template_group_id, rec.question))
-                conn.executemany("INSERT OR IGNORE INTO items (problem_id, dataset, protected, norm_sha, "
-                                 "template_group, question) VALUES (?, ?, ?, ?, ?, ?)", rows)
+                                 question_digest(rec.question), rec.template_group_id, rec.question,
+                                 json.dumps(meta, sort_keys=True), ctx.task_sha256, int(ctx.complete)))
+                conn.executemany("INSERT OR IGNORE INTO items (problem_id, dataset, protected, norm_sha, raw_sha, "
+                                 "template_group, question, meta, task_sha, context_complete) "
+                                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
             conn.commit()
             skipped[ds_id] = n_skip
             done.add(ds_id)
@@ -497,15 +615,73 @@ class DedupEngine:
         return conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
 
     def _stage_exact(self, run: DedupRun, conn: sqlite3.Connection, state: dict) -> None:
+        """Identity and exact candidates (M2.1, D1 / D-177; bounded insertion, C7).
+
+        * identity: records with an identical complete task-defining representation (``task_sha``) and complete
+          context share one representative (the smallest idx) - automatic verified equivalence;
+        * ``identical_text``: identical displayed text whose task context is incomplete or different - candidate;
+        * ``exact_normalized``: identical normalized text, different raw text - candidate (lossy normalization);
+        * ``template_group``: one star of candidates per procedural template group.
+        Pairs are streamed into SQLite in bounded batches; no collision group is truncated."""
+        conn.execute("UPDATE items SET rep = idx")
+        conn.execute("""UPDATE items SET rep = (SELECT MIN(i2.idx) FROM items i2 WHERE i2.task_sha = items.task_sha
+                        AND i2.context_complete = 1) WHERE context_complete = 1""")
+        conn.execute("DELETE FROM candidates WHERE method IN ('exact_normalized', 'identical_text', 'template_group')")
+        metrics = state.setdefault("metrics", {})
+        metrics["source_records"] = self._n(conn)
+        metrics["identity_representatives"] = conn.execute("SELECT COUNT(DISTINCT rep) FROM items").fetchone()[0]
+        metrics["identical_text_representatives"] = conn.execute(
+            "SELECT COUNT(DISTINCT raw_sha) FROM items").fetchone()[0]
+        metrics["records_with_incomplete_task_context"] = conn.execute(
+            "SELECT COUNT(*) FROM items WHERE context_complete = 0").fetchone()[0]
+        metrics["unique_normalized_fingerprints"] = conn.execute(
+            "SELECT COUNT(DISTINCT norm_sha) FROM items").fetchone()[0]
         if not self.cfg.exact.enabled:
             return
-        edges, first, prev = [], None, None
-        for idx, sha in conn.execute("SELECT idx, norm_sha FROM items ORDER BY norm_sha, idx"):
-            if sha != prev:
-                first, prev = idx, sha
-            else:
-                edges.append((first, idx, "exact", 1.0))
-        conn.executemany("INSERT OR IGNORE INTO edges VALUES (?, ?, ?, ?)", edges)
+        batch = self.cfg.exact.insert_batch_size
+        stats = {"inserted": 0, "max_buffer": 0, "batches": 0}
+
+        def insert(pairs) -> None:
+            buf = []
+            for row in pairs:
+                buf.append(row)
+                if len(buf) >= batch:
+                    stats["max_buffer"] = max(stats["max_buffer"], len(buf))
+                    conn.executemany("INSERT OR IGNORE INTO candidates VALUES (?, ?, ?, ?)", buf)
+                    stats["inserted"] += len(buf)
+                    stats["batches"] += 1
+                    buf = []
+            if buf:
+                stats["max_buffer"] = max(stats["max_buffer"], len(buf))
+                conn.executemany("INSERT OR IGNORE INTO candidates VALUES (?, ?, ?, ?)", buf)
+                stats["inserted"] += len(buf)
+                stats["batches"] += 1
+
+        def groups(key_col: str):
+            cur = conn.execute(f"SELECT DISTINCT {key_col}, rep, raw_sha FROM items WHERE {key_col} IS NOT NULL "
+                               f"ORDER BY {key_col}, rep, raw_sha").fetchall()   # (key, rep) rows: one per record max
+            prev, members = None, []
+            for key, rep_idx, raw in cur:
+                if key != prev:
+                    if len(members) > 1:
+                        yield members
+                    prev, members = key, []
+                if not members or members[-1][0] != rep_idx:
+                    members.append((rep_idx, raw))
+            if len(members) > 1:
+                yield members
+
+        largest = {"normalized": 0, "template": 0}
+        for members in groups("norm_sha"):
+            largest["normalized"] = max(largest["normalized"], len(members))
+            insert((a, b, "identical_text" if ra == rb else "exact_normalized", 1.0)
+                   for i, (a, ra) in enumerate(members) for (b, rb) in members[i + 1:])
+        for members in groups("template_group"):
+            largest["template"] = max(largest["template"], len(members))
+            insert((members[0][0], b, "template_group", None) for (b, _) in members[1:])
+        metrics["largest_normalized_variant_set"] = largest["normalized"]
+        metrics["largest_template_group"] = largest["template"]
+        metrics["exact_candidate_insertion"] = {**stats, "batch_size": batch}
 
     def _texts(self, conn: sqlite3.Connection, lo: int, hi: int) -> list[str]:
         return [q for (q,) in conn.execute("SELECT question FROM items WHERE idx >= ? AND idx < ? ORDER BY idx", (lo, hi))]
@@ -532,8 +708,13 @@ class DedupEngine:
                 parts.append(path)
             pairs = native_candidates(np.concatenate([np.load(p) for p in parts]), nc) if parts else []
         else:
-            texts = (q for (q,) in conn.execute("SELECT question FROM items ORDER BY idx").fetchall())
-            pairs = datatrove_candidates(texts, mc.datatrove, run.path / "minhash_datatrove", n_expected=n) if n else []
+            reader = sqlite3.connect(str(run.path / "work.sqlite"))   # streamed: no full materialization
+            try:
+                texts = (q for (q,) in reader.execute("SELECT question FROM items ORDER BY idx"))
+                pairs = datatrove_candidates(texts, mc.datatrove, run.path / "minhash_datatrove", n_expected=n) \
+                    if n else []
+            finally:
+                reader.close()
         conn.executemany("INSERT OR IGNORE INTO candidates VALUES (?, ?, ?, ?)",
                          [(i + 1, j + 1, f"minhash_{mc.backend}", s) for i, j, s in pairs])
 
@@ -541,15 +722,17 @@ class DedupEngine:
         sc = self.cfg.semantic
         if not sc.enabled:
             return
+        parts = state.setdefault("embedding_parts", {})
         for c, lo, hi in self._chunks(self._n(conn), sc.chunk_size):
             path = run.path / "embeddings" / f"part-{c:05d}.npy"
-            if not path.is_file():
+            if not path.is_file() or path.name not in parts:
                 texts = [t[: sc.max_chars] for t in self._texts(conn, lo, hi)]
-                _save_npy(path, self.embedder.encode(texts).astype(np.float16))  # type: ignore[union-attr]
+                parts[path.name] = _save_npy(path, self.embedder.encode(texts).astype(np.float16))  # type: ignore
+                run.save(state)
                 self.log(f"[dedup] embedded chunk {c} ({hi - lo} items)")
         close = getattr(self.embedder, "close", None)
         if close is not None:
-            close()  # free GPU memory before the search and the judge
+            close()  # free GPU memory before the search and the verifier
 
     def _stage_knn(self, run: DedupRun, conn: sqlite3.Connection, state: dict) -> None:
         sc = self.cfg.semantic
@@ -557,297 +740,298 @@ class DedupEngine:
             return
         parts = [run.path / "embeddings" / f"part-{c:05d}.npy" for c, _, _ in self._chunks(self._n(conn), sc.chunk_size)]
         conn.execute("DELETE FROM candidates WHERE method = 'semantic'")
-        if parts:
-            from .backends import knn_pairs
+        if not parts:
+            return
+        from .backends import knn_pairs, knn_pairs_blocked
 
-            emb = np.concatenate([np.load(p) for p in parts]).astype(np.float32)
-            pairs = knn_pairs(emb, sc.top_k, sc.candidate_threshold, device=self.knn_device)
-            conn.executemany("INSERT INTO candidates VALUES (?, ?, 'semantic', ?)",
-                             [(i + 1, j + 1, s) for i, j, s in pairs])
+        if self.knn_device and self.knn_device.startswith("cuda"):  # pragma: no cover - GPU path (RunPod)
+            pairs = knn_pairs(np.concatenate([np.load(p) for p in parts]), sc.top_k, sc.candidate_threshold,
+                              device=self.knn_device)
+        else:
+            stats: dict = {}
+            pairs = knn_pairs_blocked(parts, sc.top_k, sc.candidate_threshold, block_rows=self.cfg.knn.block_rows,
+                                      stats=stats)
+            state.setdefault("metrics", {})["knn"] = stats
+        conn.executemany("INSERT INTO candidates VALUES (?, ?, 'semantic', ?)", [(i + 1, j + 1, s) for i, j, s in pairs])
 
-    def _stage_judge(self, run: DedupRun, conn: sqlite3.Connection, state: dict) -> None:
+    def _stage_verify(self, run: DedupRun, conn: sqlite3.Connection, state: dict) -> None:
+        from .relationships import VerificationCache, sanitize
+
         identity = self.judge_identity()
         if identity is None:
-            raise ConfigError("the judge stage needs an explicit choice: --verifier openai (with --verifier-url, "
-                              "--verifier-model and --verifier-revision) or --verifier none (infrastructure tests "
-                              "only: no final release)")
+            raise ConfigError("the verify stage needs an explicit relationship-verifier choice: --verifier openai "
+                              "(with --verifier-url, --verifier-model and --verifier-revision) or --verifier none "
+                              "(infrastructure tests only: every candidate pair stays unresolved and blocks release)")
         spec, fp = identity
         state.update(judge_backend=spec, judge_fp=fp)
         if self.verifier is not None and hasattr(self.verifier, "server_info"):
             state["judge_server"] = self.verifier.server_info()
         run.save(state)
-        vc = self.cfg.verification
-        conn.execute("DELETE FROM edges WHERE method != 'exact'")
-        prot = dict(conn.execute("SELECT idx, protected FROM items"))
-        uf = UnionFind(len(prot) + 1)
-        for a, b in conn.execute("SELECT a, b FROM edges WHERE method = 'exact'"):
-            uf.union(a, b)
-        pairs: dict[tuple[int, int], dict[str, float]] = {}
-        for a, b, method, score in conn.execute("SELECT a, b, method, score FROM candidates ORDER BY a, b"):
-            pairs.setdefault((a, b), {})[method] = score
-        counts = {"candidate_pairs": len(pairs), "by_method": {}, "exact_linked": 0, "protected_internal": 0,
-                  "auto_accepted": 0, "to_judge": 0}
-        for methods in pairs.values():
-            for m in methods:
-                counts["by_method"][m] = counts["by_method"].get(m, 0) + 1
-        pending: list[tuple[int, int]] = []
-        auto: list[tuple[int, int, str, float]] = []
-        for (a, b), methods in pairs.items():
-            if prot[a] and prot[b]:
-                counts["protected_internal"] += 1
-                continue
-            if uf.find(a) == uf.find(b):
-                counts["exact_linked"] += 1
-                continue
-            mh = max((v for k, v in methods.items() if k.startswith("minhash_")), default=None)
-            sem = methods.get("semantic")
-            if vc.minhash_auto_accept is not None and mh is not None and mh >= vc.minhash_auto_accept:
-                auto.append((a, b, "auto_minhash", mh))
-            elif vc.semantic_auto_accept is not None and sem is not None and sem >= vc.semantic_auto_accept:
-                auto.append((a, b, "auto_semantic", sem))
-            else:
-                pending.append((a, b))
-        counts["auto_accepted"], counts["to_judge"] = len(auto), len(pending)
-        conn.executemany("INSERT OR IGNORE INTO edges VALUES (?, ?, ?, ?)", auto)
-        done = {(a, b) for a, b in conn.execute("SELECT a, b FROM verdicts WHERE judge = ?", (fp,))}
-        todo = [p for p in pending if p not in done]
-        if self.verifier is not None:
-            batch = 256
-            for start in range(0, len(todo), batch):
-                chunk = todo[start:start + batch]
-                texts = {i: q for i, q in conn.execute(
-                    f"SELECT idx, question FROM items WHERE idx IN ({','.join('?' * (2 * len(chunk)))})",
-                    [x for a, b in chunk for x in (a, b)])}
-                results = self.verifier.verify([(texts[a], texts[b]) for a, b in chunk])
-                conn.executemany("INSERT OR REPLACE INTO verdicts VALUES (?, ?, ?, ?, ?)",
-                                 [(fp, a, b, v, raw) for (a, b), (v, raw) in zip(chunk, results)])
+        # merge channels and map item pairs to identical-text representatives (one pair identity, all evidence)
+        conn.execute("DELETE FROM rep_pairs")
+        conn.execute("""INSERT OR REPLACE INTO rep_pairs
+            SELECT MIN(ia.rep, ib.rep), MAX(ia.rep, ib.rep), c.method, MAX(c.score) FROM candidates c
+            JOIN items ia ON ia.idx = c.a JOIN items ib ON ib.idx = c.b WHERE ia.rep != ib.rep
+            GROUP BY MIN(ia.rep, ib.rep), MAX(ia.rep, ib.rep), c.method""")
+        m = state.setdefault("metrics", {})
+        m["candidate_pairs_by_channel"] = dict(conn.execute(
+            "SELECT method, COUNT(*) FROM candidates GROUP BY method").fetchall())
+        m["unique_item_candidate_pairs"] = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT a, b FROM candidates)").fetchone()[0]
+        m["unique_representative_pairs"] = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT a, b FROM rep_pairs)").fetchone()[0]
+        m["multi_channel_pairs"] = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT a, b FROM rep_pairs GROUP BY a, b HAVING COUNT(*) > 1)").fetchone()[0]
+        vc = self.cfg.relationship_verification
+        prot = dict(conn.execute("SELECT idx, protected FROM items WHERE idx = rep"))
+        sha = dict(conn.execute("SELECT idx, raw_sha FROM items WHERE idx = rep"))
+        cache = VerificationCache(self.cache_path or (runs_root(self.data_root) / "verification_cache.sqlite"))
+        counts = {"required": 0, "not_required_protected_internal": 0, "already_verified_in_run": 0,
+                  "cache_hits": 0, "verifier_requests": 0, "no_verifier": 0}
+        try:
+            batch = vc.batch_size
+            last = (0, 0)
+            batches = 0
+            while True:
+                rows = conn.execute("SELECT DISTINCT a, b FROM rep_pairs WHERE (a > ?) OR (a = ? AND b > ?) "
+                                    "ORDER BY a, b LIMIT ?", (last[0], last[0], last[1], batch)).fetchall()
+                if not rows:
+                    break
+                last = rows[-1]
+                todo = []
+                for a, b in rows:
+                    if prot[a] and prot[b] and not vc.verify_protected_internal_pairs:
+                        counts["not_required_protected_internal"] += 1
+                        continue
+                    counts["required"] += 1
+                    if conn.execute("SELECT 1 FROM pair_verdicts WHERE fp = ? AND a = ? AND b = ?", (fp, a, b)).fetchone():
+                        counts["already_verified_in_run"] += 1
+                        continue
+                    if self.verifier is None:
+                        counts["no_verifier"] += 1
+                        continue
+                    hit = cache.get(fp, sha[a], sha[b], definition_version=vc.definition_version)
+                    if hit is not None:
+                        counts["cache_hits"] += 1
+                        conn.execute("INSERT OR REPLACE INTO pair_verdicts VALUES (?, ?, ?, ?, 'cache')",
+                                     (fp, a, b, json.dumps(hit.to_dict(), sort_keys=True)))
+                        continue
+                    todo.append((a, b))
+                if todo:
+                    if self.fail_verification_after is not None and batches >= self.fail_verification_after:
+                        raise RuntimeError("simulated verifier failure")
+                    texts = {i: q for i, q in conn.execute(
+                        f"SELECT idx, question FROM items WHERE idx IN ({','.join('?' * (2 * len(todo)))})",
+                        [x for a, b in todo for x in (a, b)])}
+                    verdicts = self.verifier.verify([(texts[a], texts[b]) for a, b in todo])  # type: ignore[union-attr]
+                    if len(verdicts) != len(todo):
+                        raise SafetyGateError(f"verifier returned {len(verdicts)} verdicts for {len(todo)} pairs")
+                    counts["verifier_requests"] += len(todo)
+                    for (a, b), v in zip(todo, verdicts):
+                        v = sanitize(v)
+                        conn.execute("INSERT OR REPLACE INTO pair_verdicts VALUES (?, ?, ?, ?, 'verifier')",
+                                     (fp, a, b, json.dumps(v.to_dict(), sort_keys=True)))
+                        cache.put(fp, sha[a], sha[b], v, definition_version=vc.definition_version)
+                    batches += 1
                 conn.commit()
-                self.log(f"[dedup] judged {min(start + batch, len(todo))}/{len(todo)} candidate pairs")
-        verdicts = {(a, b): v for a, b, v in conn.execute("SELECT a, b, verdict FROM verdicts WHERE judge = ?", (fp,))}
-        tally = {"duplicate": 0, "distinct": 0, "uncertain": 0, "unverified": 0}
-        policy_applied = 0
-        for a, b in pending:
-            v = verdicts.get((a, b))
-            tally[v or "unverified"] += 1
-            if v in (None, "uncertain"):
-                policy_applied += 1
-                pol = vc.unverified_policy
-                v = pol.protected_pair if (prot[a] or prot[b]) else pol.discovery_pair
-                method = "policy_duplicate"
-            else:
-                method = "judged_duplicate"
-            if v == "duplicate":
-                sc = pairs[(a, b)]
-                conn.execute("INSERT OR IGNORE INTO edges VALUES (?, ?, ?, ?)", (a, b, method, max(sc.values())))
-        state["judge"] = {"counts": counts, "verdicts": tally, "policy_applied": policy_applied}
+                cache.commit()
+                self.log(f"[dedup] verified through pair {last}")
+        finally:
+            cache.close()
+        states: dict[str, int] = {}
+        from .relationships import RelationshipVerdict
 
-    def _stage_resolve(self, run: DedupRun, conn: sqlite3.Connection, state: dict) -> None:
-        items = conn.execute("SELECT idx, problem_id, dataset, protected, template_group FROM items ORDER BY idx").fetchall()
-        n = len(items)
-        uf = UnionFind(n + 1)
-        for a, b in conn.execute("SELECT a, b FROM edges"):
-            uf.union(a, b)
-        clusters: dict[int, list[tuple]] = {}
-        for it in items:
-            clusters.setdefault(uf.find(it[0]), []).append(it)
-        priority = {d: i for i, d in enumerate(self.cfg.allocation_priority)}
-        fractions = ratio_fractions(self.registry.collection.split_ratios)
-        bounds, acc = [], Fraction(0)
-        for split in SPLITS:
-            acc += fractions[split]
-            bounds.append((acc, split))
+        for (v,) in conn.execute("SELECT verdict FROM pair_verdicts WHERE fp = ?", (fp,)):
+            st = RelationshipVerdict.from_dict(json.loads(v)).state
+            states[st] = states.get(st, 0) + 1
+        state["verification"] = {"counts": counts, "verdict_states": states, "verifier_fingerprint": fp}
 
-        def split_of(key: str) -> str:
-            h = int(hashlib.sha256(f"{self.cfg.split_salt}|{key}".encode()).hexdigest()[:15], 16)
-            u = Fraction(h, 16 ** 15)
-            return next(s for bound, s in bounds if u < bound)
+    def _pool_inputs(self, conn: sqlite3.Connection, fp: Optional[str]):
+        from .master_pool import PairEvidence, SourceItem
+        from .relationships import RelationshipVerdict
 
-        decisions = []
-        for members in clusters.values():
-            cid = "cl_" + hashlib.sha256(min(m[1] for m in members).encode()).hexdigest()[:16]
-            protected = sorted({m[2] for m in members if m[3]})
-            discovery = [m for m in members if not m[3]]
-            for m in members:
-                if m[3]:
-                    decisions.append((m[0], cid, 0, "protected_eval", None, None, None))
-            if not discovery:
-                continue
-            if protected:
-                for m in discovery:
-                    decisions.append((m[0], cid, 0, "protected_overlap", ",".join(protected), None, None))
-                continue
-            winner = min({m[2] for m in discovery}, key=lambda d: (priority.get(d, len(priority)), d))
-            for m in discovery:
-                if m[2] != winner:
-                    decisions.append((m[0], cid, 0, "cross_experiment_duplicate", winner, None, None))
-            own = sorted((m for m in discovery if m[2] == winner), key=lambda m: m[1])
-            group_key = own[0][1]
-            group_id = "dg_" + hashlib.sha256(group_key.encode()).hexdigest()[:16]
-            for k, m in enumerate(own):
-                if k > 0 and self.cfg.within_dataset == "keep_one":
-                    decisions.append((m[0], cid, 0, "within_dataset_duplicate", own[0][1], None, None))
-                    continue
-                split = split_of(m[4] or group_key)
-                decisions.append((m[0], cid, 1, None, None, group_id, split))
-        conn.execute("DELETE FROM decisions")
-        conn.executemany("INSERT INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?)", decisions)
-        state["report"] = self._report(conn)
+        items = []
+        rep_of: dict[int, int] = {}
+        pid: dict[int, str] = {}
+        prot: dict[int, int] = {}
+        for idx, problem_id, protected, meta, rep in conn.execute(
+                "SELECT idx, problem_id, protected, meta, rep FROM items ORDER BY idx"):
+            m = json.loads(meta)
+            items.append(SourceItem(SourceMembership.model_validate(m["membership"]), m.get("answer_status"),
+                                    m.get("reliability", "unknown")))
+            rep_of[idx], pid[idx], prot[idx] = rep, problem_id, protected
+        pairs: dict[tuple[str, str], Any] = {}
+        for idx, rep in rep_of.items():
+            if idx != rep:
+                a, b = sorted((pid[rep], pid[idx]))
+                pairs[(a, b)] = PairEvidence(a, b, [RetrievalEvidence(
+                    method="other", score=1.0, config_id=f"identical-complete-task-context:{TASK_CONTEXT_VERSION}")],
+                    identity=True)
+        cid = f"dedup-config:{self.cfg_sha[:16]}"
+        vc = self.cfg.relationship_verification
+        verdicts = {}
+        if fp is not None:
+            verdicts = {(a, b): RelationshipVerdict.from_dict(json.loads(v)) for a, b, v in conn.execute(
+                "SELECT a, b, verdict FROM pair_verdicts WHERE fp = ?", (fp,))}
+        spec = (self.judge_identity() or ({}, None))[0]
+        for a, b, method, score in conn.execute("SELECT a, b, method, score FROM rep_pairs ORDER BY a, b, method"):
+            ka, kb = sorted((pid[a], pid[b]))
+            ev = RetrievalEvidence(method={"exact_normalized": "exact_normalized", "identical_text": "other",
+                                           "semantic": "semantic_embedding",
+                                           "template_group": "template_group"}.get(method, "minhash"
+                                                                                  if method.startswith("minhash")
+                                                                                  else "other"),
+                                   score=score, config_id=f"{cid}:{method}")
+            p = pairs.get((ka, kb))
+            if p is None:
+                v = verdicts.get((a, b))
+                ver = None
+                if v is not None:
+                    ver = VerificationEvidence(method="equivalence_judge", verifier_id=str(spec.get("model")
+                                               or spec.get("adapter") or spec.get("backend")),
+                                               verifier_revision=spec.get("revision"), backend=spec.get("backend"),
+                                               config_sha256=fp, raw_verdict_ref=f"pair_verdicts:{fp[:16]}:{a}:{b}",
+                                               notes=v.explanation[:300])
+                required = not (prot[a] and prot[b]) or vc.verify_protected_internal_pairs
+                p = PairEvidence(ka, kb, [], verdict=v, verification=ver, required=required)
+                pairs[(ka, kb)] = p
+            p.retrieval.append(ev)
+        return items, list(pairs.values())
 
-    def _report(self, conn: sqlite3.Connection) -> dict:
-        per: dict[str, dict] = {}
-        q = """SELECT i.dataset, i.protected, d.keep, d.reason, d.matched, d.split, COUNT(*) FROM items i
-               JOIN decisions d ON d.idx = i.idx GROUP BY 1, 2, 3, 4, 5, 6"""
-        overlap: dict[str, dict[str, int]] = {}
-        cross: dict[str, dict[str, int]] = {}
-        for ds, prot, keep, reason, matched, split, cnt in conn.execute(q):
-            row = per.setdefault(ds, {"protected": bool(prot), "items": 0, "kept": 0, "excluded": {}, "splits": {}})
-            row["items"] += cnt
-            if keep:
-                row["kept"] += cnt
-                row["splits"][split] = row["splits"].get(split, 0) + cnt
-            elif reason != "protected_eval":
-                row["excluded"][reason] = row["excluded"].get(reason, 0) + cnt
-                if reason == "protected_overlap":
-                    for p in matched.split(","):
-                        overlap.setdefault(ds, {})[p] = overlap.setdefault(ds, {}).get(p, 0) + cnt
-                if reason == "cross_experiment_duplicate":
-                    cross.setdefault(ds, {})[matched] = cross.setdefault(ds, {}).get(matched, 0) + cnt
-        methods = dict(conn.execute("SELECT method, COUNT(*) FROM edges GROUP BY method").fetchall())
-        return {"datasets": per, "protected_overlap": overlap, "cross_experiment": cross, "edges": methods}
+    def _stage_release(self, run: DedupRun, conn: sqlite3.Connection, state: dict) -> None:
+        from .master_pool import PoolPolicy, build_master_pool
+        from .release import assemble_release, publish_release, release_state
 
-    def _write_verification(self, run: DedupRun, conn: sqlite3.Connection, state: dict) -> str:
-        """Every candidate pair with its retrieval scores, verdict and final decision (reproducibility record)."""
         fp = state.get("judge_fp")
-        pid = dict(conn.execute("SELECT idx, problem_id FROM items"))
-        pairs: dict[tuple[int, int], dict] = {}
-        for a, b, method, score in conn.execute("SELECT a, b, method, score FROM candidates ORDER BY a, b, method"):
-            pairs.setdefault((a, b), {})[method] = score
-        verdicts = {(a, b): (v, raw) for a, b, v, raw in
-                    conn.execute("SELECT a, b, verdict, raw FROM verdicts WHERE judge = ?", (fp,))}
-        decided = {}
-        for a, b, method in conn.execute("SELECT a, b, method FROM edges WHERE method != 'exact'"):
-            decided[(a, b)] = method
-        path = run.path / "verification.jsonl"
-        with open(path, "w", encoding="utf-8", newline="\n") as fh:
-            for (a, b), scores in pairs.items():
-                v, raw = verdicts.get((a, b), (None, None))
-                fh.write(json.dumps({"a": pid[a], "b": pid[b], "retrieval": scores, "verdict": v, "raw": raw,
-                                     "duplicate_edge": decided.get((a, b))}, sort_keys=True) + "\n")
-        return sha256_file(path)
-
-    def _stage_export(self, run: DedupRun, conn: sqlite3.Connection, state: dict) -> None:
-        state["verification_sha256"] = self._write_verification(run, conn, state)
-        final, blockers = release_status(self.registry, self.cfg, {**state, "stages": {**state["stages"], "judge": "done"}})
-        state["release"] = {"final": final, "blockers": blockers}
-        state["release_id"] = f"{run.run_id}-j{(state.get('judge_fp') or 'none')[:8]}"
-        run.save(state)
-        decided = {pid: (keep, reason, matched, group, split) for pid, keep, reason, matched, group, split in conn.execute(
-            "SELECT i.problem_id, d.keep, d.reason, d.matched, d.group_id, d.split FROM items i JOIN decisions d ON d.idx = i.idx")}
-        exported = state.setdefault("exported", [])
-        for inp in state["inputs"]:
-            ds_id = inp["dataset"]
-            if ds_id in exported:
-                continue
-            prepared = Path(inp["prepared"])
-            m = json.loads((prepared / "manifest.json").read_text(encoding="utf-8"))
-            if inp["protected"]:
-                self._freeze_protected(run, state, inp, m, decided)
-            else:
-                self._export_discovery(run, state, inp, m, decided)
-            exported.append(ds_id)
-            run.save(state)
-        atomic_write_json(run.path / "report.json", {"run_id": run.run_id, "release_id": state["release_id"],
-                                                    **state["report"], "judge": state.get("judge"),
-                                                    "verification_sha256": state["verification_sha256"],
-                                                    "not_eligible": state.get("not_eligible"),
-                                                    "missing_discovery": state["missing_discovery"],
-                                                    "thresholds_status": state["thresholds_status"],
-                                                    "release": state["release"]})
-        write_cleaned_index(run.path / "cleaned", state["release_id"], self.registry)
-
-    def _freeze_protected(self, run: DedupRun, state: dict, inp: dict, m: dict, decided: dict) -> None:
-        h, n = hashlib.sha256(), 0
-        rows = []
-        for shard in m["shards"]:
-            for rec in read_jsonl(Path(inp["prepared"]) / shard["relpath"], expected=ProblemRecord):
-                rows.append(f"{rec.problem_id}\t{rec.question_sha256}")
-        for r in sorted(rows):
-            h.update((r + "\n").encode())
-            n += 1
-        overlapping = state["report"]["protected_overlap"]
-        atomic_write_json(run.path / "protected" / inp["dataset"] / "manifest.json", {
-            "schema": "protected_eval_freeze", "schema_version": 1, "run_id": run.run_id, "dataset_id": inp["dataset"],
-            "records": n, "content_sha256": h.hexdigest(), "source_manifest_sha256": inp["manifest_sha256"],
-            "discovery_items_excluded_for_overlap": {d: v.get(inp["dataset"], 0) for d, v in overlapping.items()},
-        })
-
-    def _export_discovery(self, run: DedupRun, state: dict, inp: dict, m: dict, decided: dict) -> None:
-        ds_id = inp["dataset"]
-        ds = self.registry.datasets[ds_id]
-        final = run.path / "cleaned" / ds_id
-        partial = final.with_name(ds_id + ".partial")
-        if partial.exists():
-            shutil.rmtree(partial)  # our own incomplete output from an interrupted export
-        partial.mkdir(parents=True)
-        shards, buf, exclusions = [], [], []
-        splits: dict[str, int] = {}
-
-        def flush() -> None:
-            if buf:
-                rel = f"shards/part-{len(shards):05d}.jsonl"
-                write_jsonl(partial / rel, buf)
-                shards.append({"relpath": rel, "sha256": sha256_file(partial / rel), "records": len(buf),
-                               "bytes": (partial / rel).stat().st_size})
-                buf.clear()
-
-        for shard in m["shards"]:
-            for rec in read_jsonl(Path(inp["prepared"]) / shard["relpath"], expected=ProblemRecord):
-                d = decided.get(rec.problem_id)
-                if d is None:  # not eligible for discovery: Stage 2 already reported why
-                    continue
-                keep, reason, matched, group, split = d
-                if not keep:
-                    exclusions.append({"problem_id": rec.problem_id, "reason": reason, "matched": matched})
-                    continue
-                data = rec.model_dump(mode="json")
-                data.update(duplicate_group_id=group, split=split, generation_clearance="cleared")
-                buf.append(ProblemRecord.model_validate(data))
-                splits[split] = splits.get(split, 0) + 1
-                if len(buf) >= self.cfg.shard_size:
-                    flush()
-        flush()
-        (partial / "exclusions.jsonl").write_text("".join(json.dumps(e) + "\n" for e in exclusions), encoding="utf-8")
-        manifest = {
-            "schema": CLEANED_SCHEMA, "schema_version": 2, "run_id": run.run_id, "release_id": state["release_id"],
-            "dataset_id": ds_id,
-            "created_at": datetime.now(timezone.utc).isoformat(), "namespace": state["namespace"],
-            "synthetic": state["synthetic"], "source_revision": ds.source.revision if ds.source.kind == "huggingface" else None,
-            "source_manifest_sha256": inp["manifest_sha256"], "dedup_config_sha256": state["dedup_config_sha256"],
-            "thresholds_status": state["thresholds_status"], "license": ds.license.model_dump(),
-            "release": "final" if state["release"]["final"] else "infrastructure_test",
-            "release_blockers": state["release"]["blockers"],
-            "provenance": {
+        items, pairs = self._pool_inputs(conn, fp)
+        prov = {"run_id": "run_" + datetime.fromisoformat(state["created_at"]).strftime("%Y%m%dT%H%M%SZ") + "_" +
+                state["run_id"][-8:] + "_" + self.cfg_sha[:6],
                 "code_commit": state["code_commit"], "code_dirty": state["code_dirty"],
-                "config_digest": state["config_digest"], "dedup_config": state["dedup_config"],
-                "embedding": state["backends"].get("embedding"), "minhash": state["backends"].get("minhash"),
-                "judge": state.get("judge_backend"), "judge_fingerprint": state.get("judge_fp"),
-                "judge_server": state.get("judge_server"), "judge_stats": state.get("judge"),
-                "verification_sha256": state["verification_sha256"],
-            },
-            "records": sum(s["records"] for s in shards), "splits": splits,
-            "excluded": {r: sum(1 for e in exclusions if e["reason"] == r) for r in sorted({e["reason"] for e in exclusions})},
-            "exclusions_sha256": sha256_file(partial / "exclusions.jsonl"), "shards": shards,
-        }
-        atomic_write_json(partial / "manifest.json", manifest)
-        if final.exists():
-            shutil.rmtree(final)  # pragma: no cover - only if a previous export of this same run was half-renamed
-        partial.rename(final)
+                "package_version": state["package_version"],
+                "config_digest": state["config_digest"], "created_at": state["created_at"],
+                "namespace": state["namespace"], "synthetic": state["synthetic"]}
+        g, d = self.cfg.grouping, self.cfg.diagnostics
+        policy = PoolPolicy(grouping_method_id=g.method_id, representative_policy_id=g.representative_policy,
+                            exclude_protected_group_members=g.exclude_protected_group_members,
+                            large_equivalence_cluster=d.large_equivalence_cluster,
+                            large_leakage_group=d.large_leakage_group, many_sources=d.many_sources,
+                            high_degree_record=d.high_degree_record)
+        pool = build_master_pool(items, pairs, provenance=prov, policy=policy, comparator=self.reference_comparator,
+                                 resolutions=self.reference_resolutions)
+        blockers, scientific_blockers = completeness_blockers(self.registry, self.cfg, self.pool_cfg, state)
+        if state["namespace"] == "scientific":
+            blockers = blockers + scientific_blockers
+        inventory = self._release_inventory(state)
+        kind = "scientific" if (state["namespace"] == "scientific" and
+                                (state.get("operation") or {}).get("operation") == "global_dedup_execution") \
+            else "infrastructure_test"
+        protected_pending = any(q.protected_overlap and q.pool_status == "pending_review" for q in pool.questions)
+        screening = "complete" if not protected_pending else "incomplete"
+        if protected_pending:
+            blockers = blockers + ["protected-overlap screening is incomplete (unresolved protected relationships)"]
+        details = {"scientific_blockers": scientific_blockers, "run_id": run.run_id,
+                   "inventory_sha256": state["inventory_sha256"], "verifier": state.get("judge_backend"),
+                   "verifier_fingerprint": fp, "grouping_method_id": g.method_id,
+                   "representative_policy": g.representative_policy, "operation": state.get("operation"),
+                   "reference_comparator": getattr(self.reference_comparator, "method_id", None),
+                   "task_context_version": TASK_CONTEXT_VERSION,
+                   "protected_internal_verification": "deferred: not required for discovery isolation (D-182); "
+                                                      "protected benchmarks are not established as independent"}
+        bundle = assemble_release(pool, inventory=inventory, engine_id=ENGINE_ID, dedup_config_sha256=self.cfg_sha,
+                                  provenance=prov, release_kind=kind, blockers=blockers,
+                                  protected_screening_status=screening,
+                                  protected_datasets=list(self.registry.protected_evaluation_datasets),
+                                  details=details)
+        path = publish_release(bundle, run.path / "release")
+        st = release_state(bundle)
+        state["release_id"] = bundle.manifest.release_id
+        state["release"] = {**st, "path": str(path)}
+        state.setdefault("metrics", {})["pool"] = pool.diagnostics
+        atomic_write_json(run.path / "report.json", {
+            "run_id": run.run_id, "release": state["release"], "metrics": state.get("metrics"),
+            "verification": state.get("verification"), "not_eligible": state.get("not_eligible"),
+            "missing_discovery": state["missing_discovery"], "thresholds_status": state["thresholds_status"],
+            "inventory_sha256": state["inventory_sha256"]})
+
+    def _release_inventory(self, state: dict) -> list[SourceInventoryEntry]:
+        from .inventory import admitted_sources
+
+        admitted = set(admitted_sources(self.pool_cfg))  # type: ignore[arg-type]
+        out = []
+        present = {i["dataset"]: i for i in state["inputs"]}
+        listed = {s.dataset_id: s.admission for s in self.pool_cfg.sources}  # type: ignore[union-attr]
+        for ds_id, inp in sorted(present.items()):
+            role = "protected_evaluation" if inp["protected"] else (
+                "discovery_admitted" if ds_id in admitted else f"discovery_{listed.get(ds_id, 'unlisted')}")
+            out.append(SourceInventoryEntry(dataset_id=ds_id, dataset_revision=inp["revision"] or None,
+                                            dataset_role=role, protected=inp["protected"], included=True,
+                                            records=inp.get("records"), prepared_manifest_sha256=inp["manifest_sha256"]))
+        for ds_id, why in sorted(state["missing_discovery"].items()):
+            out.append(SourceInventoryEntry(dataset_id=ds_id, dataset_role=f"discovery_{listed.get(ds_id, 'unlisted')}",
+                                            protected=False, included=False, exclusion_reason=why))
+        return out
 
 
-# -- cleaned dataset access ---------------------------------------------------------------------------------------
+def completeness_blockers(registry: "Registry", cfg: DedupConfig, pool: "MasterPoolConfig",
+                          state: dict) -> tuple[list[str], list[str]]:
+    """(completeness blockers, scientific-only blockers). Completeness is derived from the master-pool inventory
+    (D-069 revised by D-133): every *admitted* source collected, no unadmitted source included, every protected
+    evaluation dataset screened, every retrieval channel enabled. Scientific-only blockers are conditions a fixture
+    release may lack (test-only embedder or verifier, unapproved rubric or policies, unset thresholds)."""
+    from .inventory import admitted_sources
+
+    blockers, sci = [], []
+    present = {i["dataset"] for i in state["inputs"]}
+    admitted = admitted_sources(pool)
+    if not admitted:
+        blockers.append(f"no discovery source is admitted (master-pool configuration status: {pool.config_status})")
+    missing = [d for d in admitted if d not in present]
+    if missing:
+        blockers.append(f"admitted discovery sources missing from the run: {missing}")
+    unadmitted = sorted(d for d in present if d not in admitted and not registry.datasets[d].protected)
+    if unadmitted:
+        blockers.append(f"included sources are not admitted: {unadmitted}")
+    protected = [d for d in registry.protected_evaluation_datasets if d not in present]
+    if protected:
+        blockers.append(f"protected evaluation datasets missing: {protected}")
+    for name in ("exact", "minhash", "semantic"):
+        if not getattr(cfg, name).enabled:
+            blockers.append(f"{name} candidate retrieval is disabled")
+    v = state.get("verification") or {}
+    if v.get("counts", {}).get("no_verifier"):
+        blockers.append(f"{v['counts']['no_verifier']} required candidate pairs were not verified (--verifier none)")
+    import re as _re
+
+    emb = (state.get("backends") or {}).get("embedding") or {}
+    if cfg.semantic.enabled and (emb.get("test_only") or not _re.fullmatch(r"[0-9a-f]{40}", str(emb.get("revision")))
+                                 or not emb.get("files_manifest_sha256")):
+        sci.append("embedding model is test-only, unpinned or not loaded from hash-verified local files")
+    judge = state.get("judge_backend") or {}
+    if judge.get("backend") in (None, "none"):
+        sci.append("no relationship verifier (--verifier none)")
+    if judge.get("test_only"):
+        sci.append("the relationship verifier is test-only")
+    inner = judge.get("inner") or {}
+    if not _re.fullmatch(r"[0-9a-f]{40}", str(judge.get("revision") or inner.get("revision") or "")):
+        sci.append("relationship verifier revision is not pinned to a 40-hex commit")
+    if not judge.get("rubric_approved"):
+        sci.append("relationship-verification rubric is not approved (D-135 operationalization, D-160)")
+    if pool.config_status != "approved":
+        sci.append(f"master-pool configuration is {pool.config_status!r}, not approved")
+    unset = [k for k, val in pool.dedup.model_dump().items() if val is None]
+    if unset:
+        sci.append(f"D-008 parameters unset: {unset}")
+    sci.append("grouping method and representative policy are provisional candidates (D-135, D-160)")
+    if cfg.status != "locked":
+        sci.append("dedup retrieval configuration is provisional (D-008)")
+    return blockers, sci
+
+
+# -- historical cleaned dataset access (slot-era exports; read-only) -------------------------------------------------
 
 
 def write_cleaned_index(cleaned_dir: Path, run_id: str, registry: "Registry") -> dict:
+    """Index of historical per-dataset cleaned exports (slot mapping removed with the slot architecture, M2)."""
     datasets = {}
     for mpath in sorted(cleaned_dir.glob("*/manifest.json")):
         if mpath.parent.name.endswith(".partial"):
@@ -855,14 +1039,14 @@ def write_cleaned_index(cleaned_dir: Path, run_id: str, registry: "Registry") ->
         man = json.loads(mpath.read_text(encoding="utf-8"))
         datasets[man["dataset_id"]] = {"records": man["records"], "splits": man["splits"], "release": man["release"],
                                        "manifest_sha256": sha256_file(mpath)}
-    slots = {s.id: s.dataset for s in registry.experiments.values() if s.dataset}
-    index = {"schema": "cleaned_index", "schema_version": 1, "run_id": run_id, "datasets": datasets, "slots": slots}
+    index = {"schema": "cleaned_index", "schema_version": 1, "run_id": run_id, "datasets": datasets,
+             "architecture": "historical_slot_era"}
     atomic_write_json(cleaned_dir / "index.json", index)
     return index
 
 
 def verify_cleaned(directory: Path) -> list[str]:
-    """Integrity problems of one cleaned dataset directory (empty = intact)."""
+    """Integrity problems of one historical cleaned dataset directory (empty = intact)."""
     mpath = directory / "manifest.json"
     if not mpath.is_file():
         return [f"missing {mpath}"]
@@ -888,7 +1072,8 @@ def require_final(man: dict, allow_infrastructure_test: bool, where: object) -> 
 
 
 def iter_cleaned(directory: Path, registry: Optional["Registry"] = None, *, allow_infrastructure_test: bool = False):
-    """Yield the cleaned, cleared ProblemRecords of one dataset (verifies checksums and the release label first)."""
+    """Yield the ProblemRecords of one historical (slot-era) cleaned dataset after verifying checksums and the
+    historical release label. A historical ``final`` label is *not* a revised master-pool release (D-158)."""
     problems = verify_cleaned(directory)
     if problems:
         raise SafetyGateError(f"{directory}: cleaned dataset failed verification: {problems[:5]}")
@@ -907,8 +1092,9 @@ def run_status(data_root: Path) -> list[dict[str, Any]]:
     for state_path in sorted(root.glob("*/run.json")) if root.exists() else []:
         s = json.loads(state_path.read_text(encoding="utf-8"))
         out.append({"run_id": s["run_id"], "path": str(state_path.parent), "namespace": s["namespace"],
-                    "stages": s["stages"], "complete": s["stages"].get("export") == "done",
-                    "release": s.get("release"), "release_id": s.get("release_id"),
-                    "judge_backend": s.get("judge_backend"), "judge": s.get("judge"),
-                    "missing_discovery": s["missing_discovery"], "created_at": s["created_at"]})
+                    "engine_id": s.get("engine_id", "slot-era (historical)"), "stages": s["stages"],
+                    "complete": s["stages"].get("release") == "done", "release": s.get("release"),
+                    "release_id": s.get("release_id"), "judge_backend": s.get("judge_backend"),
+                    "verification": s.get("verification"), "missing_discovery": s["missing_discovery"],
+                    "created_at": s["created_at"]})
     return out

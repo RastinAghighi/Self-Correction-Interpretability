@@ -1,8 +1,15 @@
 """Safety gates for run requests.
 
 Gates never silently downgrade a request: pilot and full runs cannot fall back to synthetic data or mock
-backends, test runs cannot touch research weights, and anything expensive needs explicit authorization, an
-assigned experiment, persistent storage and a resource budget.
+backends, test runs cannot touch research weights, and anything expensive needs explicit authorization, persistent
+storage and a resource budget.
+
+M2 (D-133, D-137, D-158): the slot-era gates were retired. ``experiment_assignment`` (dataset ownership, D-001) is
+replaced by ``shared_pool_prerequisites``, which refuses every pilot/full per-dataset collection: primary scientific
+collection draws from a validated master-pool release and an outcome-blind research-role assignment through the
+revised generation/capture pipeline (M3-M6), none of which this legacy per-dataset path provides. Full-run
+authorization is no longer tied to an experiment slot (D-049), and the 50,000-question per-experiment candidate pool
+(D-004) is no longer a gate.
 """
 
 from __future__ import annotations
@@ -16,7 +23,7 @@ from ..storage.paths import is_within
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..config.registry import Registry
-    from ..config.schema import DatasetConfig, ExperimentSlot, ModelConfig, ProfileConfig
+    from ..config.schema import DatasetConfig, ModelConfig, ProfileConfig
 
 GateStatus = Literal["pass", "warn", "fail"]
 
@@ -37,7 +44,7 @@ class RunRequest:
     mode: str
     resume: bool = False
     authorize_pilot: bool = False
-    authorize_full: Optional[str] = None
+    authorize_full: Optional[str] = None   # authorization scope label (no longer an experiment slot id)
     use_backup: bool = False
     artifact_root: Optional[str] = None
 
@@ -60,7 +67,6 @@ def evaluate_gates(
     *,
     dataset: "DatasetConfig",
     profile: "ProfileConfig",
-    experiment: Optional["ExperimentSlot"],
     subject: "ModelConfig",
     annotator: Optional["ModelConfig"],
     artifact_root: Path,
@@ -84,14 +90,16 @@ def evaluate_gates(
     else:
         add("dataset_role", "pass", f"{dataset.id!r} is an active discovery dataset")
 
-    # 2. Experiment assignment (dataset ownership is OPEN until recorded).
-    if experiment is not None:
-        add("experiment_assignment", "pass", f"assigned to {experiment.id} ({experiment.owner})")
-    elif scientific:
-        add("experiment_assignment", "fail",
-            f"no experiment slot is assigned to {dataset.id!r}; dataset ownership is OPEN (docs/RESEARCH_DECISIONS.md D-001)")
+    # 2. Shared-pool prerequisites (M2: replaces the retired experiment-assignment gate; D-133, D-137, D-158).
+    if scientific:
+        add("shared_pool_prerequisites", "fail",
+            f"per-dataset {profile.mode} collection of {dataset.id!r} is not a revised scientific path: primary "
+            "collection needs a validated scientific master-pool release (D-133), an outcome-blind research-role "
+            "assignment (D-137/D-138) and the M3-M6 generation, capture, storage and annotation integration (D-158)")
     else:
-        add("experiment_assignment", "warn", f"no experiment slot assigned to {dataset.id!r}; test runs use a temporary key")
+        add("shared_pool_prerequisites", "warn",
+            f"test run of {dataset.id!r} is not bound to a master-pool release or research-role assignment "
+            "(legacy per-dataset development path)")
 
     # 3. Model weights and pins.
     problems = []
@@ -118,13 +126,11 @@ def evaluate_gates(
         else:
             add("authorization", "fail", "pilot runs require --authorize-pilot")
     elif profile.mode == "full":
-        expected = experiment.id if experiment else None
-        if expected is not None and request.authorize_full == expected:
-            add("authorization", "pass", f"--authorize-full {expected} given")
+        if request.authorize_full and request.authorize_full.strip():
+            add("authorization", "pass", f"--authorize-full {request.authorize_full!r} given (scope label; not tied to "
+                                         "an experiment slot, D-049/D-133)")
         else:
-            add("authorization", "fail",
-                f"full runs require --authorize-full <experiment id> naming the assigned experiment "
-                f"(expected {expected or 'an assigned experiment'}, got {request.authorize_full!r})")
+            add("authorization", "fail", "full runs require an explicit --authorize-full <scope> (D-049)")
     else:
         if request.authorize_pilot or request.authorize_full:
             add("authorization", "warn", "authorization flags are ignored in test mode")
@@ -161,15 +167,11 @@ def evaluate_gates(
             f"operational generation cap is OPEN (D-020); configured cap {limits.max_new_tokens} tokens")
         gates.extend(context_gates(profile, subject, annotator))
 
-    # 8. Candidate pool availability.
+    # 8. Candidate source availability (the per-experiment 50,000-question pool of D-004 is retired: D-139).
     available = dataset.available_rows()
-    target = registry.collection.initial_candidate_pool
     if dataset.is_procedural and not available:
         status: GateStatus = "fail" if scientific else "warn"
         add("candidate_pool", status, f"{dataset.id!r}: no procedural generators configured (generator selection is OPEN)")
-    elif available is not None and available < target and profile.mode == "full":
-        add("candidate_pool", "warn",
-            f"{dataset.id!r} publishes {available} rows before exclusions, below the {target}-question target")
     else:
         add("candidate_pool", "pass", f"{available if available is not None else 'unknown'} rows available before exclusions")
 

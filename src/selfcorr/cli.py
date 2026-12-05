@@ -3,7 +3,7 @@
     selfcorr list datasets [--role discovery] [--json]
     selfcorr show dataset deepmath
     selfcorr validate
-    selfcorr quotas
+    selfcorr quotas [--historical]
     selfcorr plan --dataset deepmath --mode test [--manifest-out plan.json]
     selfcorr run  --dataset deepmath --mode test --dry-run
     python -m selfcorr.run --dataset deepmath --mode test --dry-run      (same as "selfcorr run")
@@ -29,8 +29,10 @@ from .orchestration.stages import PIPELINE
 
 log = get_logger("cli")
 
-LIST_KINDS = ("datasets", "models", "profiles", "experiments", "stages", "adapters")
-SHOW_KINDS = ("dataset", "model", "profile", "experiment")
+# M2: experiment slots were retired from the active registry (D-133); historical slot files are read only through
+# selfcorr.config.historical (``selfcorr quotas --historical`` shows their arithmetic, labelled superseded).
+LIST_KINDS = ("datasets", "models", "profiles", "stages", "adapters")
+SHOW_KINDS = ("dataset", "model", "profile")
 
 
 def _common_parser() -> argparse.ArgumentParser:
@@ -47,8 +49,8 @@ def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mode", required=True, choices=MODES, help="runtime profile")
     parser.add_argument("--resume", action="store_true", help="resume an interrupted run (profiles that support it)")
     parser.add_argument("--authorize-pilot", action="store_true", help="explicitly authorize GPU pilot execution")
-    parser.add_argument("--authorize-full", metavar="EXPERIMENT_ID",
-                        help="explicitly authorize full execution; must name the dataset's assigned experiment")
+    parser.add_argument("--authorize-full", metavar="SCOPE",
+                        help="explicitly authorize full execution for a named scope (not an experiment slot, D-049)")
     parser.add_argument("--use-backup", action="store_true", help="deliberately activate the backup discovery dataset")
     parser.add_argument("--artifact-root", help="artifact root (default: $SELFCORR_ARTIFACT_ROOT, else ./artifacts)")
 
@@ -73,7 +75,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.add_argument("id", help="identifier (datasets also accept aliases)")
 
     sub.add_parser("validate", parents=[common], help="load and cross-validate every configuration file")
-    sub.add_parser("quotas", parents=[common], help="show collection targets and recomputed split allocations")
+    p_quotas = sub.add_parser("quotas", parents=[common],
+                              help="show the pooled planning targets (--historical: superseded slot-era quotas)")
+    p_quotas.add_argument("--historical", action="store_true",
+                          help="show the superseded per-experiment quota arithmetic (D-004/D-005, read-only)")
 
     p_plan = sub.add_parser("plan", parents=[common], help="dry-run plan for a dataset and mode (never executes)")
     _add_run_arguments(p_plan)
@@ -104,17 +109,19 @@ def _print_json(obj) -> None:
 
 def _cmd_list(reg: Registry, args) -> int:
     if args.kind == "datasets":
+        from .dedup.inventory import admission_by_dataset
+
+        admission = admission_by_dataset(reg)
         rows = [ds for ds in reg.datasets.values() if not args.role or ds.role == args.role]
         if args.json:
             _print_json([{"id": d.id, "display_name": d.display_name, "role": d.role, "protected": d.protected,
                           "aliases": d.aliases, "available_rows": d.available_rows(),
-                          "experiment": getattr(reg.experiment_for_dataset(d.id), "id", None)} for d in rows])
+                          "pool_admission": admission.get(d.id)} for d in rows])
             return 0
-        print(f"{'id':26} {'role':18} {'protected':9} {'rows':>9}  {'experiment':10}  aliases")
+        print(f"{'id':26} {'role':18} {'protected':9} {'rows':>9}  {'pool admission':26}  aliases")
         for d in rows:
-            slot = reg.experiment_for_dataset(d.id)
             rows_s = "-" if d.available_rows() is None else str(d.available_rows())
-            print(f"{d.id:26} {d.role:18} {str(d.protected):9} {rows_s:>9}  {slot.id if slot else 'OPEN':10}  "
+            print(f"{d.id:26} {d.role:18} {str(d.protected):9} {rows_s:>9}  {str(admission.get(d.id)):26}  "
                   f"{', '.join(d.aliases)}")
         return 0
     if args.kind == "models":
@@ -123,9 +130,6 @@ def _cmd_list(reg: Registry, args) -> int:
     elif args.kind == "profiles":
         items = [{"id": p.id, "device": p.device, "namespace": p.artifact_namespace, "subject_model": p.subject_model,
                   "authorization": p.authorization_flag} for p in reg.profiles.values()]
-    elif args.kind == "experiments":
-        items = [{"id": s.id, "owner": s.owner, "dataset": s.dataset, "status": s.assignment_status,
-                  "candidates": s.candidate_datasets} for s in reg.experiments.values()]
     elif args.kind == "stages":
         items = [{"name": s.name, "roadmap_stage": s.roadmap_stage, "implemented": s.implemented,
                   "description": s.description} for s in PIPELINE]
@@ -147,10 +151,8 @@ def _cmd_show(reg: Registry, args) -> int:
         obj = reg.dataset(args.id)
     elif args.kind == "model":
         obj = reg.model(args.id)
-    elif args.kind == "profile":
-        obj = reg.profile(args.id)
     else:
-        obj = reg.experiment(args.id)
+        obj = reg.profile(args.id)
     data = obj.model_dump(mode="json", by_alias=True)
     if args.json:
         _print_json(data)
@@ -162,6 +164,12 @@ def _cmd_show(reg: Registry, args) -> int:
 
 
 def _cmd_validate(reg: Registry, args) -> int:
+    from .dedup.inventory import admission_by_dataset
+
+    admission_counts: dict[str, int] = {}
+    for state in admission_by_dataset(reg).values():
+        if state is not None:
+            admission_counts[state] = admission_counts.get(state, 0) + 1
     summary = {
         "config_dir": str(reg.config_dir),
         "config_digest": reg.config_digest,
@@ -170,8 +178,10 @@ def _cmd_validate(reg: Registry, args) -> int:
                      for role in ("discovery", "discovery_backup", "classifier_eval", "steering_eval")},
         "models": sorted(reg.models),
         "profiles": sorted(reg.profiles),
-        "experiments": {s.id: s.dataset or "OPEN" for s in reg.experiments.values()},
-        "quota_aggregate": reg.quota_report.aggregate,
+        "protected_evaluation_datasets": list(reg.protected_evaluation_datasets),
+        "architecture": "shared_master_pool",
+        "pool_admission": admission_counts,
+        "historical_slot_configuration": "configs/historical/slot_architecture (superseded, not loaded)",
     }
     if args.json:
         _print_json({"valid": True, **summary})
@@ -180,29 +190,62 @@ def _cmd_validate(reg: Registry, args) -> int:
         print(f"  config digest: {summary['config_digest']}")
         for role, ids in summary["datasets"].items():
             print(f"  {role:17} {len(ids)}: {', '.join(ids)}")
-        open_slots = [k for k, v in summary["experiments"].items() if v == "OPEN"]
-        print(f"  experiments      {len(summary['experiments'])} slots; dataset ownership OPEN for {len(open_slots)}")
+        counts = ", ".join(f"{k} {v}" for k, v in sorted(admission_counts.items())) or "none"
+        print(f"  master pool      shared discovery pool, no experiment slots (D-133); source admission: {counts}")
+        print(f"  protected        {', '.join(reg.protected_evaluation_datasets)}")
     return 0
 
 
 def _cmd_quotas(reg: Registry, args) -> int:
-    report = reg.quota_report
+    if args.historical:
+        from .config.historical import load_historical_slot_architecture
+
+        hist = load_historical_slot_architecture(reg.config_dir)
+        report = hist.quota_report
+        data = {
+            "status": "historical_superseded", "superseded_by": list(hist.superseded_by), "variant": hist.variant,
+            "per_experiment": {"total": report.per_experiment_total, "positive": report.per_experiment_positive,
+                               "negative": report.per_experiment_negative},
+            "allocations": report.allocations,
+            "split_totals": report.split_totals,
+            "aggregate": report.aggregate,
+        }
+        if args.json:
+            _print_json(data)
+            return 0
+        print("HISTORICAL (superseded by D-133/D-139/D-150; not an active target):")
+        print(f"{'class':26} {'train':>7} {'validation':>11} {'test':>7} {'total':>7}")
+        for cls, row in report.allocations.items():
+            print(f"{cls:26} {row['train']:>7} {row['validation']:>11} {row['test']:>7} {sum(row.values()):>7}")
+        st = report.split_totals
+        print(f"{'total':26} {st['train']:>7} {st['validation']:>11} {st['test']:>7} {report.per_experiment_total:>7}")
+        print("aggregate across experiments: " + ", ".join(f"{k}={v}" for k, v in report.aggregate.items()))
+        return 0
+    from .config.target_schema import check_planning_against_model, load_target_configs
+
+    targets = load_target_configs(reg.config_dir)["collection_targets"]
+    layers = reg.models[reg.profiles["full"].subject_model].num_layers
+    assert layers is not None
+    check_planning_against_model(targets, layers)
+    plan = targets.planning
+    unset = sorted(k for k, v in targets.provisional.model_dump().items() if v in (None, {}))
     data = {
-        "per_experiment": {"total": report.per_experiment_total, "positive": report.per_experiment_positive,
-                           "negative": report.per_experiment_negative},
-        "allocations": report.allocations,
-        "split_totals": report.split_totals,
-        "aggregate": report.aggregate,
+        "architecture": "shared_master_pool", "config_status": targets.config_status,
+        "initial_selected_traces_estimate": plan.initial_selected_traces_estimate,
+        "positive_fraction_estimate": plan.positive_fraction_estimate,
+        "base_pooled_classifiers": plan.base_pooled_classifiers, "layers": layers, "probe_tasks": plan.probe_tasks,
+        "accepted_natural_generations_per_canonical_question":
+            plan.accepted_natural_generations_per_canonical_question,
+        "per_experiment_quotas": None, "unset_provisional_parameters": unset,
+        "note": "planning estimates only: not quotas, caps, thresholds or stopping rules (D-139, D-160)",
     }
     if args.json:
         _print_json(data)
         return 0
-    print(f"{'class':26} {'train':>7} {'validation':>11} {'test':>7} {'total':>7}")
-    for cls, row in report.allocations.items():
-        print(f"{cls:26} {row['train']:>7} {row['validation']:>11} {row['test']:>7} {sum(row.values()):>7}")
-    st = report.split_totals
-    print(f"{'total':26} {st['train']:>7} {st['validation']:>11} {st['test']:>7} {report.per_experiment_total:>7}")
-    print("aggregate across experiments: " + ", ".join(f"{k}={v}" for k, v in report.aggregate.items()))
+    print(f"Pooled planning ({targets.config_status}; planning estimates, not quotas or stopping rules, D-139):")
+    print(f"  ~{plan.initial_selected_traces_estimate} selected traces, ~{plan.positive_fraction_estimate:.0%} positive")
+    print(f"  {plan.base_pooled_classifiers} base pooled classifiers = {layers} layers x {len(plan.probe_tasks)} tasks")
+    print(f"  unset provisional parameters: {len(unset)}")
     return 0
 
 
@@ -210,7 +253,7 @@ def _render_plan(plan: RunPlan, dry_run: bool) -> str:
     lines = [
         f"Run plan{' (DRY RUN)' if dry_run else ''}: dataset {plan.dataset.id} ({plan.dataset.display_name}), "
         f"mode {plan.profile.mode}",
-        f"  experiment       {plan.experiment.id + ' (' + plan.experiment.owner + ')' if plan.experiment else 'unassigned (ownership OPEN, D-001)'}",
+        "  pool binding     none (legacy per-dataset plan; no master-pool release or role assignment, D-133)",
         f"  profile          {plan.profile.id}: device {plan.profile.device}, namespace {plan.profile.artifact_namespace}",
         f"  subject model    {plan.subject_model.id} ({plan.subject_model.hf_repo or 'random init, test only'})",
         f"  annotation       {plan.annotator_model.id if plan.annotator_model else '-'} via {plan.profile.annotation_backend}",

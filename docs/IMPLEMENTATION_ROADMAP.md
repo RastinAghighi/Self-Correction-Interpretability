@@ -7,14 +7,23 @@
 | Checkpoint | Objective | Status |
 |---|---|---|
 | M0 | Baseline audit and migration specification | done (`docs/M0_BASELINE_AUDIT_AND_MIGRATION_REPORT.md`) |
-| M1 | Decision register and shared data contracts (incl. M1.1 corrections) | done, pending owner review (`docs/M1_DECISION_REGISTER_AND_CONTRACTS_REPORT.md`, M1.1 section) |
-| M2 | Stage 3 revision: master discovery pool, global deduplication, research-role assignment | not started |
+| M1 | Decision register and shared data contracts (incl. M1.1 corrections) | done, accepted by the owner (`docs/M1_DECISION_REGISTER_AND_CONTRACTS_REPORT.md`, M1.1 section) |
+| M2 | Stage 3 revision: master discovery pool, global deduplication, research-role assignment | implemented offline incl. M2.1 corrections, pending owner review (`docs/M2_MASTER_DISCOVERY_POOL_AND_DEDUP_REPORT.md`); no production dedup |
 | M3 | Stage 4 revision: Transformers-only generation, attempts, RNG policy, continuation | not started |
 | M4 | Stage 6A: original activation capture | not started |
 | M5 | Stage 6B: transactional activation storage | not started |
 | M6 | Stage 5/6 integration: annotation, collection and retention | not started |
 | M7 | Stage 6C: downstream compatibility and instrumentation | not started |
 | M8 | Integrated offline validation and release audit | not started |
+
+**Mandatory production deduplication readiness checkpoint (D-185):** before full-scale scientific deduplication
+(not before offline M3): approved inventory, current revisions/licences, protected sources, retrieval recall and
+thresholds, accepted verification methodology and verifier, grouping, uncertainty and reference policies,
+production-scalable release construction and bounded-memory validation, validated semantic retrieval, bounded
+real-data profiling (D-186), verification volume/cost and trusted authorization; also (final M2.1 review) the
+integrity and completeness of the authoritative collected/intermediate database state on resume, and upstream-schema
+verification that adapters preserve all task-defining context (the offline classifier is not proof of completeness).
+It does not reorder M3-M8.
 
 Each checkpoint needs explicit owner authorization. Pretrained-model validation, GPU execution and the ~2K pilot need
 separate authorization (validation levels 2-4, D-153).

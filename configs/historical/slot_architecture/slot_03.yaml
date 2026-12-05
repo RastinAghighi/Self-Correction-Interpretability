@@ -1,3 +1,7 @@
+# HISTORICAL - SUPERSEDED SLOT ARCHITECTURE (moved from configs/experiments/ in M2, 2026-12-05).
+# Superseded by the shared master discovery pool (D-133, D-139, D-150). Not read by Registry.load and never a
+# revised scientific production default. Readable only through selfcorr.config.historical for reproducibility,
+# regression tests and reading old records.
 schema_version: 1
 id: slot_03
 owner: E03                # anonymous public identifier (identity mapping kept privately)

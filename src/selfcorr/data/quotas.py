@@ -1,6 +1,9 @@
-"""Collection-target arithmetic.
+"""HISTORICAL collection-target arithmetic of the superseded slot architecture (D-004/D-005/D-006, superseded by
+D-139/D-150 in M1; retired from the active registry in M2).
 
-The locked targets (configs/experiments/collection_targets.yaml) state class quotas, split ratios, an explicit
+Kept unchanged for reproducibility and regression tests: the exact rational arithmetic guard is still a useful
+pattern, but nothing in the active pipeline calls it. The historical targets
+(configs/historical/slot_architecture/collection_targets.yaml) state class quotas, split ratios, an explicit
 per-class split table and cross-experiment totals. This module recomputes everything from the class quotas and
 ratios with exact rational arithmetic and rejects any disagreement, so a typo in one number cannot silently
 change the design.
@@ -12,7 +15,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Mapping
 
-from ..config.schema import SPLITS, CollectionTargets
+from ..config.historical import CollectionTargets
+from ..config.schema import SPLITS
 from ..errors import ConfigError
 
 

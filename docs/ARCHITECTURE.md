@@ -4,6 +4,72 @@
 > The sections after "Architecture states" describe the **legacy** slot-based architecture, which stays operational
 > for development and regression tests during the migration but is not approved for revised scientific production
 > (D-158). Read "Architecture states" first.
+>
+> **M2 (2026-12-05):** the slot architecture is retired from the runtime (D-167); the deduplication sections below
+> that mention slots, allocation priority, keep-one or the 80/10/10 split are historical. Read "Shared master
+> discovery pool (M2)" first.
+
+## Shared master discovery pool (M2, 2026-12-05)
+
+M2 replaced the slot-based Stage 3 runtime with the shared master pool (D-133..D-138, D-167..D-176). The data flow:
+
+```
+configs/pool/master_pool.yaml (admission states)  configs/pool/protected_evaluation.yaml (locked)
+        │ selfcorr dedup inventory: candidates, protected and annotation resources (no network)
+        ▼
+selfcorr dataset prepare-all  ──►  standardized ProblemRecord v2 shards (real adapters, Math-Verify answer checks)
+        ▼
+selfcorr dedup run   collect ─► exact (byte-identical = identity; normalized text = candidate; template candidates)
+                      ─► minhash (DataTrove, streamed) ─► embed (checksummed float16 parts) ─► knn (blocked, mmap)
+                      ─► verify (one pair identity per candidate across channels; two verdicts: equivalence AND
+                         leakage relevance; cross-run cache bound to content, definition and verifier identity)
+                      ─► release (canonical questions with every membership; lifted leakage relationships;
+                         leakage groups; reference claims and conflicts; protected screening; DedupReleaseManifest;
+                         complete validator; transactional publication under release/<drel id>/)
+        ▼
+selfcorr dedup release <dir>     checksums + check_dedup_release on every load; structural state vs approval
+        ▼
+selfcorr dedup assign-roles      outcome-blind group-level allocation from a test/approved roles config, authoritative
+                                 lifecycle partitions + index, frozen-evaluation preservation, versioned manifests
+        ▼
+selfcorr dedup readiness         operation-specific gates (inventory, fixture dedup, bounded validation, execution,
+                                 publication, role assignment); production/scientific operations refused in M2
+```
+
+Fail-closed rules: an unresolved required pair (unverified, uncertain, malformed or one-dimension-only) holds both
+questions in `pending_review`; inconsistent equivalence is held for review; reference disagreement is quarantined;
+protected membership and protected leakage groups exclude discovery use; incomplete or unvalidated releases cannot be
+role-assigned scientifically; no M2 release is scientifically approved (trusted authorization is M8).
+
+Retired (historical, readable only): `configs/historical/slot_architecture/` via `selfcorr.config.historical`;
+per-dataset cleaned exports (`iter_cleaned`, `dedup publish/fetch`) for slot-era runs. Still legacy and untouched by M2:
+the generation writer and vLLM profiles (M3), replay-dependent eligibility and the Stage 5C readiness report (M6).
+Details: `docs/M2_MASTER_DISCOVERY_POOL_AND_DEDUP_REPORT.md`.
+
+### M2.1 corrections (D-177..D-186)
+
+* **Identity** = identical complete task-defining representation (`dedup/task_context.py`): question text plus the
+  adapter-preserved context fields; records referring to absent figures/passages/options are incomplete and only
+  produce `identical_text` candidates. Normalization stays candidate retrieval.
+* **Relationships**: verified equivalence implies leakage relevance, recorded as `derived_from_equivalence`;
+  non-equivalence never implies irrelevance; equivalence-only (historical YES/NO) judges resolve pairs only with an
+  `EquivalenceAcceptance`; contradictory verdicts are quarantined with both values kept.
+* **Protected**: distinct members of protected groups are excluded (not configurable); protected-internal pairs are
+  retained as deferred candidates, never as verified distinct.
+* **Execution boundary**: `DedupEngine.run()` re-checks every entry (resume or lower-level): scientific runs are
+  refused (including bounded validation), and the run's configuration, inventory, backends and prepared inputs
+  (manifest digest, revision, namespace, counts, shards; full shard checksums before collection) must match.
+* **Releases**: `load_release` loads committed releases only (staging `.partial` directories are refused even when
+  complete); the artifact inventory is fixed by the index schema (v2), paths must be plain names, counts must match;
+  re-publication is idempotent for identical artifacts and a conflict otherwise.
+* **Roles**: whole-group pool eligibility (D-184); `publish_role_manifest(…, release=, lifecycle=, previous=)`
+  re-validates independently; version chains cannot change release (D-183); `check_protocol_release_binding` is the
+  M3 hook for protocol-level release freezing.
+* **Consumer boundary for M3**: `roles.access.ValidatedMasterPool` (release + validated manifest + lifecycle evidence;
+  deterministic role-filtered iteration, lookup, exact wording and provenance). Its current backend materializes the
+  whole release in memory; it decouples consumers from the representation, it does not bound memory.
+* **Production**: the mandatory production deduplication readiness checkpoint (D-185) gates full-scale dedup
+  (`global_dedup_execution` requirement `production_readiness_checkpoint`); it does not reorder M3-M8.
 
 ## Architecture states (M1)
 
@@ -11,15 +77,15 @@
 
 | Component | Where | Replaced by |
 |---|---|---|
-| Seven experiment slots, dataset ownership (D-001, superseded) | `configs/experiments/slot_0*.yaml`, `config/schema.py` `ExperimentSlot`, registry cross-validation | M2 (atomic) |
-| Per-experiment quotas and the 224-classifier aggregate (D-004/D-005, superseded) | `configs/experiments/collection_targets.yaml`, `data/quotas.py` | M2 (atomic) |
-| Dedup allocation priority, keep-one, 80/10/10 split inside dedup (D-068 clauses, superseded) | `dedup/engine.py` `_stage_resolve`, `configs/dedup/global.yaml` | M2 |
-| Slot-derived dedup completeness, `dedup fetch --slot` | `dedup/engine.py` `required_discovery_datasets`, `dedup_cli.py` | M2 |
+| Seven experiment slots, dataset ownership (D-001, superseded) | now `configs/historical/slot_architecture/`, `config/historical.py` | **retired in M2** (historical, read-only) |
+| Per-experiment quotas and the 224-classifier aggregate (D-004/D-005, superseded) | historical targets, `data/quotas.py` (historical arithmetic) | **retired in M2** |
+| Dedup allocation priority, keep-one, 80/10/10 split inside dedup (D-068 clauses, superseded) | removed from `dedup/engine.py`; config schema 3 | **retired in M2** |
+| Slot-derived dedup completeness, `dedup fetch --slot` | replaced by `completeness_blockers` (inventory admission) | **retired in M2** |
 | vLLM as pilot/full generation backend; `VLLMBackend` | `configs/profiles/{pilot,full}.yaml`, `generation/backends.py`, `generate_cli.py` | M3 |
 | Legacy generation writer (`GenerationTrace` v2, no attempt provenance, no capture) | `generation/collection.py` | M3 (writer migration) |
 | Replay-dependent eligibility (`technical_activation_replay`) | `annotation/eligibility.py` | M6 |
 | Stage 5C readiness report (vLLM detokenization, replay parity, D-001 blockers) | `annotation/readiness.py`, `configs/annotation/validation_status.yaml` | M2/M3/M6 gates |
-| Pilot/full gates keyed on experiment slots | `orchestration/gates.py` | M2/M3 |
+| Pilot/full gates keyed on experiment slots | `orchestration/gates.py` (now `shared_pool_prerequisites`, always refusing) | **retired in M2**; revised gates M3-M6 |
 
 M1 runtime safeguard: `generation.collection.collect` refuses scientific-namespace runs. The legacy writer records no
 collection assignment or attempt provenance and captures no original activations, which can never be recovered
