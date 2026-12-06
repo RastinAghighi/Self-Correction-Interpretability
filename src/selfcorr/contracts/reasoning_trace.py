@@ -16,6 +16,13 @@ What a ReasoningTrace adds to the v2 fields:
 * ``activation_capture`` and ``capture_manifest_ids`` - whether original activations were captured, and where the
   capture manifests are. Exact token ids never imply that original activations exist.
 
+Schema v2 (M4, D-210): ``activation_capture`` also states the outcome of an attempted capture -
+``partially_captured`` (manifest ``incomplete``), ``capture_failed`` (``failed``) and ``no_expected_coordinates``
+(``not_applicable``: a legitimately empty expected scope, e.g. immediate EOS). ``captured`` means a complete
+policy-relative capture. Capture manifests are listed exactly for these attempted-capture states, so a trace whose
+capture failed still references its failure evidence without claiming activations. v1 records are upgraded
+unchanged (they only use ``captured`` / ``not_captured`` / ``unknown``).
+
 ``primary_corpus_blockers`` lists the contract-level reasons a trace cannot enter the primary corpus. An empty list
 is necessary, not sufficient: annotation, eligibility and acceptance are decided later (M6).
 """
@@ -29,7 +36,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from ..errors import SchemaError
 from ..storage.ids import artifact_id
-from .base import ContractModel, Record, register_record
+from .base import ContractModel, Record, register_migration, register_record
 from .collection import ATT_PATTERN, COLL_PATTERN
 from .common import (DatasetId, NonNegStrictInt, PosStrictInt, Precision, ProblemId, RecordProvenance,
                      SamplingParams, Sha256Hex, StrictBool, TokenId, ensure_scientific_model_pins)
@@ -38,6 +45,8 @@ from .roles import ROLE_MF_PATTERN, ResearchRole
 from .trace import GenerationTrace, SeedScope, Termination, check_generation_consistency
 
 RTRACE_PATTERN = r"^rtrace_[0-9a-f]{24}$"
+# Attempted-capture states (manifests listed exactly for these; v2, D-210).
+CAPTURE_ATTEMPTED = frozenset({"captured", "partially_captured", "capture_failed", "no_expected_coordinates"})
 
 
 def reasoning_trace_id(attempt_id: str) -> str:
@@ -108,7 +117,7 @@ TerminalTokenState = Literal[
 @register_record
 class ReasoningTrace(Record):
     schema_name: Literal["reasoning_trace"] = "reasoning_trace"
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
 
     trace_id: str = Field(pattern=r"^(rtrace|trace)_[0-9a-f]{24}$")
     trace_origin: Literal["revised_pipeline", "legacy_migration"]
@@ -153,7 +162,8 @@ class ReasoningTrace(Record):
     terminal_token: TerminalTokenState
     views: list[TraceView] = Field(min_length=1)
     # -- activations ---------------------------------------------------------------------------------------------
-    activation_capture: Literal["captured", "not_captured", "unknown"]
+    activation_capture: Literal["captured", "partially_captured", "capture_failed", "no_expected_coordinates",
+                                "not_captured", "unknown"]
     capture_manifest_ids: list[str] = []
     provenance: RecordProvenance
 
@@ -177,7 +187,7 @@ class ReasoningTrace(Record):
                 raise ValueError("historical traces carry no binding: it cannot be established retroactively")
             if self.legacy_context is None or not self.trace_id.startswith("trace_"):
                 raise ValueError("a migrated trace keeps its historical trace id and legacy context")
-            if self.activation_capture == "captured" or self.capture_manifest_ids:
+            if self.activation_capture in CAPTURE_ATTEMPTED or self.capture_manifest_ids:
                 raise ValueError("original activation capture cannot be asserted for a migrated historical trace")
         if (self.generation_kind == "intervention") != bool(self.intervention_context_ids or
                                                             self.token_intervention_source_ref):
@@ -200,14 +210,15 @@ class ReasoningTrace(Record):
                 raise ValueError(f"view {v.view_id} extends beyond the generated tokens")
             if v.kind == "extended" and v.generated_token_end < standard[0].generated_token_end:
                 raise ValueError("an extended view continues the standard boundary; it cannot end before it")
-        if (self.activation_capture == "captured") != bool(self.capture_manifest_ids):
-            raise ValueError("capture manifests are listed exactly when activations were captured")
+        if (self.activation_capture in CAPTURE_ATTEMPTED) != bool(self.capture_manifest_ids):
+            raise ValueError("capture manifests are listed exactly when an original capture was attempted")
         if self.provenance.namespace == "scientific":
             ensure_scientific_model_pins("scientific", model_revision=self.model_revision,
                                          tokenizer_revision=self.tokenizer_revision)
-            if revised and self.generation_kind == "natural" and self.activation_capture != "captured":
+            if revised and self.generation_kind == "natural" and self.activation_capture not in CAPTURE_ATTEMPTED:
                 raise ValueError("scientific natural generation captures original activations simultaneously "
-                                 "(D-144); uncaptured activations cannot be recovered later")
+                                 "(D-144); uncaptured activations cannot be recovered later (a failed or partial "
+                                 "capture is recorded as such, D-208)")
             if revised and self.backend != "hf_transformers":
                 raise ValueError("scientific subject-model generation uses Hugging Face Transformers (D-143)")
         return self
@@ -224,6 +235,13 @@ def _terminal_state(emitted: int, processed: Optional[int]) -> Optional[set[str]
     if processed == emitted - 1:
         return {"emitted_not_processed", "processed_only_by_inactive_row_execution"}
     return None  # partial processing (e.g. a failed capture-bearing run) is legal; no terminal claim is checked
+
+
+@register_migration("reasoning_trace", 1)
+def _reasoning_trace_v1_to_v2(data: dict) -> dict:
+    """v1 used only captured / not_captured / unknown, which keep their meaning in v2."""
+    data["schema_version"] = 2
+    return data
 
 
 # -- compatibility adapter ------------------------------------------------------------------------------------------

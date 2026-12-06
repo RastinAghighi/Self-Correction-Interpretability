@@ -55,7 +55,8 @@ def test_protocol(pool, *, backend: str = "scripted_fixture", engine: Optional[s
                   retry_limit: Optional[int] = 2, retry_mode: str = "attempt_derived",
                   roles: Sequence[str] = ("development_validation", "natural_final_evaluation", "training"),
                   protocol_id: str = "m3-test-protocol", template_sha256: Optional[str] = None,
-                  authority_id: Optional[str] = None):
+                  authority_id: Optional[str] = None, capture_policy_id: Optional[str] = None,
+                  model_id: str = "tiny_llama_4l"):
     from ..generation.assignments import CollectionProtocol
     from ..generation.sampling import SeedPolicy
 
@@ -64,11 +65,11 @@ def test_protocol(pool, *, backend: str = "scripted_fixture", engine: Optional[s
         s["max_new_tokens"] = extended
     elif standard is not None:
         s["max_new_tokens"] = standard
-    policy = GenerationPolicyRef(policy_id="m3-test-generation", policy_version="1", model_id="tiny_llama_4l",
+    policy = GenerationPolicyRef(policy_id="m3-test-generation", policy_version="1", model_id=model_id,
                                  model_revision=None, tokenizer_revision=None, prompt_template_id="tiny_test_v1",
                                  prompt_template_sha256=template_sha256, sampling=SamplingParams(**s),
                                  standard_boundary_tokens=standard, extended_boundary_tokens=extended,
-                                 backend=backend, execution_engine=engine)
+                                 backend=backend, execution_engine=engine, capture_policy_id=capture_policy_id)
     return CollectionProtocol(
         protocol_id=protocol_id, protocol_version="1", status="test", dedup_release_id=pool.release_id,
         role_manifest_id=pool.manifest_id, release_kind=pool.release_kind, generation_policy=policy,
@@ -89,8 +90,10 @@ def store_for(root: Path, env, *, create: bool = True):
 
 
 def tiny_environment(pool, protocol, *, model=None, tokenizer=None, executor=None, batch_size: int = 1,
-                     observer_factory=None, provenance_: Optional[RecordProvenance] = None):
-    """Environment over the 4-layer random-weight tiny Llama (or a supplied scripted executor)."""
+                     observer_factory=None, provenance_: Optional[RecordProvenance] = None, capture=None,
+                     model_id: str = "tiny_llama_4l"):
+    """Environment over the 4-layer random-weight tiny Llama (or a supplied scripted executor). ``capture`` (an
+    ``activations.capture.CaptureConfig``) enables M4 original activation capture."""
     from ..config.registry import Registry
     from ..generation.engine import TransformersExecutor
     from ..generation.models import build_tiny_model, tiny_tokenizer
@@ -101,10 +104,10 @@ def tiny_environment(pool, protocol, *, model=None, tokenizer=None, executor=Non
     gen, _ = load_generation_config()
     template = gen.prompt_templates["tiny_test_v1"]
     if executor is None:
-        m = model or build_tiny_model(Registry.load().model("tiny_llama_4l"), tok)
+        m = model or build_tiny_model(Registry.load().model(model_id), tok)
         executor = TransformersExecutor(m, tok, batch_size=batch_size, precision="fp32",
-                                        observer_factory=observer_factory, model_id="tiny_llama_4l",
-                                        model_revision=None, tokenizer_revision=None)
+                                        observer_factory=observer_factory, model_id=model_id,
+                                        model_revision=None, tokenizer_revision=None, capture=capture)
 
     def render(text):
         r = render_prompt(tok, template, text)
@@ -135,3 +138,17 @@ def scripted_scripts(pool, protocol, tokenizer, *, lengths: Optional[dict] = Non
         body = [10 + ((i + k) % 20) for k in range(n)]
         out[tuple(ids)] = body if a.canonical_question_id in no_eos else body[:-1] + [eos]
     return out
+
+
+def capture_policy(kind: str = "every_processed_token", *, layers=None, scope: str = "generated_processed",
+                   scientific_scope: Optional[str] = None, **over):
+    """A physical capture policy for offline fixtures (status ``test``; never an approved production policy)."""
+    from ..contracts.capture import PositionPolicy
+
+    data = {"policy_id": f"m4-test-capture-{kind}" + ("" if layers is None else "-layers"), "policy_version": "1",
+            "purpose": "physical_capture", "kind": kind, "scope": scope, "layers": layers, "status": "test",
+            "scientific_scope": scientific_scope or ("primary_layer_sweep" if layers is None else "specialized")}
+    if kind == "fixed_interval":
+        data.update(interval_tokens=3, interval_offset=0)
+    data.update(over)
+    return PositionPolicy(**data)

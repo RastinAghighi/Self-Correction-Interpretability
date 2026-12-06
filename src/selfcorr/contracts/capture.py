@@ -28,6 +28,8 @@ one all-token capture can serve fixed-interval and causal-boundary training conf
 
 from __future__ import annotations
 
+import re
+
 from collections import defaultdict
 from fractions import Fraction
 from typing import Any, Literal, Optional, Sequence
@@ -36,7 +38,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from ..errors import SchemaError
 from ..storage.ids import artifact_id, content_digest
-from .base import ContractModel, Record, register_record
+from .base import ContractModel, Record, register_migration, register_record
 from .collection import ATT_PATTERN
 from .common import HookSite, NonNegStrictInt, PosStrictInt, RecordProvenance, Sha256Hex, ensure_scientific_model_pins
 from .intervention import ICTX_PATTERN, InterventionCaptureContext
@@ -142,6 +144,122 @@ class ExecutionExclusion(ContractModel):
 class CaptureFailure(ContractModel):
     positions: PositionSet
     reason: str = Field(min_length=1)
+    # M4.1 (C4.2): structured reference to the manifest's ``observation_failures[i]`` that explains these missing
+    # coordinates (None only for historical records and for ``missing_without_failure_evidence``)
+    observation_failure: Optional[NonNegStrictInt] = None
+
+
+# M4 (D-208, D-209; corrected in M4.1 C1/C4): how an observation failure relates to the generation it observed.
+#   isolated_capture_only - one of the explicitly classified capture-side failures in ISOLATED_FAILURE_RULES, raised
+#                           by read-only observation code whose cause is confined to the capture infrastructure; the
+#                           model forward completed unchanged; generation continues with a component disabled;
+#   unclassified          - anything else (arbitrary observer exception, hook exception interrupting the forward,
+#                           unexplained decoder-invocation anomaly, device/OOM error, attach or cleanup failure):
+#                           generation integrity is NOT established by it.
+FailureClassification = Literal["isolated_capture_only", "unclassified"]
+FailureStage = Literal["attach", "before_forward", "hook", "model_forward", "after_forward", "finalization",
+                     "cleanup"]
+
+# The ONE shared isolation policy (M4.1 C4.1): runtime classification (activations.capture), record validation
+# (ObservationFailureRecord) and acceptance (generation.natural) all use this table. reason -> (stages, component
+# disabled). A missing or duplicate decoder-hook invocation is deliberately absent (M4.1 C1): its cause cannot be shown
+# to be confined to observation, so it is unclassified.
+ISOLATED_FAILURE_RULES: dict[str, tuple[frozenset, str]] = {
+    "sink_capacity_exhausted": (frozenset({"hook"}), "capture"),   # reservation refused before any allocation
+    "sink_write_rejected": (frozenset({"hook"}), "layer"),         # the sink explicitly refused one write
+    "staged_data_modified": (frozenset({"finalization"}), "capture"),  # the sink's OWN copy changed (checksum)
+}
+ISOLATED_REASONS = frozenset(ISOLATED_FAILURE_RULES)
+FORWARD_STAGES = frozenset({"before_forward", "hook", "model_forward", "after_forward", "finalization"})
+# whether the model forward returned, implied by where the failure happened (None: no forward / not applicable)
+_STAGE_MODEL_COMPLETED = {"before_forward": False, "model_forward": False, "after_forward": True,
+                          "finalization": True, "attach": None, "cleanup": None}
+_FORWARD_ID = re.compile(r"^(?P<session>.+)#(?P<index>\d+)$")
+
+
+class LayerPositions(ContractModel):
+    layer: NonNegStrictInt
+    positions: PositionSet
+
+    @model_validator(mode="after")
+    def _check(self) -> "LayerPositions":
+        if self.positions.is_empty:
+            raise ValueError("a per-layer failure scope names its positions")
+        return self
+
+
+def forward_session(forward_id: str) -> Optional[str]:
+    m = _FORWARD_ID.match(forward_id)
+    return m.group("session") if m else None
+
+
+class ObservationFailureRecord(ContractModel):
+    """Evidence of one observation failure (M4, D-209; M4.1 C4): location, exact per-layer scope of the expected
+    coordinates it made missing (``missing``; ``layers``/``positions`` are its unions, kept for readability), forward
+    identity and whether the model forward completed. A failure that affected no expected coordinate has an empty
+    scope. ``isolated_capture_only`` is accepted only in the combinations of :data:`ISOLATED_FAILURE_RULES`."""
+
+    classification: FailureClassification
+    stage: FailureStage
+    reason: str = Field(min_length=1)               # objective code, e.g. sink_capacity_exhausted
+    forward_id: Optional[str] = None                # session#index; None for attach/cleanup failures
+    forward_index: Optional[NonNegStrictInt] = None
+    execution_phases: list[Literal["prompt_prefill", "standard", "continuation"]] = []
+    layers: list[NonNegStrictInt] = []
+    positions: PositionSet = PositionSet()
+    missing: list[LayerPositions] = []              # exact scope per layer (sorted by layer, unique)
+    attempts: PosStrictInt = 1                      # operation attempts made (M4 never retries: 1)
+    model_forward_completed: Optional[bool] = None  # None: not applicable (attach/cleanup)
+    component_disabled: Literal["none", "layer", "capture"] = "none"
+    quarantined_coordinates: NonNegStrictInt = 0    # observed vectors withheld from coverage (kept in-process)
+    quarantined: list[LayerPositions] = []          # their exact per-layer scope (M4.1 C5)
+    error: str = ""
+
+    @model_validator(mode="after")
+    def _check(self) -> "ObservationFailureRecord":
+        if (self.forward_id is None) != (self.forward_index is None):
+            raise ValueError("a forward is identified by id and index together")
+        if self.forward_id is not None:
+            m = _FORWARD_ID.match(self.forward_id)
+            if m is None or int(m.group("index")) != self.forward_index:
+                raise ValueError(f"forward id {self.forward_id!r} does not name forward index {self.forward_index}")
+        if (self.stage in FORWARD_STAGES) != (self.forward_id is not None):
+            raise ValueError(f"a {self.stage} failure {'needs' if self.stage in FORWARD_STAGES else 'has no'} "
+                             "forward identity")
+        for name, scope in (("missing", self.missing), ("quarantined", self.quarantined)):
+            if [x.layer for x in scope] != sorted({x.layer for x in scope}):
+                raise ValueError(f"{name} scope is sorted by layer, one entry per layer")
+        if self.layers != [x.layer for x in self.missing]:
+            raise ValueError("failure layers are exactly the layers of its missing-coordinate scope")
+        union = PositionSet.empty()
+        for x in self.missing:
+            union = union.union(x.positions)
+        if self.positions != union:
+            raise ValueError("failure positions are exactly the union of its per-layer scope")
+        if self.quarantined and sum(x.positions.count for x in self.quarantined) != self.quarantined_coordinates:
+            raise ValueError("quarantined scope does not match the quarantined coordinate count")
+        implied = (self.classification == "isolated_capture_only") if self.stage == "hook" \
+            else _STAGE_MODEL_COMPLETED[self.stage]
+        if self.model_forward_completed != implied:
+            raise ValueError(f"a {self.classification} {self.stage} failure implies model_forward_completed="
+                             f"{implied}, not {self.model_forward_completed}")
+        if self.classification == "isolated_capture_only":
+            rule = ISOLATED_FAILURE_RULES.get(self.reason)
+            if rule is None:
+                raise ValueError(f"{self.reason!r} is not an isolated capture-only failure reason "
+                                 f"({sorted(ISOLATED_REASONS)})")
+            stages, disabled = rule
+            if self.stage not in stages:
+                raise ValueError(f"{self.reason} cannot arise at stage {self.stage} (only {sorted(stages)})")
+            if self.component_disabled != disabled:
+                raise ValueError(f"{self.reason} disables the {disabled}, not {self.component_disabled!r}")
+            if not self.missing:
+                raise ValueError("an isolated failure makes at least the coordinate it failed on missing")
+            if disabled == "layer" and len(self.layers) != 1:
+                raise ValueError("a layer-disabling failure is scoped to exactly one layer")
+        elif self.component_disabled != "none":
+            raise ValueError("an unclassified failure interrupts or invalidates; it never disables a component")
+        return self
 
 
 class LayerCoverage(ContractModel):
@@ -176,8 +294,13 @@ def capture_manifest_id(trace_id: str, attempt_id: Optional[str], origin: str, c
 
 @register_record
 class CaptureManifest(Record):
+    """Schema v2 (M4, D-210): ``captured_dtype`` is ``None`` exactly when no captured coordinate exists and no eligible
+    tensor dtype was observed (``dtype_source='not_observed'``): a legitimately empty expected scope or a total
+    capture failure. Any captured coordinate requires the observed dtype. ``observation_failures`` carries the
+    structured failure evidence. v1 records (always with a dtype) are upgraded unchanged."""
+
     schema_name: Literal["capture_manifest"] = "capture_manifest"
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
 
     capture_manifest_id: str = Field(pattern=CAP_PATTERN)
     trace_id: str = Field(pattern=r"^(rtrace|trace)_[0-9a-f]{24}$")
@@ -204,10 +327,11 @@ class CaptureManifest(Record):
     selection_record_status: Optional[Literal["unverified", "verified"]] = None
     layers: list[LayerCoverage]
     exclusions: list[ExecutionExclusion] = []
-    captured_dtype: TensorDtype
-    dtype_source: Literal["observed_tensor", "declared"]
+    captured_dtype: Optional[TensorDtype]
+    dtype_source: Literal["observed_tensor", "declared", "not_observed"]
     execution_layout: Optional[ExecutionLayout] = None
     capture_status: Literal["complete", "incomplete", "failed", "not_applicable"]
+    observation_failures: list[ObservationFailureRecord] = []
     details: dict[str, JsonValue] = {}
     provenance: RecordProvenance
 
@@ -217,6 +341,8 @@ class CaptureManifest(Record):
         self._check_plan()
         self._check_positions()
         self._check_coverage()
+        self._check_dtype()
+        self._check_failures()
         expected_id = capture_manifest_id(self.trace_id, self.attempt_id, self.activation_origin, self.capture_point,
                                           self.intervention_context_id, self.capture_application_index,
                                           self.capture_plan_sha256)
@@ -234,7 +360,7 @@ class CaptureManifest(Record):
                 raise ValueError(f"original-generation activations cannot have capture point {cp!r}")
             if self.attempt_id is None:
                 raise ValueError("original-generation activations name their generation attempt")
-            if self.dtype_source != "observed_tensor":
+            if self.dtype_source not in ("observed_tensor", "not_observed"):
                 raise ValueError("the native dtype of original activations is observed from the tensor, "
                                  "never assumed from the weight dtype")
         elif o == "replay" and cp != "replay":
@@ -312,6 +438,54 @@ class CaptureManifest(Record):
         if self.capture_status != completeness_status(self):
             raise ValueError(f"capture_status {self.capture_status!r} contradicts the coverage "
                              f"({completeness_status(self)!r})")
+
+    def _check_dtype(self) -> None:
+        captured = captured_coordinate_count(self)
+        if (self.captured_dtype is None) != (self.dtype_source == "not_observed"):
+            raise ValueError("captured_dtype is absent exactly when no tensor dtype was observed (not_observed)")
+        if self.captured_dtype is None and captured:
+            raise ValueError("captured coordinates exist: their observed tensor dtype is required (never omitted, "
+                             "never assumed from the weight dtype)")
+
+    def _check_failures(self) -> None:
+        fails = self.observation_failures
+        for f in fails:
+            if not set(f.layers) <= set(self.expected_layers):
+                raise ValueError(f"observation failure names layers {f.layers} outside the expected layers")
+            if not f.positions.issubset(self.expected_positions):
+                raise ValueError("observation failure positions lie outside the expected set")
+        if fails and self.activation_origin != "original_generation":
+            raise ValueError("observation-failure evidence describes an original execution")
+        sessions = {forward_session(f.forward_id) for f in fails if f.forward_id is not None}
+        if len(sessions) > 1:
+            raise ValueError(f"observation failures name forwards of several sessions {sorted(sessions)}")
+        # M4.1 C4.2: exact, structured attribution - every coverage failure that references a record carries the
+        # record's reason, and per (record, layer) the referenced positions equal the record's own scope exactly
+        attributed: dict[tuple[int, int], PositionSet] = {}
+        for c in self.layers:
+            for cf in c.failures:
+                i = cf.observation_failure
+                if i is None:
+                    if fails and cf.reason != "missing_without_failure_evidence":
+                        raise ValueError(f"layer {c.layer}: missing coordinates ({cf.reason}) reference no "
+                                         "observation failure")
+                    continue
+                if i >= len(fails):
+                    raise ValueError(f"layer {c.layer}: references observation failure {i}, which does not exist")
+                if cf.reason != fails[i].reason:
+                    raise ValueError(f"layer {c.layer}: missing-coordinate reason {cf.reason!r} differs from "
+                                     f"observation failure {i} ({fails[i].reason!r})")
+                key = (i, c.layer)
+                prev = attributed.get(key, PositionSet.empty())
+                if not prev.isdisjoint(cf.positions):
+                    raise ValueError(f"layer {c.layer}: coordinates attributed twice to failure {i}")
+                attributed[key] = prev.union(cf.positions)
+        for i, f in enumerate(fails):
+            scope = {x.layer: x.positions for x in f.missing}
+            mine = {L: ps for (j, L), ps in attributed.items() if j == i}
+            if scope != mine:
+                raise ValueError(f"observation failure {i} ({f.reason}): its per-layer scope differs from the "
+                                 "missing coordinates attributed to it")
 
 
 def expected_coordinate_count(m: CaptureManifest) -> int:
@@ -573,8 +747,12 @@ def capture_validation_pending(manifest: CaptureManifest) -> list[str]:
         out.append("detector/list selection record not independently verified (runtime check, M4/M6)")
     if manifest.activation_origin != "original_generation":
         out.append(f"activation origin {manifest.activation_origin} is not original generation")
-    if manifest.dtype_source != "observed_tensor":
+    if manifest.dtype_source == "declared":
         out.append("dtype declared, not observed from the tensor")
+    elif manifest.dtype_source == "not_observed":
+        out.append("no eligible tensor was observed (no captured dtype)")
+    if manifest.observation_failures:
+        out.append(f"{len(manifest.observation_failures)} recorded observation failure(s)")
     return out
 
 
@@ -671,6 +849,10 @@ def check_manifest_against_trace(manifest: CaptureManifest, trace) -> None:
             raise SchemaError("the trace does not list this capture manifest")
         if manifest.capture_point == "natural" and trace.generation_kind != "natural":
             raise SchemaError("an intervention-generated trace has no natural-capture activations")
+        # v2 (D-210; v1 traces are upgraded on load and never claimed a non-complete capture as captured)
+        if trace.activation_capture != TRACE_CAPTURE_STATE[manifest.capture_status]:
+            raise SchemaError(f"trace activation_capture {trace.activation_capture!r} contradicts the capture status "
+                              f"{manifest.capture_status!r} (an incomplete capture is never presented as captured)")
 
 
 def check_manifest_against_model(manifest: CaptureManifest, model_cfg) -> None:
@@ -701,6 +883,8 @@ def check_index_against_manifest(index: ActivationIndex, manifest: CaptureManife
     if index.capture_manifest_id != manifest.capture_manifest_id or index.trace_id != manifest.trace_id or \
             index.attempt_id != manifest.attempt_id or index.activation_origin != manifest.activation_origin:
         raise SchemaError("activation index and capture manifest disagree on identity or origin")
+    if manifest.captured_dtype is None:
+        raise SchemaError("the capture manifest observed no tensor; no activation index can store its coordinates")
     if index.encoding.logical_dtype != manifest.captured_dtype:
         raise SchemaError(f"stored logical dtype {index.encoding.logical_dtype} differs from the captured dtype "
                           f"{manifest.captured_dtype}")
@@ -730,3 +914,58 @@ def check_no_duplicate_coordinates(manifests: Sequence[CaptureManifest]) -> None
                 if not seen[c.layer].isdisjoint(c.captured):
                     raise SchemaError(f"duplicate activation coordinates at layer {c.layer} for {key}")
                 seen[c.layer] = seen[c.layer].union(c.captured)
+
+
+# Trace-level summary of a natural original capture (ReasoningTrace v2, D-210).
+def forward_index_of_position(prompt_tokens: int, logical_position: int) -> int:
+    """M3 decoding-session convention (D-203): the prefill is forward 0 and processes ``[0, P)``; decode forward
+    ``k + 1`` processes generated token ``k`` at logical ``P + k``. One session runs one attempt's forwards."""
+    return 0 if logical_position < prompt_tokens else logical_position - prompt_tokens + 1
+
+
+def failure_forward_problems(m: CaptureManifest) -> list[str]:
+    """Consistency of failure attribution with the forward in which each failure occurred (M4.1 C4.2): a failure
+    explains only coordinates of its own or later forwards, and every expected coordinate of a later forward at a
+    component disabled by an isolated failure is missing and attributed to a disabling failure (never captured)."""
+    out: list[str] = []
+    P = m.prompt_token_count
+    fails = m.observation_failures
+    captured = {c.layer: c.captured for c in m.layers}
+    attributed = {(c.layer, p): cf.observation_failure for c in m.layers for cf in c.failures
+                  for p in cf.positions.iter_positions()}
+    for i, f in enumerate(fails):
+        if f.forward_index is None:
+            continue
+        for x in f.missing:
+            early = [p for p in x.positions.iter_positions() if forward_index_of_position(P, p) < f.forward_index]
+            if early:
+                out.append(f"observation failure {i} at forward {f.forward_index} claims layer {x.layer} positions "
+                           f"{early[:5]} of earlier forwards")
+        if f.component_disabled == "none":
+            continue
+        disabled = list(m.expected_layers) if f.component_disabled == "capture" else list(f.layers)
+        for p in m.expected_positions.iter_positions():
+            fwd = forward_index_of_position(P, p)
+            if fwd <= f.forward_index:
+                continue
+            for L in disabled:
+                if p in captured.get(L, PositionSet.empty()):
+                    out.append(f"layer {L} position {p} (forward {fwd}) is captured after failure {i} disabled "
+                               f"the {f.component_disabled} at forward {f.forward_index}")
+                    continue
+                j = attributed.get((L, p))
+                if j is None or fails[j].component_disabled == "none" or (fails[j].forward_index or 0) >= fwd:
+                    out.append(f"layer {L} position {p} (forward {fwd}): missing after failure {i} disabled the "
+                               f"{f.component_disabled}, but not attributed to a disabling failure")
+    return out
+
+
+TRACE_CAPTURE_STATE = {"complete": "captured", "incomplete": "partially_captured", "failed": "capture_failed",
+                       "not_applicable": "no_expected_coordinates"}
+
+
+@register_migration("capture_manifest", 1)
+def _capture_manifest_v1_to_v2(data: dict) -> dict:
+    """v1 records always carry an observed or declared dtype and no failure evidence: valid v2 records as-is."""
+    data["schema_version"] = 2
+    return data

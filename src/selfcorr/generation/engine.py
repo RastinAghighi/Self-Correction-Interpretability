@@ -46,7 +46,21 @@ M3.1 corrections (D-194 to D-205):
   standard boundary, i.e. the forward exists only because an extension was preassigned. The standard view's boundary
   token is therefore logically ``standard`` but physically processed in the ``continuation`` phase.
 
-What this module does not do: capture activations (M4), store tensors (M5), schedule continuous batching, persist
+M4 (D-208 to D-218):
+
+* **attach** - an observer with an ``attach(model, session_id)`` method (the original-activation capture,
+  :mod:`selfcorr.activations.capture`) is attached after authorization and before the first forward; an attach
+  failure is a capture failure before any model forward (origin ``observer_attach``);
+* **hook interruption** - an exception raised inside the model forward by an observer's hook is
+  :class:`ObserverHookError`; it is recorded with origin ``observer_hook`` (never as a model failure) and fails the
+  session closed like every other unclassified observer failure;
+* **per-sequence observation** - an observer with ``sequence_observation(sequence_id)`` reports each sequence's
+  observation outcome: ``complete``, ``isolated_failure`` (only explicitly classified capture-only failures that left
+  every model forward completed; generation continued) or ``failed``. Generic observers keep the M3 semantics;
+* **failure evidence** - a failed sequence keeps its partial emitted/processed counts and exact partial ids as
+  failure evidence (never as a completed generation).
+
+What this module does not do: store tensors (M5), schedule continuous batching, persist
 or restore a KV cache across processes, or decide any production batch size or cap (D-160).
 """
 
@@ -68,9 +82,9 @@ SCRIPTED_ENGINE = "selfcorr-scripted-execution/1"
 
 Phase = Literal["prefill", "decode"]
 ExecutionPhase = Literal["prompt_prefill", "standard", "continuation"]
-FailureOrigin = Literal["observer_before_forward", "model_forward", "observer_after_forward", "observer_close",
-                        "execution"]
-ObservationStatus = Literal["not_observed", "complete", "failed"]
+FailureOrigin = Literal["observer_attach", "observer_before_forward", "observer_hook", "model_forward",
+                        "observer_after_forward", "observer_close", "execution"]
+ObservationStatus = Literal["not_observed", "complete", "isolated_failure", "failed"]
 
 # Current offline technical workload bounds for actual model execution (not scientific limits; D-160 stays OPEN).
 OFFLINE_WORKLOAD_LIMITS = {"max_batch_rows": 64, "max_new_tokens": 4096, "max_prompt_tokens": 4096}
@@ -140,6 +154,12 @@ class SequenceOutcome:
     # M3.1 (D-198): observation outcome, separate from the generation outcome
     observation: ObservationStatus = "not_observed"
     failure_origin: Optional[FailureOrigin] = None
+    # M4: in-process capture result (activations.capture.SequenceCapture; not durable) and failure evidence of an
+    # interrupted sequence (partial counts and exact ids; never a completed generation)
+    capture: Optional[Any] = None
+    emitted_before_failure: Optional[int] = None
+    processed_before_failure: Optional[int] = None
+    partial_generated_token_ids: list[int] = field(default_factory=list)
 
     @property
     def emitted_generated_tokens(self) -> int:
@@ -231,6 +251,11 @@ class ObservationFailure(RuntimeError):
     def __init__(self, failure: ForwardFailure):
         super().__init__(f"observation failed at {failure.forward_id} ({failure.origin}): {failure.error}")
         self.failure = failure
+
+
+class ObserverHookError(RuntimeError):
+    """Raised by an observer's hook inside the model forward; the original exception is ``__cause__``. The engine
+    records it as ``observer_hook`` (the forward was interrupted by observation code, not by the model)."""
 
 
 class ExecutionObserver(Protocol):
@@ -384,6 +409,7 @@ class DecodingSession:
         self.prefill_seconds: Optional[float] = None
         self.decode_seconds = 0.0
         self._torch = torch
+        self._attached = False
 
     # -- public API --------------------------------------------------------------------------------------------------
 
@@ -417,6 +443,8 @@ class DecodingSession:
         if authorized is not self._fixture:
             raise SafetyGateError("the session's model is no longer the authorized fixture")
         torch = self._torch
+        if not self._prefilled and not self._attached:
+            self._attach()
         with torch.inference_mode():
             if not self._prefilled:
                 self._prefill()
@@ -467,22 +495,51 @@ class DecodingSession:
         summary = SessionSummary(self.session_id, status, self.completed_forwards, tuple(self.failures),
                                  tuple(self.secondary_errors))
         close = getattr(self.observer, "close", None)
+        close_failed = False
         if close is not None:
             try:
                 close(summary)
             except Exception as exc:  # noqa: BLE001 - reported, never hides the original failure
+                close_failed = True
                 msg = f"observer close failed: {type(exc).__name__}: {exc}"[:2000]
                 self.secondary_errors.append(msg)
                 if status == "completed":
                     for row in self._rows:
-                        if row.outcome is not None and row.outcome.observation == "complete":
+                        if row.outcome is not None and row.outcome.observation in ("complete", "isolated_failure"):
                             row.outcome.observation = "failed"
                             row.outcome.failure_origin = "observer_close"
                 summary = SessionSummary(self.session_id, status, self.completed_forwards, tuple(self.failures),
                                          tuple(self.secondary_errors))
+        self._refresh_observation(close_failed)
         self.status = "closed" if status == "completed" else "failed"
         self._summary = summary
+        self._attach_captures()
         return summary
+
+    def _refresh_observation(self, close_failed: bool) -> None:
+        """M4: the final per-sequence observation outcome reported by an observer that tracks it (after its close;
+        a close failure can only downgrade an outcome to ``failed``, never upgrade one)."""
+        report = getattr(self.observer, "sequence_observation", None)
+        if report is None:
+            return
+        for row in self._rows:
+            o = row.outcome
+            if o is None or o.termination == "error":
+                continue
+            new = report(o.sequence_id)
+            if close_failed or o.observation == "failed":
+                new = "failed"
+            o.observation = new
+            if new == "failed" and o.failure_origin is None:
+                o.failure_origin = "observer_close"
+
+    def _attach_captures(self) -> None:
+        result = getattr(self.observer, "result", None)
+        if result is None or getattr(self.observer, "session_id", None) is None:
+            return
+        for row in self._rows:
+            if row.outcome is not None:
+                row.outcome.capture = result(row.request.sequence_id)
 
     # -- internals ---------------------------------------------------------------------------------------------------
 
@@ -515,6 +572,20 @@ class DecodingSession:
                     exc.add_note(msg)
         return failure
 
+    def _attach(self) -> None:
+        """M4: attach an observer that hooks the model (after authorization, before any forward)."""
+        self._attached = True
+        attach = getattr(self.observer, "attach", None)
+        if attach is None:
+            return
+        try:
+            attach(self.model, self.session_id)
+        except Exception as exc:
+            failure = ForwardFailure(f"{self.session_id}#attach", -1, "observer_attach",
+                                     f"{type(exc).__name__}: {exc}"[:2000], False)
+            self.failures.append(failure)
+            raise ObservationFailure(failure) from exc
+
     def _forward(self, ctx, **inputs):
         try:
             self.observer.before_forward(ctx)
@@ -525,6 +596,9 @@ class DecodingSession:
             raise
         try:
             out = self.model(**inputs, use_cache=True, logits_to_keep=1)
+        except ObserverHookError as exc:
+            failure = self._abort(ctx, "observer_hook", exc, False)
+            raise ObservationFailure(failure) from exc
         except BaseException as exc:
             self._abort(ctx, "model_forward", exc, False)
             raise
@@ -631,9 +705,18 @@ class DecodingSession:
         views = [final] if row.standard_view is None else [row.standard_view, final]
         row.outcome = self._outcome(row, termination, views)
 
+    def _observation(self, row: _Row, termination: str) -> str:
+        if isinstance(self.observer, NullObserver):
+            return "not_observed"
+        if termination == "error":
+            return "failed"
+        report = getattr(self.observer, "sequence_observation", None)
+        return report(row.request.sequence_id) if report is not None else "complete"
+
     def _outcome(self, row: _Row, termination: str, views: list, *, error: Optional[str] = None,
                  failure: Optional[str] = None, origin: Optional[str] = None) -> SequenceOutcome:
         req = row.request
+        failed = termination == "error"
         return SequenceOutcome(
             sequence_id=req.sequence_id, assignment_id=req.assignment_id, prompt_token_ids=req.prompt_token_ids,
             generated_token_ids=list(row.tokens) if termination != "error" else [], termination=termination,
@@ -643,9 +726,10 @@ class DecodingSession:
             prefill_forwards=1 if self._prefilled else 0, decode_forwards=row.decode_forwards,
             padding_columns=row.padding, inactive_row_forwards=0, prefill_seconds=self.prefill_seconds,
             decode_seconds=self.decode_seconds, error=error, failure_reason=failure, session_id=self.session_id,
-            observation=("not_observed" if isinstance(self.observer, NullObserver)
-                         else "failed" if termination == "error" else "complete"),
-            failure_origin=origin)
+            observation=self._observation(row, termination), failure_origin=origin,
+            emitted_before_failure=len(row.tokens) if failed else None,
+            processed_before_failure=row.processed if failed else None,
+            partial_generated_token_ids=list(row.tokens) if failed else [])
 
     def _compact(self, keep: list[int]) -> None:
         torch = self._torch
@@ -671,7 +755,7 @@ class TransformersExecutor:
 
     def __init__(self, model: Any, tokenizer: Any, *, batch_size: int = 1, precision: str,
                  observer_factory: Optional[Any] = None, model_id: str, model_revision: Optional[str],
-                 tokenizer_revision: Optional[str]):
+                 tokenizer_revision: Optional[str], capture: Optional[Any] = None):
         if tokenizer.pad_token_id is None:
             raise ConfigError("tokenizer has no pad_token_id")
         if batch_size < 1:
@@ -691,6 +775,61 @@ class TransformersExecutor:
         self.device = str(next(model.parameters()).device)
         self.attn_implementation = getattr(getattr(model, "config", None), "_attn_implementation", None)
         self.dtype = str(next(model.parameters()).dtype).replace("torch.", "")
+        # M4: original activation capture (activations.capture.CaptureConfig). One bounded in-process sink is shared
+        # by every session of this executor, so the executor's total captured data is bounded. M4.1 C2: the config
+        # is an immutable snapshot bound here (read-only accessors below); the plan is re-derived and compared before
+        # every session, so no later change can reach a model forward. M4.1 C6: the limits of the sink actually
+        # constructed are part of the execution identity.
+        self._capture = None
+        self._capture_plan: Optional[str] = None
+        self._capture_sink = None
+        self.capture_measurements: list[dict] = []
+        if capture is not None:
+            from ..activations.capture import BoundedCaptureSink, CaptureConfig
+
+            if not isinstance(capture, CaptureConfig):
+                raise ConfigError(f"capture must be a CaptureConfig, not {type(capture).__name__}")
+            if observer_factory is not None:
+                raise ConfigError("an executor runs either the original-activation capture or a generic observer")
+            cfg = model.config
+            self._capture = capture
+            self._capture_plan = capture.plan_sha256(int(cfg.num_hidden_layers), int(cfg.hidden_size))
+            self._capture_sink = BoundedCaptureSink(max_vectors=capture.max_vectors, max_bytes=capture.max_bytes)
+
+    @property
+    def capture(self):
+        return self._capture
+
+    @property
+    def capture_plan_sha256(self) -> Optional[str]:
+        return self._capture_plan
+
+    @property
+    def capture_policy_id(self) -> Optional[str]:
+        return None if self._capture is None else self._capture.policy_id
+
+    @property
+    def capture_sink(self):
+        return self._capture_sink
+
+    @property
+    def capture_sink_limits(self) -> Optional[dict]:
+        """Limits of the sink actually used (not merely requested)."""
+        sink = self._capture_sink
+        return None if sink is None else {"max_vectors": sink.max_vectors, "max_bytes": sink.max_bytes}
+
+    def check_capture_binding(self) -> None:
+        """Re-derive the effective capture plan and sink limits and refuse before any model forward if they differ
+        from what was bound at construction (defense in depth; the configuration is immutable)."""
+        if self._capture is None:
+            return
+        cfg = self.model.config
+        plan = self._capture.plan_sha256(int(cfg.num_hidden_layers), int(cfg.hidden_size))
+        if plan != self._capture_plan:
+            raise SafetyGateError("the effective capture plan differs from the plan bound before execution (D-213)")
+        if (self._capture_sink.max_vectors, self._capture_sink.max_bytes) != (self._capture.max_vectors,
+                                                                            self._capture.max_bytes):
+            raise SafetyGateError("the capture sink limits differ from the bound capture configuration")
 
     def authorize(self) -> None:
         authorize_offline_model(self.model)
@@ -700,6 +839,12 @@ class TransformersExecutor:
         for start in range(0, len(requests), self.batch_size):
             chunk = list(requests[start:start + self.batch_size])
             observer = self.observer_factory() if self.observer_factory else None
+            if self._capture is not None:
+                from ..activations.capture import OriginalActivationCapture
+
+                self.check_capture_binding()      # raises before the session exists: no forward runs
+                observer = OriginalActivationCapture(self._capture, sink=self._capture_sink,
+                                                     expected_plan_sha256=self._capture_plan)
             session = DecodingSession(self.model, chunk, eos_token_ids=self.eos_ids,
                                       pad_token_id=self.tokenizer.pad_token_id, observer=observer)
             try:
@@ -708,6 +853,8 @@ class TransformersExecutor:
                 session.fail(exc)
             finally:
                 session.close()       # observer cleanup on success, failure and interruption alike
+            if self._capture is not None:
+                self.capture_measurements.append({"session_id": session.session_id, **observer.measurements()})
             out.extend(session.outcomes())
         return out
 

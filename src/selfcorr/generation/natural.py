@@ -51,6 +51,23 @@ predetermined execution, completion and integrity conditions; independent of ans
 labels, length or classifier performance (D-195). A generation whose observation failed (D-198) is recorded
 ``completed`` with acceptance ``not_decided`` and is neither accepted nor regenerated (capture-failure policy: M4).
 
+M4 (D-208 to D-218): original activation capture and independent generation acceptance
+--------------------------------------------------------------------------------------
+With an executor that captures (``TransformersExecutor(capture=...)``), the declared capture plan is part of the
+execution identity and of every attempt record, and a completed generation publishes, in order: trace (lists its
+capture manifest and states the capture outcome) -> capture manifest (``captures/<cap_...>.json``: policy-relative
+coverage, missing coordinates, failure evidence) -> completion record v2 (binds the trace digest AND the manifest
+digest, the observation outcome and the capture status) -> unified acceptance -> marker -> ``completed`` record.
+
+D-208 refines the D-198 M3.1 behaviour: a completed, compliant, integrity-validated generation whose observation
+outcome is ``isolated_failure`` (only explicitly classified capture-only failures that left every model forward
+completed, D-209) IS accepted - it consumes the question's natural generation and keeps its incomplete/failed
+capture status; nothing is regenerated. An observation outcome ``failed`` (unclassified: generation integrity not
+established) keeps the M3.1 behaviour: ``completed`` + ``not_decided``, preserved, never accepted automatically,
+never regenerated. A version-1 completion record (M3.1) is never reinterpreted as an isolated failure. Capture
+failures before a completed generation stay ``failed_technical(capture_failure)`` and are never retried
+automatically (D-211). Activation tensors are held in process memory only (D-212); the store records evidence.
+
 Publication guarantees (C6): immutable records are published by ``os.link`` of a fully written, fsynced temporary
 file (atomic visibility, exclusive creation). Where hard links are unavailable publication fails closed - there is no
 weaker fallback. Guarantee scope: atomic visibility to concurrent readers and process-crash recovery on one local
@@ -72,6 +89,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
+from ..contracts.capture import (ISOLATED_FAILURE_RULES, CaptureManifest, TRACE_CAPTURE_STATE, capture_manifest_id,
+                                 check_manifest_against_attempt, check_manifest_against_trace,
+                                 failure_forward_problems, forward_session)
 from ..contracts.collection import (AttemptAcceptance, CollectionAssignment, ExecutionRecord, GenerationAttempt,
                                     RetryDeclaration, TechnicalFailure, check_attempt_history,
                                     check_protocol_release_binding, check_single_accepted_generation,
@@ -98,6 +118,11 @@ _COMPLETION_KEYS = {"kind", "version", "protocol_id", "canonical_question_id", "
                     "attempt_number", "trace_id", "trace_sha256", "emitted_generated_tokens",
                     "processed_generated_tokens", "termination", "prompt_token_sha256", "generated_token_sha256",
                     "observation", "observation_failure_origin", "run_id", "batch_id", "session_id"}
+# M4 completion record v2: also binds the capture manifest (digest of its published bytes) and the capture outcome.
+_COMPLETION_KEYS_V2 = _COMPLETION_KEYS | {"capture_plan_sha256", "capture_manifest_id", "capture_manifest_sha256",
+                                         "capture_status"}
+_OBSERVATION = {1: ("not_observed", "complete", "failed"),
+                2: ("not_observed", "complete", "isolated_failure", "failed")}
 
 
 class StoreIntegrityError(SafetyGateError):
@@ -438,6 +463,29 @@ class NaturalCollectionStore:
         _check_completion_shape(rec, attempt_id)
         return rec, hashlib.sha256(data).hexdigest()
 
+    # capture manifests (immutable JSON evidence; the tensors themselves are never stored here, D-212)
+    def capture_path(self, manifest_id: str) -> Path:
+        return self._p("captures", f"{manifest_id}.json")
+
+    def publish_capture_manifest(self, m: CaptureManifest) -> str:
+        payload = _bytes(m.to_dict())
+        if not create_exclusive(self.capture_path(m.capture_manifest_id), m.to_dict()):
+            raise StoreIntegrityError(f"{m.capture_manifest_id} exists: a capture manifest is published once")
+        return hashlib.sha256(payload).hexdigest()
+
+    def read_capture_manifest(self, manifest_id: str) -> Optional[tuple[CaptureManifest, str]]:
+        path = self.capture_path(manifest_id)
+        if not path.exists():
+            return None
+        data = path.read_bytes()
+        try:
+            m = CaptureManifest.from_dict(json.loads(data.decode("utf-8")))
+        except (ValueError, SchemaError) as exc:
+            raise StoreIntegrityError(f"{path}: unreadable capture manifest ({exc})") from None
+        if m.capture_manifest_id != manifest_id:
+            raise StoreIntegrityError(f"{path}: file name and manifest id disagree")
+        return m, hashlib.sha256(data).hexdigest()
+
     # acceptance markers (validated, never trusted by existence)
     def marker_path(self, protocol_id: str, cq: str) -> Path:
         return self._p("accepted", f"{self.acceptance_key(protocol_id, cq)}.json")
@@ -519,10 +567,19 @@ class NaturalCollectionStore:
 
 
 def _check_completion_shape(rec: Any, attempt_id: str) -> None:
-    if not isinstance(rec, dict) or set(rec) != _COMPLETION_KEYS or rec.get("kind") != "natural_generation_completion" \
-            or rec.get("version") != 1 or rec.get("attempt_id") != attempt_id or \
-            rec.get("observation") not in ("not_observed", "complete", "failed"):
+    """Version 1 (M3.1) and version 2 (M4: capture binding) completion records; each with its exact key set."""
+    version = rec.get("version") if isinstance(rec, dict) else None
+    keys = {1: _COMPLETION_KEYS, 2: _COMPLETION_KEYS_V2}.get(version)
+    if keys is None or set(rec) != keys or rec.get("kind") != "natural_generation_completion" or \
+            rec.get("attempt_id") != attempt_id or rec.get("observation") not in _OBSERVATION[version]:
         raise StoreIntegrityError(f"{attempt_id}: malformed completion record")
+    if version == 2:
+        # a v2 record always binds the plan; the manifest (id, digest, status together) may be absent only when the
+        # observation failed so that no consistent manifest could be built (M4.1: previously this raised and
+        # crashed the collection instead of preserving the completed generation as unresolved)
+        binding = (rec["capture_manifest_id"], rec["capture_manifest_sha256"], rec["capture_status"])
+        if rec["capture_plan_sha256"] is None or (None in binding and binding != (None, None, None)) or                 (binding == (None, None, None) and rec["observation"] != "failed"):
+            raise StoreIntegrityError(f"{attempt_id}: malformed completion record (capture binding)")
 
 
 # -- the collection environment ----------------------------------------------------------------------------------------
@@ -555,7 +612,20 @@ class CollectionEnvironment:
                 "precision": ex.precision, "device": ex.device, "batch_size": ex.batch_size,
                 "attn_implementation": ex.attn_implementation, "eos_token_ids": sorted(int(t) for t in ex.eos_ids),
                 "config_sha256": self.config_sha256, "namespace": self.provenance.namespace,
-                "synthetic": self.provenance.synthetic}
+                "synthetic": self.provenance.synthetic, **_capture_identity(ex)}
+
+
+def _capture_identity(ex) -> dict:
+    """M4: the declared capture plan is part of the execution identity (absent - not None - without capture, so
+    M3 identities are unchanged). M4.1 C6: so are the limits of the sink actually constructed - they determine when
+    capacity failures occur and hence the missingness mechanism. The plan digest stays policy-specific; the resource
+    limits are bound separately, never folded into it."""
+    plan = getattr(ex, "capture_plan_sha256", None)
+    if plan is None:
+        return {}
+    limits = ex.capture_sink_limits
+    return {"capture_plan_sha256": plan, "capture_policy_id": ex.capture_policy_id,
+            "capture_sink_max_vectors": limits["max_vectors"], "capture_sink_max_bytes": limits["max_bytes"]}
 
 
 def _check_environment(env: CollectionEnvironment, store: NaturalCollectionStore) -> None:
@@ -585,6 +655,13 @@ def _check_environment(env: CollectionEnvironment, store: NaturalCollectionStore
         problems.append("prompt template digest differs from the generation policy")
     if env.provenance.namespace != "test" or not env.provenance.synthetic:
         problems.append("M3 writes only synthetic test-namespace collection records")
+    capturing = getattr(ex, "capture_plan_sha256", None) is not None
+    if capturing and not isinstance(ex, TransformersExecutor):
+        problems.append("original activation capture runs only in the Transformers engine")
+    if pol.capture_policy_id != (ex.capture_policy_id if capturing else None):
+        problems.append(f"generation policy declares capture policy {pol.capture_policy_id!r} but the executor "
+                        f"captures {getattr(ex, 'capture_policy_id', None) if capturing else None!r} (the capture "
+                        "plan is fixed before execution, D-213)")
     if problems:
         raise SafetyGateError("collection environment refused:\n  - " + "\n  - ".join(problems))
 
@@ -625,6 +702,10 @@ def _attempt(env: CollectionEnvironment, a: CollectionAssignment, n: int, status
         retry = RetryDeclaration(previous_attempt_id=previous.attempt_id, reason=previous.failure,
                                  retry_policy_id=_retry_policy_id(a))
     pol = a.generation_policy
+    plan = getattr(env.executor, "capture_plan_sha256", None)
+    if plan is not None:
+        fields.setdefault("capture_policy_id", env.executor.capture_policy_id)
+        fields.setdefault("capture_plan_sha256", plan)
     return GenerationAttempt(attempt_id=generation_attempt_id(a.assignment_id, n), assignment_id=a.assignment_id,
                              canonical_question_id=a.canonical_question_id, attempt_number=n, retry=retry,
                              model_revision=pol.model_revision, tokenizer_revision=pol.tokenizer_revision,
@@ -651,7 +732,8 @@ def _standard(pol) -> int:
 
 
 def build_trace(env: CollectionEnvironment, a: CollectionAssignment, att: GenerationAttempt,
-                outcome: SequenceOutcome, prompt_text: str) -> ReasoningTrace:
+                outcome: SequenceOutcome, prompt_text: str,
+                capture: Optional[CaptureManifest] = None, capture_unknown: bool = False) -> ReasoningTrace:
     pol, ex = a.generation_policy, env.executor
     q = env.pool.question(a.canonical_question_id)
     n, processed = outcome.emitted_generated_tokens, outcome.processed_generated_tokens
@@ -678,7 +760,10 @@ def build_trace(env: CollectionEnvironment, a: CollectionAssignment, att: Genera
         library_versions=dict(env.library_versions or {}),
         synthetic_fixture_id="m3-scripted" if ex.backend == "scripted_fixture" else None,
         processed_generated_tokens=processed, terminal_token=terminal, views=_trace_views(outcome.views),
-        activation_capture="not_captured", provenance=env.provenance)
+        activation_capture=("unknown" if capture_unknown else "not_captured" if capture is None
+                            else TRACE_CAPTURE_STATE[capture.capture_status]),
+        capture_manifest_ids=[capture.capture_manifest_id] if capture is not None else [],
+        provenance=env.provenance)
 
 
 # -- unified acceptance validation (C4) -------------------------------------------------------------------------------
@@ -770,9 +855,13 @@ def check_generation_acceptance(store: NaturalCollectionStore, a: CollectionAssi
     need((comp["protocol_id"], comp["canonical_question_id"], comp["assignment_id"], comp["attempt_number"],
           comp["trace_id"]) == (proto.protocol_id, a.canonical_question_id, a.assignment_id, att.attempt_number, tid),
          "completion record names another protocol, question, assignment, attempt or trace")
-    need(comp["observation"] in ("not_observed", "complete"),
-         f"observation {comp['observation']} ({comp['observation_failure_origin']}): a failed observation is not an "
-         "accepted generation (capture-failure policy deferred to M4, D-198)")
+    # D-208: an established isolated capture-only failure does not block acceptance; an unclassified observation
+    # failure (generation integrity not established) does, and a v1 (M3.1) record is never reinterpreted
+    acceptable = ("not_observed", "complete") if comp["version"] == 1 else ("not_observed", "complete",
+                                                                            "isolated_failure")
+    need(comp["observation"] in acceptable,
+         f"observation {comp['observation']} ({comp['observation_failure_origin']}): generation integrity is not "
+         "established by an unclassified observation failure; preserved, never accepted automatically (D-208)")
     path = store.trace_path(attempt_id)
     if not path.exists():
         raise AcceptanceError(attempt_id, problems + ["trace artifact missing"])
@@ -852,6 +941,7 @@ def check_generation_acceptance(store: NaturalCollectionStore, a: CollectionAssi
         need((att.termination, att.emitted_generated_tokens, att.processed_generated_tokens, att.trace_id) ==
              (trace.termination, n, trace.processed_generated_tokens, tid), "completed record differs from the trace")
         need(att.execution.extra.get("trace_sha256") == comp["trace_sha256"], "completed record digest differs")
+    _check_capture_evidence(store, ident, comp, trace, att, planned, need)
     if marker is not None:
         need((marker["assignment_id"], marker["attempt_id"], marker["trace_id"], marker["trace_sha256"],
               marker["completion_sha256"]) == (a.assignment_id, attempt_id, tid, comp["trace_sha256"], comp_sha),
@@ -859,6 +949,84 @@ def check_generation_acceptance(store: NaturalCollectionStore, a: CollectionAssi
     if problems:
         raise AcceptanceError(attempt_id, problems)
     return AcceptanceEvidence(trace, comp["trace_sha256"], comp, comp_sha, att)
+
+
+def _check_capture_evidence(store: NaturalCollectionStore, ident: dict, comp: dict, trace: ReasoningTrace,
+                            att: GenerationAttempt, planned: Optional[GenerationAttempt], need) -> None:
+    """Capture part of the unified validator (M4): the declared plan, the published manifest bytes against the
+    completion digest, the manifest against the trace and attempt, and the observation outcome against the
+    manifest's coverage and failure evidence. Capture completeness is checked for consistency only: an incomplete
+    or failed capture does not block acceptance (D-208), and nothing here establishes storage or eligibility."""
+    plan = ident.get("capture_plan_sha256")
+    v2 = comp["version"] == 2
+    if plan is None:
+        need(trace.activation_capture == "not_captured" and not trace.capture_manifest_ids,
+             "trace claims a capture the execution identity did not declare")
+        need(not v2 or (comp["capture_manifest_id"] is None and comp["capture_status"] is None),
+             "completion binds a capture the execution identity did not declare")
+        need(comp["observation"] != "isolated_failure", "isolated capture failure without a declared capture")
+        return
+    if not v2:
+        need(False, "a capturing execution needs a version-2 completion record binding its capture manifest")
+        return
+    need(comp["capture_plan_sha256"] == plan, "completion capture plan differs from the execution identity")
+    for rec in [r for r in (planned, att) if r is not None]:
+        need((rec.capture_plan_sha256, rec.capture_policy_id) == (plan, ident.get("capture_policy_id")),
+             f"{rec.status} record: capture plan differs from the plan declared before execution")
+    cid = capture_manifest_id(trace.trace_id, att.attempt_id, "original_generation", "natural", None, None, plan)
+    if comp["observation"] == "failed" and comp["capture_manifest_id"] is None:
+        return                                     # capture evidence unusable: already a blocking problem above
+    need(comp["capture_manifest_id"] == cid, "completion names another capture manifest")
+    try:
+        pair = store.read_capture_manifest(cid)
+    except StoreIntegrityError as exc:
+        need(False, str(exc))
+        return
+    if pair is None:
+        need(False, "capture manifest missing")
+        return
+    m, sha = pair
+    need(sha == comp["capture_manifest_sha256"], f"capture manifest bytes ({sha[:12]}) differ from the "
+                                                 f"authoritative completion digest")
+    need(m.capture_status == comp["capture_status"], "completion capture status differs from the manifest")
+    need(m.details.get("observation") == comp["observation"], "manifest observation differs from the completion")
+    try:
+        check_manifest_against_trace(m, trace)
+        if att.status == "completed":
+            check_manifest_against_attempt(m, att)
+    except SchemaError as exc:
+        need(False, f"capture manifest: {exc}")
+    # M4.1 C6: the manifest records the limits of the sink that actually ran; they must be the bound ones
+    bounds = m.details.get("sink_bounds")
+    need(bounds == {"max_vectors": ident.get("capture_sink_max_vectors"),
+                    "max_bytes": ident.get("capture_sink_max_bytes")},
+         f"capture sink limits {bounds} differ from the execution identity")
+    # M4.1 C4: the recorded evidence must itself establish the outcome - never a self-declared flag
+    session = m.details.get("session_id")
+    need(session is not None and session == comp.get("session_id"),
+         "capture manifest session differs from the completion's session")
+    for i, f in enumerate(m.observation_failures):
+        if f.forward_id is not None:
+            need(forward_session(f.forward_id) == session,
+                 f"observation failure {i} names a forward of another session")
+    for problem in failure_forward_problems(m):
+        need(False, f"capture failure attribution: {problem}")
+    unexplained = sorted({c.layer for c in m.layers for f in c.failures if f.observation_failure is None})
+    obs = comp["observation"]
+    if obs == "complete":
+        need(m.capture_status in ("complete", "not_applicable") and not m.observation_failures,
+             "a complete observation needs complete policy-relative coverage and no recorded failure")
+    elif obs == "isolated_failure":
+        need(bool(m.observation_failures) and
+             all(f.classification == "isolated_capture_only" and f.reason in ISOLATED_FAILURE_RULES and
+                 f.stage in ISOLATED_FAILURE_RULES[f.reason][0] and f.model_forward_completed is True
+                 for f in m.observation_failures),
+             "an isolated capture failure is established only by failures the shared isolation rules classify as "
+             "capture-only, with every model forward completed (D-209, M4.1 C4)")
+    elif obs == "not_observed":
+        need(False, "a capturing execution reported no observation")
+    need(not unexplained or obs == "failed",
+         f"missing coordinates without attributed failure evidence at layers {unexplained}")
 
 
 # -- compute accounting (D-205) -----------------------------------------------------------------------------------------
@@ -918,11 +1086,15 @@ class CollectionReport:
     resumed: bool
     run_id: str = ""
     unresolved: list[str] = field(default_factory=list)          # completed/uncertain evidence awaiting the owner
-    deferred_capture: list[str] = field(default_factory=list)    # observation failed; policy deferred (D-198)
+    deferred_capture: list[str] = field(default_factory=list)    # unclassified observation failure (D-198/D-208)
     batches: list[list[str]] = field(default_factory=list)
+    # M4: accepted generations whose capture is not complete (isolated capture-only failure; D-208), and the
+    # in-process capture results of this invocation (activations.capture.SequenceCapture; never serialized, D-212)
+    accepted_capture_incomplete: list[str] = field(default_factory=list)
+    captures: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return dict(self.__dict__)
+        return {k: v for k, v in self.__dict__.items() if k != "captures"}
 
 
 def _previous(store: NaturalCollectionStore, a: CollectionAssignment, att: GenerationAttempt):
@@ -939,7 +1111,17 @@ def _fail(store, env, a, att: GenerationAttempt, reason: str, detail: str, extra
 
 
 def _completion_record(a, att, trace, sha, *, observation: str, origin: Optional[str], run_id: Optional[str],
-                       batch_id: Optional[str], session_id: Optional[str]) -> dict:
+                       batch_id: Optional[str], session_id: Optional[str], capture: Optional[dict] = None) -> dict:
+    """Version 1 without capture (M3.1 record, unchanged); version 2 when the execution captures (M4)."""
+    rec = _completion_v1(a, att, trace, sha, observation=observation, origin=origin, run_id=run_id,
+                         batch_id=batch_id, session_id=session_id)
+    if capture is not None:
+        rec.update(version=2, **capture)
+    return rec
+
+
+def _completion_v1(a, att, trace, sha, *, observation: str, origin: Optional[str], run_id: Optional[str],
+                   batch_id: Optional[str], session_id: Optional[str]) -> dict:
     return {"kind": "natural_generation_completion", "version": 1, "protocol_id": a.protocol_id,
             "canonical_question_id": a.canonical_question_id, "assignment_id": a.assignment_id,
             "attempt_id": att.attempt_id, "attempt_number": att.attempt_number, "trace_id": trace.trace_id,
@@ -954,6 +1136,8 @@ def _complete_record(env, store, a, att, ev_trace, comp: dict, accepted: bool,
                      outcome: Optional[SequenceOutcome]) -> GenerationAttempt:
     extra = {"trace_sha256": comp["trace_sha256"], "run_id": comp["run_id"], "batch_id": comp["batch_id"],
              "observation": comp["observation"]}
+    if comp["version"] == 2 and comp["capture_manifest_id"] is not None:
+        extra.update(capture_status=comp["capture_status"], capture_manifest_sha256=comp["capture_manifest_sha256"])
     if outcome is not None:
         extra.update(padding_columns=outcome.padding_columns, decode_forwards=outcome.decode_forwards,
                      prefill_forwards=outcome.prefill_forwards, rng_draws=outcome.rng_draws,
@@ -966,7 +1150,7 @@ def _complete_record(env, store, a, att, ev_trace, comp: dict, accepted: bool,
                                          batch_size=outcome.batch_size if outcome else None, extra=extra),
                     termination=ev_trace.termination, emitted_generated_tokens=ev_trace.generation_length,
                     processed_generated_tokens=ev_trace.processed_generated_tokens, trace_id=ev_trace.trace_id,
-                    acceptance=acceptance)
+                    acceptance=acceptance, capture_manifest_ids=list(ev_trace.capture_manifest_ids))
     store.put_attempt(done)
     return done
 
@@ -1014,7 +1198,8 @@ def recover(store: NaturalCollectionStore, env: CollectionEnvironment, a: Collec
             raise StoreIntegrityError(f"{last.attempt_id}: accepted record without a valid acceptance marker")
         comp = store.read_completion(last.attempt_id)
         if comp is not None and comp[0]["observation"] == "failed":
-            return f"deferred: {last.attempt_id}: generation completed, observation failed (D-198)"
+            return (f"deferred: {last.attempt_id}: generation completed, unclassified observation failure "
+                    "(generation integrity not established; D-198, D-208)")
         raise StoreIntegrityError(f"{last.attempt_id}: completed without acceptance or a deferral reason")
     # running (dispatched)
     try:
@@ -1031,7 +1216,8 @@ def recover(store: NaturalCollectionStore, env: CollectionEnvironment, a: Collec
             except (OSError, ValueError, SchemaError, StoreIntegrityError):
                 return f"unresolved: {last.attempt_id}: completion evidence and trace disagree"
             _complete_record(env, store, a, last, ev_trace, comp[0], False, None)
-            return f"deferred: {last.attempt_id}: generation completed, observation failed (D-198)"
+            return (f"deferred: {last.attempt_id}: generation completed, unclassified observation failure "
+                    "(generation integrity not established; D-198, D-208)")
         try:
             _accept(store, env, a, last, None)
         except AcceptanceError as exc:
@@ -1044,6 +1230,79 @@ def recover(store: NaturalCollectionStore, env: CollectionEnvironment, a: Collec
           "dispatched to execution; interrupted before an outcome was recorded (physical execution start not "
           "established)", {"execution_start": "uncertain", "failure_origin": "execution"})
     return f"{last.attempt_id}: dispatched, interrupted; failed_technical(process_interrupted, start uncertain)"
+
+
+def _capture_manifest(env, a: CollectionAssignment, att: GenerationAttempt,
+                      o: SequenceOutcome) -> tuple[Optional[CaptureManifest], str, Optional[str]]:
+    """Build and validate the capture manifest of a completed generation. Returns (manifest, observation outcome,
+    problem). The expected set comes from the declared policy and the engine's accounting, never from what was
+    observed. An inconsistent capture (integrity validation fails, or a 'complete' observation with unexplained
+    missing coordinates) is an unclassified observation failure: the generation is preserved and not accepted."""
+    ex = env.executor
+    if getattr(ex, "capture_plan_sha256", None) is None:
+        return None, o.observation, None
+    from ..activations.capture import CaptureIntegrityError, build_capture_manifest, validate_capture
+
+    if o.capture is None:
+        return None, "failed", "no capture result for a capturing execution"
+    if o.capture.plan_sha256 != ex.capture_plan_sha256:
+        return None, "failed", "capture executed another plan"
+    pol = a.generation_policy
+    try:
+        m = build_capture_manifest(o.capture, attempt_id=att.attempt_id, model_id=pol.model_id,
+                                   model_revision=pol.model_revision, tokenizer_revision=pol.tokenizer_revision,
+                                   prompt_token_count=len(o.prompt_token_ids), emitted=o.emitted_generated_tokens,
+                                   processed=o.processed_generated_tokens, views=o.views, provenance=env.provenance)
+        validate_capture(o.capture, m, assignment_id=a.assignment_id)
+    except (CaptureIntegrityError, SchemaError, ValueError) as exc:
+        return None, "failed", f"capture integrity: {str(exc)[:500]}"
+    observation = o.observation
+    if observation == "complete" and (m.capture_status not in ("complete", "not_applicable") or
+                                      m.observation_failures):
+        observation = "failed"
+    if m.details.get("observation") != observation:
+        m = CaptureManifest.model_validate({**m.to_dict(), "details": {**m.details, "observation": observation}})
+    return m, observation, None
+
+
+def _first_failure_origin(o: SequenceOutcome) -> Optional[str]:
+    if o.capture is None or not o.capture.failures:
+        return None
+    stage = o.capture.failures[0]["stage"]
+    return {"hook": "observer_hook", "after_forward": "observer_after_forward", "finalization":
+            "observer_after_forward", "before_forward": "observer_before_forward", "cleanup": "observer_close",
+            "attach": "observer_attach", "model_forward": "model_forward"}.get(stage)
+
+
+def _failure_evidence(o: Optional[SequenceOutcome]) -> dict:
+    """Failure evidence kept in a failed attempt record (D-214): partial counts and exact partial ids (never a
+    completed generation or a trace) and the capture evidence of the interrupted execution."""
+    if o is None:
+        return {}
+    out: dict = {}
+    if o.emitted_before_failure is not None:
+        out["partial_generation"] = {"emitted_before_failure": o.emitted_before_failure,
+                                     "processed_before_failure": o.processed_before_failure,
+                                     "generated_token_ids": list(o.partial_generated_token_ids),
+                                     "note": "interrupted execution; not a completed generation"}
+    if o.capture is not None:
+        out["capture_evidence"] = o.capture.evidence()
+    return out
+
+
+def capture_measurements(env, batch_id: str, sessions: Sequence[dict]) -> list:
+    """Measured capture overhead of one physical batch (hook + finalization wall time, shared by the batch; D-205)
+    and in-process sink consumption. Never divided into per-question costs."""
+    if not sessions:
+        return []
+    seconds = sum(s["hook_seconds"] + s["finalize_seconds"] for s in sessions)
+    held = max(s["sink_peak_bytes"] for s in sessions)
+    scope = (f"whole physical batch {batch_id}: capture hook + finalization time in "
+             f"{', '.join(s['session_id'] for s in sessions)}; one shared measurement")
+    return [_measure(env, "run", batch_id, "activation_capture_overhead", seconds, "seconds", scope,
+                     timing="perf_counter"),
+            _measure(env, "run", batch_id, "storage_consumption", float(held), "bytes",
+                     f"peak in-process capture sink bytes after batch {batch_id} (process memory, not durable)")]
 
 
 def _new_run_id() -> str:
@@ -1085,6 +1344,8 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
         deferred = [r for r in notes if r.startswith("deferred:")]
         queue: list[tuple[CollectionAssignment, int, Optional[GenerationAttempt], bool]] = []
         awaiting: list[str] = []
+        report_captures: dict = {}
+        report_captures_incomplete: list[str] = []
         blocked = {r.split(":")[1].strip() for r in unresolved + deferred}
         accepted = 0
         for a in stored:
@@ -1150,12 +1411,15 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
             batches.append([req.sequence_id for *_, req, _t, _w in prepared])
             if budget is not None:
                 budget -= len(prepared)
+            cm_before = len(getattr(ex, "capture_measurements", []))
             try:
                 outcomes = {o.sequence_id: o for o in ex.execute([p[4] for p in prepared])}
                 batch_error = None
             except Exception as exc:  # noqa: BLE001 - the whole physical batch failed; later batches are unaffected
                 outcomes, batch_error = {}, exc
             for o in batch_measurements(env, batch_id, list(outcomes.values())) if outcomes else []:
+                store.put_measurement(o)
+            for o in capture_measurements(env, batch_id, getattr(ex, "capture_measurements", [])[cm_before:]):
                 store.put_measurement(o)
             for sid, (a, r, text) in running.items():
                 o = outcomes.get(sid)
@@ -1167,7 +1431,10 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
                     failed = _fail(store, env, a, r, reason, detail, {
                         "run_id": run_id, "batch_id": batch_id,
                         "failure_origin": (o.failure_origin if o else "execution"),
-                        "execution_start": "reported_by_executor" if o else "uncertain"})
+                        "execution_start": "reported_by_executor" if o else "uncertain",
+                        **_failure_evidence(o)})
+                    if o is not None and o.capture is not None:
+                        report_captures[r.attempt_id] = o.capture
                     if reason in NO_AUTOMATIC_RETRY:
                         awaiting.append(a.assignment_id)
                     elif _retry_allowed(a, store.history(a)):
@@ -1175,8 +1442,11 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
                     else:
                         awaiting.append(a.assignment_id)
                     continue
+                manifest, observation, cap_problem = _capture_manifest(env, a, r, o)
+                if o.capture is not None:
+                    report_captures[r.attempt_id] = o.capture
                 try:
-                    trace = build_trace(env, a, r, o, text)
+                    trace = build_trace(env, a, r, o, text, manifest, capture_unknown=cap_problem is not None)
                     sha = store.publish_trace(trace)
                 except PublicationUnsupported:
                     raise
@@ -1191,16 +1461,44 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
                     else:
                         awaiting.append(a.assignment_id)
                     continue
-                comp = _completion_record(a, r, trace, sha, observation=o.observation, origin=o.failure_origin,
-                                          run_id=run_id, batch_id=batch_id, session_id=o.session_id)
+                capture_binding = None
+                if getattr(ex, "capture_plan_sha256", None) is not None:
+                    try:
+                        msha = store.publish_capture_manifest(manifest) if manifest is not None else None
+                    except PublicationUnsupported:
+                        raise
+                    except (OSError, StoreIntegrityError) as exc:
+                        # the trace is published; without completion evidence the attempt stays unresolved
+                        # (preserved, never accepted, never regenerated; D-208, D-211)
+                        unresolved.append(f"unresolved: {r.attempt_id}: capture manifest publication failed ({exc})")
+                        continue
+                    capture_binding = {"capture_plan_sha256": ex.capture_plan_sha256,
+                                       "capture_manifest_id": manifest.capture_manifest_id if manifest else None,
+                                       "capture_manifest_sha256": msha,
+                                       "capture_status": manifest.capture_status if manifest else None}
+                origin = o.failure_origin or _first_failure_origin(o)
+                comp = _completion_record(a, r, trace, sha, observation=observation, origin=origin,
+                                          run_id=run_id, batch_id=batch_id, session_id=o.session_id,
+                                          capture=capture_binding)
                 store.publish_completion(comp)
-                if o.observation == "failed":            # D-198: generation preserved, not accepted, not retried
+                if observation == "failed":   # D-198/D-208: integrity not established: preserved, not accepted
                     done = _complete_record(env, store, a, r, trace, comp, False, o)
-                    deferred.append(f"deferred: {done.attempt_id}: generation completed, observation failed "
-                                    f"({o.failure_origin})")
+                    deferred.append(f"deferred: {done.attempt_id}: generation completed, unclassified observation "
+                                    f"failure ({origin}{'; ' + cap_problem if cap_problem else ''})")
                 else:
-                    _accept(store, env, a, r, o)
+                    try:
+                        _accept(store, env, a, r, o)
+                    except AcceptanceError as exc:
+                        # evidence that does not establish acceptance: preserved, unresolved (the same validator
+                        # runs at recovery, resume and audit); never accepted, never regenerated (D-208, D-211)
+                        unresolved.append(f"unresolved: {r.attempt_id}: completion evidence does not validate "
+                                          f"({exc.problems[0]})")
+                        continue
                     accepted += 1
+                    if manifest is not None and manifest.capture_status != "complete" and \
+                            observation == "isolated_failure":
+                        report_captures_incomplete.append(f"{r.attempt_id}: accepted; capture "
+                                                          f"{manifest.capture_status} (isolated capture-only failure)")
                 done = store.record(r.attempt_id, "completed")
                 for m in compute_measurements(env, done, o, batch_id):
                     store.put_measurement(m)
@@ -1208,7 +1506,7 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
                 queue.sort(key=lambda t: t[0].ordering.position)
         verify_store(store, env.pool, render=env.render)
         return CollectionReport(len(stored), accepted, sorted(set(awaiting)), executed, recovered, resumed, run_id,
-                                unresolved, deferred, batches)
+                                unresolved, deferred, batches, report_captures_incomplete, report_captures)
     finally:
         store.release()
 
@@ -1233,7 +1531,7 @@ def verify_store(store: NaturalCollectionStore, pool=None, *, render: Optional[C
     for a in assignments:
         check_attempt_history(a, by_assignment.get(a.assignment_id, []))
     check_single_accepted_generation(assignments, attempts)
-    accepted, digests, open_items = 0, [], []
+    accepted, digests, open_items, captures = 0, [], [], {}
     for a in assignments:
         marker = store.read_marker(a.protocol_id, a.canonical_question_id)
         acc = [x for x in by_assignment.get(a.assignment_id, []) if x.acceptance.status == "accepted"]
@@ -1242,7 +1540,10 @@ def verify_store(store: NaturalCollectionStore, pool=None, *, render: Optional[C
         if marker is not None:
             if marker["assignment_id"] != a.assignment_id:
                 raise StoreIntegrityError(f"{a.canonical_question_id}: marker names another assignment")
-            check_generation_acceptance(store, a, marker["attempt_id"], pool=pool, render=render, marker=marker)
+            ev = check_generation_acceptance(store, a, marker["attempt_id"], pool=pool, render=render, marker=marker)
+            if ev.completion["version"] == 2 and ev.completion["capture_manifest_id"] is not None:
+                captures[marker["attempt_id"]] = {"capture_status": ev.completion["capture_status"],
+                                                  "observation": ev.completion["observation"]}
             accepted += 1
             digests.append(marker["trace_sha256"])
             continue
@@ -1253,4 +1554,5 @@ def verify_store(store: NaturalCollectionStore, pool=None, *, render: Optional[C
     return {"protocol_id": proto.protocol_id, "storage_authority_id": store.authority.authority_id,
             "assignments": len(assignments), "attempts": len(attempts), "accepted": accepted,
             "unresolved_or_deferred": sorted(open_items), "uncommitted_temporaries": sorted(temporaries),
-            "runs": store.runs(), "pool_checked": pool is not None, "digest": content_digest(sorted(digests))}
+            "runs": store.runs(), "pool_checked": pool is not None, "digest": content_digest(sorted(digests)),
+            "accepted_captures": captures}

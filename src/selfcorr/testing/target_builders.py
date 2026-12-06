@@ -260,7 +260,7 @@ def policy(kind: str = "every_processed_token", *, purpose: str = "physical_capt
 def manifest(*, trace_id: str, attempt_id: Optional[str], pol: Optional[PositionPolicy] = None, prompt: int = 4,
              emitted: int = 100, processed: int = 99, num_layers: int = 4, hidden: int = 64,
              expected: Optional[PositionSet] = None, captured: Optional[dict[int, PositionSet]] = None,
-             failures: Optional[dict[int, list[tuple[PositionSet, str]]]] = None,
+             failures: Optional[dict[int, list[tuple]]] = None,     # (positions, reason[, failure index])
              exclusions: Optional[list[dict]] = None, origin: str = "original_generation",
              point: str = "natural", **over: Any) -> dict:
     pol = pol or policy()
@@ -275,7 +275,9 @@ def manifest(*, trace_id: str, attempt_id: Optional[str], pol: Optional[Position
                         "logical_positions": PositionSet.span(prompt + processed, prompt + emitted).model_dump()}]
                       if emitted > processed else [])
     cov = [LayerCoverage(layer=L, captured=captured[L],
-                         failures=[{"positions": p, "reason": r} for p, r in failures.get(L, [])]) for L in layers]
+                         failures=[{"positions": f[0], "reason": f[1],
+                                    "observation_failure": f[2] if len(f) > 2 else None}
+                                   for f in failures.get(L, [])]) for L in layers]
     context = over.get("intervention_context_id")
     index = over.get("capture_application_index")
     data = {"capture_manifest_id": capture_manifest_id(trace_id, attempt_id, origin, point, context, index, plan),

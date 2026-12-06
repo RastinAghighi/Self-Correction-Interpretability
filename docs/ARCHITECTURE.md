@@ -9,6 +9,36 @@
 > that mention slots, allocation priority, keep-one or the 80/10/10 split are historical. Read "Shared master
 > discovery pool (M2)" first.
 
+## M4 original activation capture (2026-12-05)
+
+Owner decisions D1-D7 (D-208, D-209, D-215, D-211, D-216, D-217, D-214) and engineering entries D-210, D-212, D-213,
+D-218; report in `docs/M4_ORIGINAL_ACTIVATION_CAPTURE_REPORT.md`. Offline, random-weight tiny CPU fixtures only.
+
+```
+TransformersExecutor(capture=CaptureConfig)          plan digest + policy id -> protocol-bound store identity (D-213)
+  └─ DecodingSession(observer=OriginalActivationCapture)   one observer per session, shared BoundedCaptureSink
+       attach   -> forward hooks on the actual decoder blocks (expected layers only); refused before any forward
+       before_forward(ForwardContext) -> forward map, prefix selection, sink.begin(transaction)
+       hook(layer L, output)          -> resid_post = decoder block output (pre final norm), owned CPU copies staged
+       after_forward                  -> every hooked layer fired exactly once -> commit (checksums re-verified);
+                                         otherwise unclassified decoder_invocation_anomaly -> interrupt (M4.1 C1)
+       abort_forward                  -> quarantine staged vectors, record failure (stage, scope, forward identity)
+       close                          -> remove hooks, close the session in the sink
+  SequenceOutcome.capture (SequenceCapture) -> build_capture_manifest -> validate_capture (forward map, coverage)
+natural.run_collection: manifest (v2) published before completion (v2: plan, manifest id+digest, capture status);
+  acceptance via check_generation_acceptance (D-202) + _check_capture_evidence (D-208): isolated capture-only failure
+  -> accepted with incomplete/failed capture; unclassified -> unresolved (after completion) or failed_technical
+  (before completion), never retried automatically (D-211); activations.missingness: per-attempt evidence (D-214)
+```
+
+* Tensors stay in process memory (bounded sink); durable records are evidence only. Transactional storage is M5.
+* M4.1 (D-219): `CaptureConfig` is an immutable snapshot re-validated before every session (C2); coordinates are
+  cross-checked for assignment, generated index, phase and cache column (C3); one shared isolation rule table
+  (`contracts.capture.ISOLATED_FAILURE_RULES`) and exact per-layer failure attribution govern runtime, contracts and
+  acceptance (C4); interrupted attempts keep per-layer evidence (C5); sink limits are in the execution identity (C6).
+* Detector, causal-step-boundary and explicit-position policies fail closed; pretrained models, GPU execution and
+  `original_activation_capture` readiness remain refused.
+
 ## M3.1 corrections to the generation boundary (2026-12-05)
 
 Owner decisions D1-D5 (D-194..D-198) and corrective entries D-199..D-205; report addendum in
@@ -228,7 +258,8 @@ M1.1 additions (D-161..D-166):
 | Operational and preserved into the target | tokenizer loader and parity checks, prompt rendering, `HFTransformersBackend` semantics, alignment, labels, human workflow, judge protocol, lifecycle, contracts v1/v2 |
 | Historical compatibility paths | `GenerationTrace` v1/v2 (readable unchanged) and `reasoning_trace.from_legacy_generation_trace` (unknown provenance stays unknown); `ActivationRecord` v1 (placeholder, never produced) |
 | Contract-only (incomplete) | all target contracts above, including the M1.1 lifecycle, derived-population, historical-claim and readiness corrections; cross-record validators exist but no runtime path calls them yet |
-| Not implemented | capture hooks (M4), storage engine (M5), eligibility/retention controllers and causal boundary detector (M6), read paths and instrumentation (M7) |
+| Offline fixture implementation (M4) | original activation capture hooks, bounded in-process sink, capture manifests v2 (tiny CPU fixtures only) |
+| Not implemented | storage engine (M5), eligibility/retention controllers and causal boundary detector (M6), read paths and instrumentation (M7) |
 | Scientifically blocked | every scientific operation (`contracts/operation_readiness.py`): no operation-specific evidence or authorization exists |
 
 Atomic changes still ahead (M0 §17.9): the slot/quota removal set (M2), the writer switch to `ReasoningTrace` with

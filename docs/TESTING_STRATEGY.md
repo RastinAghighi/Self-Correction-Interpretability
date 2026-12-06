@@ -165,6 +165,53 @@ the historical CLI `_backend` research branch and the `generate run/plan` comman
 refuses unregistered, relabelled and weight-changed models with zero forwards; the real vLLM engine is refused; the
 revised `DecodingSession`/`TransformersExecutor` stay fixture-only even for a model in the (M3-empty) research registry.
 
+## M4 original activation capture tests (2026-12-05)
+
+All on random-weight tiny CPU fixtures (`selfcorr.testing.capture_fixtures`); injected faults are marked INJECTED.
+
+* `tests/unit/test_m4_capture_runtime.py`: captured vectors equal an independent recorder's decoder-block outputs
+  bitwise and a cache-free `output_hidden_states` recompute numerically (last layer is pre-norm); position convention
+  and terminal exclusion; variable prompts, early termination and row compaction; 32-layer fixture; prompt capture and
+  padding exclusion; no-op parity (identical tokens/RNG with and without capture); immediate EOS (`not_applicable`, no
+  dtype); standard boundary; fixed interval (unselected vs missing); specialized layers; unexecutable policies; hook
+  removal.
+* `tests/unit/test_m4_capture_failures.py`: isolated failures (capacity, layer rejection, staged-data modification,
+  missing/duplicate hook firing) continue with identical generation; unclassified failures (attach, hook exception,
+  model forward, after-forward, cleanup, secondary abort errors) fail closed with origin and quarantine; tensor
+  ownership; integrity fault injection against `validate_capture` (layer, position, row, stale/foreign forward,
+  cross-attempt, dtype, shape, duplicate, missing, cross-trace, plan, padding, false completeness); post-norm
+  substitution detected only by the independent reference; unauthorized models refused at attach.
+* `tests/unit/test_m4_capture_contracts.py`: manifest/trace v1->v2 upgrades, dtype rules, failure records, trace
+  states, completion record v1/v2 shapes.
+* `tests/end_to_end/test_m4_capture_collection.py`: complete capture bound to trace/attempt/completion; isolated failure
+  accepted and never regenerated; unclassified failure before completion (failed_technical, no trace, no retry,
+  missingness evidence) and after completion (unresolved); recovery accepts with the same validator; evidence
+  tampering; historical v1 unresolved records not reinterpreted; plan binding; capture-disabled M3 behaviour; safety.
+
+No existing test was modified. Nothing here validates pretrained-model behaviour, GPU memory, throughput or storage.
+
+## M4.1 review-correction tests (2026-12-05)
+
+* `tests/unit/test_m4_1_corrections.py`: C1 duplicate and missing observer invocation, an actual decoder block skipped
+  or executed twice while `model.forward` returns normally (all unclassified, generation interrupted, earlier
+  captures preserved), the invocation check after capture was disabled, staged-copy mutation still isolated; C2
+  mutation of the original layer list, of the policy after executor construction and of exposed objects, and a forced
+  plan change refused before any forward; C3 corrupted generated index, assignment, cache column and phase, prompt
+  length and processed accounting; C4 shared isolation rules, contradictory records, exact per-layer attribution (not a
+  product of unions), dangling/duplicate/unreferenced attribution, disabled-component and earlier-forward checks,
+  failures that affect no expected coordinate; C5 JSON-durable per-layer evidence; v2 completion binding.
+* `tests/end_to_end/test_m4_1_collection_corrections.py`: C1 no accepted generation and no regeneration after a
+  decoder-execution anomaly; C4.3 internally inconsistent but digest-valid evidence rejected at completion, recovery,
+  resume and audit; C5 two interrupted attempts with equal counts but different per-layer coverage distinguishable from
+  durable records; C6 sink limits in the identity and resume refused for either limit; capture-disabled identity
+  unchanged; unbuildable manifest defers instead of crashing.
+
+Existing M4 tests changed in M4.1 (each documented in place): the two tests asserting isolation of missing/duplicate
+hook invocation were replaced (C1); `test_observation_failure_records_are_structured_and_scoped` uses the per-layer
+scope and the shared rules (C4); `test_capture_plan_is_fixed_before_execution` now expects a changed `max_vectors` to
+change the identity (C6); `test_m31_unresolved_records_are_never_reinterpreted` accepts the earlier malformed-record
+refusal. No M1-M3 test was changed.
+
 ## Network policy: what is actually enforced
 
 * Default pytest suite: `tests/conftest.py` blocks `socket.connect`, `connect_ex`, `create_connection` and
