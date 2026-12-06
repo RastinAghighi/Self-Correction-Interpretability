@@ -936,11 +936,24 @@ def failure_forward_problems(m: CaptureManifest) -> list[str]:
     for i, f in enumerate(fails):
         if f.forward_index is None:
             continue
+        # M5 (M4.1 deferred case B): a forward-local failure is bound to a forward that existed, in its phase, and
+        # claims neither historical nor (unless it disabled a component) future coordinates
+        if f.forward_index > m.processed_generated_tokens:
+            out.append(f"observation failure {i} names forward {f.forward_index}, but only forwards 0.."
+                       f"{m.processed_generated_tokens} were processed")
+        if f.execution_phases and ("prompt_prefill" in f.execution_phases) != (f.forward_index == 0):
+            out.append(f"observation failure {i}: execution phases {f.execution_phases} contradict forward "
+                       f"{f.forward_index} (the prompt prefill is forward 0, and only forward 0)")
         for x in f.missing:
             early = [p for p in x.positions.iter_positions() if forward_index_of_position(P, p) < f.forward_index]
             if early:
                 out.append(f"observation failure {i} at forward {f.forward_index} claims layer {x.layer} positions "
                            f"{early[:5]} of earlier forwards")
+            if f.component_disabled == "none":
+                late = [p for p in x.positions.iter_positions() if forward_index_of_position(P, p) > f.forward_index]
+                if late:
+                    out.append(f"observation failure {i} at forward {f.forward_index} disabled no component but "
+                               f"claims layer {x.layer} positions {late[:5]} of later forwards")
         if f.component_disabled == "none":
             continue
         disabled = list(m.expected_layers) if f.component_disabled == "capture" else list(f.layers)

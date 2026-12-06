@@ -283,9 +283,27 @@ class _Entry:
 
 
 def tensor_sha256(t) -> str:
+    """SHA-256 of the tensor's native bytes in C order. The bytes are hashed through a zero-copy view of the
+    contiguous tensor (M5-P2 O1: no intermediate ``bytes`` copy; the digest is unchanged)."""
     import torch
 
-    return hashlib.sha256(t.detach().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes()).hexdigest()
+    return hashlib.sha256(memoryview(t.detach().contiguous().reshape(-1).view(torch.uint8).numpy())).hexdigest()
+
+
+def rows_sha256(rows) -> list[str]:
+    """``[tensor_sha256(r) for r in rows]`` computed from ONE contiguous byte view of the whole matrix (M5-P2 O1):
+    the first dimension indexes rows; each row's digest covers exactly that row's native bytes in C order, so it is
+    bit-for-bit the per-row ``tensor_sha256``. A list or tuple of tensors is hashed row by row."""
+    import torch
+
+    if isinstance(rows, (list, tuple)):
+        return [tensor_sha256(r) for r in rows]
+    m = rows.detach().contiguous()
+    n = m.shape[0] if m.dim() else 0
+    if n == 0 or m.numel() == 0:
+        return [tensor_sha256(r) for r in m] if m.dim() else []
+    u8 = m.reshape(n, -1).view(torch.uint8).numpy()
+    return [hashlib.sha256(memoryview(u8[i])).hexdigest() for i in range(n)]
 
 
 def owned_copy(source):
@@ -553,6 +571,9 @@ class OriginalActivationCapture:
                                   f"({self.expected_plan_sha256[:12]}); refused before any hook or forward (D-213)")
         self.decoder_class = type(blocks[0]).__name__
         self.transformers_version = transformers.__version__
+        bind = getattr(self.sink, "bind_plan", None)     # storage-backed sink (M5): blocks carry the plan identity
+        if bind is not None:
+            bind(self.plan_sha256)
         try:
             for L in self.layers:
                 self._handles.append(blocks[L].register_forward_hook(self._hook(L)))
@@ -634,12 +655,34 @@ class OriginalActivationCapture:
                         self._captured.setdefault(c.attempt_id, {}).setdefault(c.layer, []).append(c.key)
             self._mark_forward(ctx, "completed")
             self.completed_forwards += 1
+            self._storage_backpressure(ctx)
         finally:
             self.finalize_seconds += time.perf_counter() - t0
             if self._txn is txn and ctx.forward_id not in self.sink._staged:
                 self._txn = None
         if self._txn is not None:       # unexpected: commit neither finalized nor quarantined
             raise SinkStateError(f"transaction {ctx.forward_id} left open after finalization")
+
+    def _storage_backpressure(self, ctx) -> None:
+        """M5 (D-223): after a finalized forward - a safe boundary between the model forward and sampling - a
+        storage-backed sink may make the producer wait until it can hold the next forward's vectors (never dropping
+        data). An unclassified storage failure surfacing here is recorded (no coordinate of this forward is claimed:
+        they were finalized) and raised, so the generation is interrupted (fail closed)."""
+        wait = getattr(self.sink, "backpressure", None)
+        if wait is None or self._dtype is None:
+            return
+        import torch
+
+        per = torch.empty((), dtype=getattr(torch, self._dtype)).element_size() * self.hidden_size
+        need = len(ctx.rows) * len(self.layers) if self._capture_disabled_by is None else 0
+        try:
+            wait(ctx.forward_id, need, need * per)
+        except Exception as exc:  # noqa: BLE001 - recorded as unclassified, then raised (fail closed)
+            f = self._new_failure("unclassified", "after_forward", getattr(exc, "reason", None) or
+                                  "storage_unclassified_failure", ctx, f"{type(exc).__name__}: {exc}",
+                                  model_completed=True)
+            self._recorded[ctx.forward_id] = f.index
+            raise
 
     def abort_forward(self, ctx, failure) -> None:
         """Quarantine the forward's staged vectors (never published as valid because some hooks ran) and record the
@@ -861,10 +904,24 @@ class OriginalActivationCapture:
 
     # -- results ---------------------------------------------------------------------------------------------------
 
+    def _affects(self, f: "_Failure", attempt_id: str) -> bool:
+        """Whether a recorded failure affects one sequence (M5, M4.1 deferred case A). Unclassified failures of the
+        sequence's forwards and session-level failures (no forward) affect it: their effect is not established, so
+        they fail closed. A classified isolated failure affects it only if it removed coordinates of THIS sequence
+        (missing or quarantined); a batch failure that touched the sequence's forward without removing any of its
+        coordinates is context, never a claim of nonexistent missing coordinates."""
+        if f.forward_id is None:
+            return True
+        if attempt_id not in f.sequences:
+            return False
+        if f.classification == "unclassified":
+            return True
+        return any(f.missing.get(attempt_id, {}).values()) or any(f.quarantined.get(attempt_id, {}).values())
+
     def sequence_observation(self, attempt_id: str) -> ObservationStatus:
-        """Observation outcome of one sequence: ``failed`` if any unclassified failure touched it (or the session),
-        ``isolated_failure`` if only classified isolated capture-only failures did, else ``complete``."""
-        touching = [f for f in self._failures if attempt_id in f.sequences or f.forward_id is None]
+        """Observation outcome of one sequence: ``failed`` if an unclassified failure affected it (or the session),
+        ``isolated_failure`` if only classified isolated capture-only failures affected it, else ``complete``."""
+        touching = [f for f in self._failures if self._affects(f, attempt_id)]
         if any(f.classification == "unclassified" for f in touching):
             return "failed"
         return "isolated_failure" if touching else "complete"
@@ -873,7 +930,11 @@ class OriginalActivationCapture:
         if self.session_id is None:
             raise SinkStateError("capture observer was never attached")
         keys = {L: list(v) for L, v in self._captured.get(attempt_id, {}).items()}
-        fails = [f for f in self._failures if attempt_id in f.sequences or f.forward_id is None]
+        fails = [f for f in self._failures if self._affects(f, attempt_id)]
+        context = [{"index": f.index, "classification": f.classification, "stage": f.stage, "reason": f.reason,
+                    "forward_id": f.forward_id, "forward_index": f.forward_index,
+                    "component_disabled": f.component_disabled}
+                   for f in self._failures if attempt_id in f.sequences and not self._affects(f, attempt_id)]
         return SequenceCapture(
             attempt_id=attempt_id, session_id=self.session_id, assignment_id=self._assignment.get(attempt_id),
             policy=self.config.policy, layers=list(self.layers),
@@ -883,7 +944,8 @@ class OriginalActivationCapture:
             forwards=[dict(e) for e in self._forwards.get(attempt_id, [])],
             failures=[_failure_view(f, attempt_id) for f in fails], observed_dtype=self._dtype,
             observation=self.sequence_observation(attempt_id), sink=self.sink,
-            decoder_class=self.decoder_class, transformers_version=self.transformers_version)
+            decoder_class=self.decoder_class, transformers_version=self.transformers_version,
+            storage=getattr(self.sink, "storage_kind", "in_process_only"), session_failure_context=context)
 
     def measurements(self) -> dict:
         return {"hook_seconds": self.hook_seconds, "finalize_seconds": self.finalize_seconds,
@@ -950,6 +1012,7 @@ class SequenceCapture:
     decoder_class: str = ""
     transformers_version: str = ""
     storage: str = "in_process_only"
+    session_failure_context: list = field(default_factory=list)   # batch failures without effect on this sequence
 
     def captured_positions(self, layer: int) -> PositionSet:
         return PositionSet.of(k[4] for k in self.captured_keys.get(layer, []))
@@ -999,6 +1062,13 @@ class SequenceCapture:
                               "quarantined_by_layer": {str(L): ps(v) for L, v in f["quarantined"].items()}}
                              for f in self.failures],
                 "activations": "in_process_only (not durable; M5 provides storage)"}
+
+
+STORAGE_NOTES = {
+    "in_process_only": "tensors held in process memory only; no durable activation artifact (M5)",
+    "local_activation_store": "storage completeness is attested separately by an activation storage record bound to "
+                              "this manifest; this manifest makes no storage claim (M5, D-230)",
+}
 
 
 def build_capture_manifest(cap: SequenceCapture, *, attempt_id: str, model_id: str, model_revision: Optional[str],
@@ -1098,8 +1168,10 @@ def build_capture_manifest(cap: SequenceCapture, *, attempt_id: str, model_id: s
                  "quarantined_coordinates": sum(f["quarantined_coordinates"] for f in cap.failures),
                  "view_coverage": view_cov, "storage": cap.storage,
                  "sink_bounds": {"max_vectors": cap.sink.max_vectors, "max_bytes": cap.sink.max_bytes},
-                 "storage_note": "tensors held in process memory only; no durable activation artifact (M5)"},
+                 "storage_note": STORAGE_NOTES.get(cap.storage, STORAGE_NOTES["in_process_only"])},
         provenance=provenance.model_dump(mode="json"))
+    if cap.session_failure_context:            # M5 (case A): recorded only when present (M4 manifests unchanged)
+        data["details"]["session_failures_without_sequence_effect"] = cap.session_failure_context
     total = len(cap.layers) * expected.count
     data["capture_status"] = ("not_applicable" if total == 0 else "complete" if captured_count == total
                               else "failed" if captured_count == 0 else "incomplete")

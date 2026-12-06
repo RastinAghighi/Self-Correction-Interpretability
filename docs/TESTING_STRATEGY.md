@@ -212,6 +212,119 @@ scope and the shared rules (C4); `test_capture_plan_is_fixed_before_execution` n
 change the identity (C6); `test_m31_unresolved_records_are_never_reinterpreted` accepts the earlier malformed-record
 refusal. No M1-M3 test was changed.
 
+## M5 transactional activation storage tests (2026-12-05)
+
+Synthetic bounded tensors (`selfcorr.testing.storage_fixtures.synthetic_rows`) and the random-weight tiny CPU model;
+injected faults are explicit `FaultPoints` (production code constructs none). Two kinds of failure test are kept
+apart: **exception simulation** (an exception raised at a named boundary inside the process) and **real process
+termination** (`os._exit` in a child process at the boundary: no cleanup, no `finally`, no flush).
+
+* `tests/unit/test_m5_storage_format.py` (A-B): bitwise round trips for BF16/FP16/FP32 x 5 codecs x 2 containers x
+  5 distributions (random bits incl. NaN payloads, specials incl. -0.0, infinities and subnormals); BF16 never widened;
+  lossy/converting/unavailable encodings refused; corrupted codec bytes; logical block identity independent of location;
+  shard-manifest overlap/duplicate/bounds checks; sparse blocks, shard rotation, multi-trace shards; storage-failure
+  provenance; record false-completeness and unattributed-loss refusal.
+* `tests/unit/test_m5_transfer_writer.py` (C-D): buffer lifecycle (no read before verified transfer, no release while
+  a write is pending, never reused); simulated async handle is not completion; a source modified during transfer is
+  quarantined; failed transfer; no GPU engine; pool backpressure waits, times out and aborts on consumer failure;
+  temporary-failure retry from the verified buffer; torn-write retry truncates only uncommitted bytes; permanent
+  failure disables the writer and unblocks producers; unexpected exception unclassified (fail closed); bounded async
+  queue and cancellation.
+* `tests/unit/test_m5_capture_storage.py` (E-F): storage-backed capture bitwise equal to the in-memory reference for
+  sync/async writers, simulated async transfer, bit containers and codecs; M4 manifests unchanged; bounded resident
+  memory where the in-memory sink overflows; permanent storage failure leaves generation and capture unchanged and
+  every unstored coordinate attributed; an asynchronous failure detected at a later forward names its earlier source
+  forwards; unclassified storage failure interrupts generation without claiming finalized coordinates; a modified
+  source is never stored; **M4.1 deferred case A** (batch failure without effect on a sequence, with and without
+  storage) and **case B** (forward bounds, phase, later and earlier claims).
+* `tests/unit/test_m5_publication_recovery.py` (G): exception simulation at index/record publication then idempotent
+  re-publication; conflicting committed originals never overwritten; readers never see staged/unrecorded data; **real
+  process termination** at nine boundaries (`mid_block_write`, `after_block_fsync`, `after_commit_record` with sync and
+  async writers, `after_shard_link`, `after_shard_manifest`, `after_index_publish`, `after_record_publish`): recovery
+  restores only verified committed blocks (compared bit for bit with the reference), quarantines torn files, is
+  idempotent, and re-publication attributes lost memory-only vectors.
+* `tests/unit/test_m5_integrity_readers.py` (H): corrupted, truncated, missing, misplaced, duplicate and overlapping
+  data; tampered index; expected checksums never recomputed; partial reads touch one block; reader statuses, windows,
+  multi-layer reads, metadata, views and cross-trace refusal.
+* `tests/unit/test_m5_copy_backup.py` and `tests/unit/test_m5_benchmark.py` (I): verified copy and lossless repack keep
+  the logical identity and never modify the source; backup evidence refused for the same store, a non-backup role or
+  shared physical files; release refused without authorization or for the last copy; micro benchmark through the real
+  storage path; derived projections labelled, unknown never zero.
+* `tests/end_to_end/test_m5_storage_collection.py`: storage records bound to the published manifest digest with
+  generation identical to the in-memory run; storage failure never blocks acceptance or rewrites records and triggers
+  no regeneration; unclassified storage failure fails the attempt closed with interrupted-attempt storage evidence;
+  changed storage configuration refuses silent resume.
+* `tests/unit/test_m5_storage_edges.py`: unsafe references; wrong hidden size, dtype and shape; internally
+  checksummed but inconsistent metadata (cross-trace substitution with re-derived digests); corrupted backup yields no
+  evidence; availability assessment goes stale; released-vector evidence still validated; **real process
+  termination during a verified copy** (source unchanged, destination recovers); conflicting copy destination;
+  dynamic compaction, variable prompts, standard/extended views and a trace over several shards; immediate EOS; a
+  partial capture stored completely relative to its captured coordinates.
+
+(The lettered groups above are file-level labels; the mapping to the specification's groups A-I is given in the M5
+report, section 22.)
+
+Existing tests changed in M5: none. Nothing here validates GPU transfer, pretrained-model activations, production
+storage throughput, OS/power-failure durability or network/object storage.
+
+### M5-P1 (experimental synchronization; diagnosis only, no approved policy)
+
+* `tests/unit/test_m5p1_sync_experiments.py`: the EXPERIMENTAL grouped modes B (grouped payload sync, per-block
+  records) and C (grouped payload sync, one validated group-commit record) against the unchanged per-block reference A:
+  identical logical corpus, coverage and exact BF16/FP16/FP32 bits (sync and async writers); the reference
+  configuration digest is unchanged and grouped settings are bound to it; buffers stay owned until commitment; small
+  pools close groups instead of deadlocking; sink backpressure never waits on a pending group (`pending()` contract and
+  a tight-budget capture guard); bounded elapsed-time flushing; a group failure fails every pending block
+  and keeps the committed ones; wrong digests, truncated or corrupted constituents, malformed inventories, sequence gaps,
+  inconsistent byte ranges, name/range mismatches and duplicate sequences are refused or quarantined; the reference
+  backend fails closed on group journals; storage-backed tiny-model capture is bitwise the reference; and **real process
+  termination** at ten commitment boundaries for both modes (20 cases): exactly the committed prefix is recovered bit for
+  bit, nothing else, idempotently, with uncommitted bytes quarantined and no record visible before recovery.
+
+Existing tests changed in M5-P1: none. These tests establish process-crash behaviour only; they do not establish
+OS-crash or power-loss durability for any mode.
+
+M5-P2 note: `test_m5p1_sync_experiments.py` was ported to the supported writer (see below); its assertion that the
+reference backend fails closed on group journals was replaced, because group records are now a supported format.
+
+### M5-P2 (storage optimization and commitment integrity; D-234..D-241)
+
+* `tests/unit/test_m5p2_commitment_integrity.py` (C1, group A): exceptions after individual and grouped commitment,
+  during partial group accounting and in completion callbacks; cleanup, retry and recovery after them; ambiguous and
+  uncertain publication outcomes (sealed shard, deferred record, recovery); exact preservation of committed bytes,
+  valid later group members, no duplicate coordinates, no false completeness; process kills at group commitment.
+* `tests/unit/test_m5p2_bounds_and_ownership.py` (C2, groups B and C): non-uniform blocks, logical vs physical bounds
+  with lossless codecs, oversized blocks rejected, shard boundary, buffer-pressure and age flushes (sync and async),
+  shutdown and cancellation with an open group, permanent failure, identity binding, configuration validation,
+  rows-per-block derivation, exposure accounting.
+* `tests/unit/test_m5p2_integrity_and_optimizations.py` (group D): O1 digests equal the reference for BF16/FP16/FP32,
+  signed zeros, subnormals, infinities, distinct NaN payloads, non-contiguous, sliced, offset, expanded and 3-D tensors,
+  varied row lengths; destination corruption, source mutation and premature reads detected; group-record inventory
+  validation (12 malformations); O2 duplicate and mismatch refusal; O3 cursor never skips an unfinished job; O4 digest
+  equals the published bytes, idempotent, conflict refused, one serialization.
+* `tests/end_to_end/test_m5p2_grouped_collection.py` (groups E and F): tiny-model collection with the provisional mode C
+  equals mode A and storage-free capture (tokens, acceptance, bits, logical content digests); isolated group failure
+  keeps acceptance with no regeneration; unclassified failure after a group commit fails closed and committed originals
+  recover; per-block and group artifacts coexist and read identically; changed commitment configuration refuses resume.
+
+Existing tests changed in M5-P2: only `tests/unit/test_m5p1_sync_experiments.py` (experimental module removed; names and
+imports updated; the fail-closed-on-group-journal assertions replaced by supported-format and unknown-format tests).
+The full list with reasons is in the M5-P2 report, section 17.
+
+### M5-P3 (final storage correctness closure; D-242..D-245)
+
+* `tests/unit/test_m5p3_storage_closure.py`: R1 identical bidirectional journal-manifest inventory reports from
+  recovery and the clean check (omitted committed block, entry without commitment, foreign commit id, changed range,
+  unreadable manifest; nothing rewritten; idempotent), grouped journals consistent, and metadata consistency
+  distinguished from `verify_payload=True`; R2 recovery holds one block of payload at a time (real process
+  termination, 16 vs 48 blocks of 64 KiB, traced memory), recovered blocks bitwise equal to the committed originals,
+  original file quarantined intact, a block that changes between verification and copy is never copied; R3 shared
+  shard admission for copies (uncompressed and codec-expanded oversized blocks refused, exact bound admitted, rotation,
+  source preserved); R4 an existing copy is accepted only after verification (corrupted, missing, truncated,
+  conflicting or unlisted destination refused and preserved; valid copy idempotent).
+
+Existing tests changed in M5-P3: none.
+
 ## Network policy: what is actually enforced
 
 * Default pytest suite: `tests/conftest.py` blocks `socket.connect`, `connect_ex`, `create_connection` and

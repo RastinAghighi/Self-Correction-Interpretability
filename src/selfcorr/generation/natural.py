@@ -173,9 +173,17 @@ def create_exclusive(path: Path, data: Any) -> bool:
     (``os.link`` of a fully written, fsynced temporary file in the same directory). Identical existing content is
     idempotent (returns False); different content raises. Without hard links publication fails closed
     (:class:`PublicationUnsupported`) - a partially written destination can never appear."""
-    payload = _bytes(data)
+    return create_exclusive_bytes(path, _bytes(data))
+
+
+def create_exclusive_bytes(path: Path, payload: bytes, *, before_link: Optional[Callable[[], None]] = None) -> bool:
+    """:func:`create_exclusive` for an already serialized canonical payload (published byte for byte, so a caller can
+    digest exactly the bytes it published). ``before_link`` is a test-only fault seam between the fsynced temporary
+    file and the link."""
     tmp = _write_tmp(path, payload)
     try:
+        if before_link is not None:
+            before_link()
         try:
             os.link(tmp, path)            # atomic, exclusive; fails if the target exists (POSIX and NTFS)
             return True
@@ -624,8 +632,13 @@ def _capture_identity(ex) -> dict:
     if plan is None:
         return {}
     limits = ex.capture_sink_limits
-    return {"capture_plan_sha256": plan, "capture_policy_id": ex.capture_policy_id,
-            "capture_sink_max_vectors": limits["max_vectors"], "capture_sink_max_bytes": limits["max_bytes"]}
+    out = {"capture_plan_sha256": plan, "capture_policy_id": ex.capture_policy_id,
+           "capture_sink_max_vectors": limits["max_vectors"], "capture_sink_max_bytes": limits["max_bytes"]}
+    storage = getattr(ex, "capture_storage_identity", None)
+    if storage is not None:                 # M5: only when storage is used (M4 identities unchanged)
+        out.update(capture_storage_config_sha256=storage["config_sha256"],
+                   capture_storage_format=storage["store_format"])
+    return out
 
 
 def _check_environment(env: CollectionEnvironment, store: NaturalCollectionStore) -> None:
@@ -1009,8 +1022,6 @@ def _check_capture_evidence(store: NaturalCollectionStore, ident: dict, comp: di
         if f.forward_id is not None:
             need(forward_session(f.forward_id) == session,
                  f"observation failure {i} names a forward of another session")
-    for problem in failure_forward_problems(m):
-        need(False, f"capture failure attribution: {problem}")
     unexplained = sorted({c.layer for c in m.layers for f in c.failures if f.observation_failure is None})
     obs = comp["observation"]
     if obs == "complete":
@@ -1027,6 +1038,10 @@ def _check_capture_evidence(store: NaturalCollectionStore, ident: dict, comp: di
         need(False, "a capturing execution reported no observation")
     need(not unexplained or obs == "failed",
          f"missing coordinates without attributed failure evidence at layers {unexplained}")
+    # forward attribution (M4.1 C4; strengthened in M5 for the deferred case B) - checked after the outcome rules,
+    # so a self-declared outcome is reported against the shared isolation rules first
+    for problem in failure_forward_problems(m):
+        need(False, f"capture failure attribution: {problem}")
 
 
 # -- compute accounting (D-205) -----------------------------------------------------------------------------------------
@@ -1092,6 +1107,10 @@ class CollectionReport:
     # in-process capture results of this invocation (activations.capture.SequenceCapture; never serialized, D-212)
     accepted_capture_incomplete: list[str] = field(default_factory=list)
     captures: dict = field(default_factory=dict)
+    # M5: trace-level activation storage outcome per attempt (separate records bound to the capture evidence; the
+    # completion and acceptance records are never modified) and storage problems that left no record
+    storage: dict = field(default_factory=dict)
+    storage_problems: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if k != "captures"}
@@ -1299,10 +1318,58 @@ def capture_measurements(env, batch_id: str, sessions: Sequence[dict]) -> list:
     held = max(s["sink_peak_bytes"] for s in sessions)
     scope = (f"whole physical batch {batch_id}: capture hook + finalization time in "
              f"{', '.join(s['session_id'] for s in sessions)}; one shared measurement")
-    return [_measure(env, "run", batch_id, "activation_capture_overhead", seconds, "seconds", scope,
-                     timing="perf_counter"),
-            _measure(env, "run", batch_id, "storage_consumption", float(held), "bytes",
-                     f"peak in-process capture sink bytes after batch {batch_id} (process memory, not durable)")]
+    out = [_measure(env, "run", batch_id, "activation_capture_overhead", seconds, "seconds", scope,
+                    timing="perf_counter"),
+           _measure(env, "run", batch_id, "storage_consumption", float(held), "bytes",
+                    f"peak in-process capture sink bytes after batch {batch_id} (process memory, not durable)")]
+    last = sessions[-1]
+    if "sink_storage_physical_bytes_written" in last:          # M5 storage-backed sink (cumulative counters)
+        written = float(last["sink_storage_physical_bytes_written"])
+        wsec = float(last["sink_storage_write_seconds"])
+        cum = f"cumulative for the executor's storage-backed sink up to batch {batch_id}"
+        out += [_measure(env, "run", batch_id, "storage_consumption", written, "bytes",
+                         f"durable activation bytes written (physical, encoded): {cum}"),
+                _measure(env, "run", batch_id, "storage_write_throughput", written / wsec if wsec > 0 else None,
+                         "bytes_per_second", f"physical bytes / write+fsync wall time: {cum}",
+                         timing="perf_counter"),
+                _measure(env, "run", batch_id, "activation_transfer_overhead",
+                         float(last["sink_storage_transfer_seconds"] + last["sink_storage_wait_seconds"]), "seconds",
+                         f"transfer + backpressure wait time on the generation thread: {cum}",
+                         timing="perf_counter")]
+    return out
+
+
+def finalize_activation_storage(env, attempt_id: str, *, manifest: Optional[CaptureManifest] = None,
+                                manifest_sha256: Optional[str] = None, capture=None) -> Optional[dict]:
+    """M5 (D-230): publish the trace-level activation storage record of one attempt AFTER its generation records
+    (completion, acceptance or deferral, or failure). It is a separate record bound to the capture evidence (the
+    capture manifest digest, or the interrupted attempt's capture evidence digest); storage never rewrites or blocks
+    the generation records. Returns a summary, or None when the executor does not store activations."""
+    ex = env.executor
+    sink = getattr(ex, "capture_sink", None)
+    if getattr(ex, "capture_storage", None) is None or sink is None:
+        return None
+    if manifest is not None:
+        rec = sink.finalize_completed(manifest, manifest_sha256, env.provenance)
+    else:
+        rec = sink.finalize_interrupted(attempt_id, capture.evidence(), capture.hidden_size, env.provenance)
+    return {"storage_record_id": rec.storage_record_id, "capture_manifest_id": rec.capture_manifest_id,
+            "storage_status": rec.storage_status, "evidence": rec.capture_evidence.kind,
+            "storage_failures": len(rec.storage_failures)}
+
+
+def _store_activations(env, attempt_id: str, out: dict, problems: list, **kw) -> None:
+    """Storage finalization never changes a generation outcome: a failure here is reported (the committed blocks
+    stay in the store for recovery) and the attempt's generation records are untouched."""
+    from ..activations.store.backend import ActivationStoreError
+
+    try:
+        res = finalize_activation_storage(env, attempt_id, **kw)
+    except (ActivationStoreError, OSError, SchemaError) as exc:
+        problems.append(f"{attempt_id}: activation storage record not published ({type(exc).__name__}: {exc})")
+        return
+    if res is not None:
+        out[attempt_id] = res
 
 
 def _new_run_id() -> str:
@@ -1346,6 +1413,8 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
         awaiting: list[str] = []
         report_captures: dict = {}
         report_captures_incomplete: list[str] = []
+        storage_out: dict = {}
+        storage_problems: list[str] = []
         blocked = {r.split(":")[1].strip() for r in unresolved + deferred}
         accepted = 0
         for a in stored:
@@ -1435,6 +1504,7 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
                         **_failure_evidence(o)})
                     if o is not None and o.capture is not None:
                         report_captures[r.attempt_id] = o.capture
+                        _store_activations(env, r.attempt_id, storage_out, storage_problems, capture=o.capture)
                     if reason in NO_AUTOMATIC_RETRY:
                         awaiting.append(a.assignment_id)
                     elif _retry_allowed(a, store.history(a)):
@@ -1502,11 +1572,15 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
                 done = store.record(r.attempt_id, "completed")
                 for m in compute_measurements(env, done, o, batch_id):
                     store.put_measurement(m)
+                if manifest is not None and capture_binding is not None:
+                    _store_activations(env, r.attempt_id, storage_out, storage_problems, manifest=manifest,
+                                       manifest_sha256=capture_binding["capture_manifest_sha256"])
             if queue:
                 queue.sort(key=lambda t: t[0].ordering.position)
         verify_store(store, env.pool, render=env.render)
         return CollectionReport(len(stored), accepted, sorted(set(awaiting)), executed, recovered, resumed, run_id,
-                                unresolved, deferred, batches, report_captures_incomplete, report_captures)
+                                unresolved, deferred, batches, report_captures_incomplete, report_captures,
+                                storage_out, storage_problems)
     finally:
         store.release()
 

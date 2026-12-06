@@ -10,8 +10,8 @@
 | M1 | Decision register and shared data contracts (incl. M1.1 corrections) | done, accepted by the owner (`docs/M1_DECISION_REGISTER_AND_CONTRACTS_REPORT.md`, M1.1 section) |
 | M2 | Stage 3 revision: master discovery pool, global deduplication, research-role assignment | implemented offline incl. M2.1 corrections, pending owner review (`docs/M2_MASTER_DISCOVERY_POOL_AND_DEDUP_REPORT.md`); no production dedup |
 | M3 | Stage 4 revision: Transformers-only generation, attempts, RNG policy, continuation | implemented offline incl. M3.1 corrections (owner decisions D1-D5 = D-194..D-198; C1-C8 = D-199..D-205) and the M3.1 final closure (F1-F4 recorded; legacy research-model loading fail-closed; D-206, D-207), pending owner acceptance (`docs/M3_TRANSFORMERS_GENERATION_AND_EXECUTION_REPORT.md`, M3.1 section); no pinned-model, pilot or production generation |
-| M4 | Stage 6A: original activation capture | implemented offline on tiny CPU fixtures (owner decisions D1-D7 = D-208, D-209, D-215, D-211, D-216, D-217, D-214; engineering D-210, D-212, D-213, D-218), pending owner acceptance (`docs/M4_ORIGINAL_ACTIVATION_CAPTURE_REPORT.md`); no pretrained-model, GPU or production capture; tensors in process memory only (storage is M5) |
-| M5 | Stage 6B: transactional activation storage | not started |
+| M4 | Stage 6A: original activation capture | **accepted and published** (owner decisions D1-D7 = D-208, D-209, D-215, D-211, D-216, D-217, D-214; engineering D-210, D-212, D-213, D-218; M4.1 corrections D-219; commit 2fc7ddf; `docs/M4_ORIGINAL_ACTIVATION_CAPTURE_REPORT.md`); offline tiny CPU fixtures only; no pretrained-model, GPU or production capture |
+| M5 | Stage 6B: transactional activation storage | implemented offline (owner decisions D1-D10 = D-220..D-229, incl. the M4.1 deferred cases A and B; engineering D-230..D-233), pending owner review (`docs/M5_TRANSACTIONAL_ACTIVATION_STORAGE_REPORT.md`); local reference backend, synthetic and tiny-model data only; production format, provider, sizes and codec OPEN; no GPU, pretrained model or production collection; M5-P1 storage diagnosis (`docs/M5_STORAGE_PERFORMANCE_INVESTIGATION.md`); M5-P2 storage optimization and commitment integrity (P1-D1..P1-D6 = D-234..D-239, corrections C1, C2 = D-240, D-241; `docs/M5_P2_STORAGE_OPTIMIZATION_REPORT.md`): grouped commitment supported with provisional offline bounds, production policy OPEN, pending owner review |
 | M6 | Stage 5/6 integration: annotation, collection and retention | not started. Carries D-206 (indexed authoritative assignment/attempt/acceptance lookup before bulk collection) and D-207 (role-specific reuse of accepted traces) |
 | M7 | Stage 6C: downstream compatibility and instrumentation | not started |
 | M8 | Integrated offline validation and release audit | not started |
@@ -33,7 +33,7 @@ accepted for bounded offline development only); a validated authority-transfer o
 any distributed collection (D-199, F1); a versioned procedure for unresolved completion evidence and an investigation
 of technical-failure and unresolved-completion selection bias (D-202, F2); the retry RNG policy and limit (D-196); the
 capture-failure policy (D-198, refined by D-208/D-209/D-211 in M4; auxiliary eligibility of partial captures D-215 and
-selection-bias analysis D-214 remain OPEN); durable activation storage (M5); trusted owner authorization (M8).
+selection-bias analysis D-214 remain OPEN); durable activation storage (implemented offline in M5; production format and provider OPEN, D-220); trusted owner authorization (M8).
 
 Each checkpoint needs explicit owner authorization. Pretrained-model validation, GPU execution and the ~2K pilot need
 separate authorization (validation levels 2-4, D-153).

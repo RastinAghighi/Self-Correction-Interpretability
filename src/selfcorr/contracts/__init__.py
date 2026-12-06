@@ -1,6 +1,7 @@
 """Versioned, validated data contracts for every persisted research artifact."""
 
 from .activation import ActivationRecord
+from .activation_storage import ActivationStorageRecord
 from .annotation_lifecycle import EvaluationPartition, FreezeManifest
 from .annotation import AnnotationRecord, CorrectionEvent, FinalAnswerCheck, JudgeProvenance, TextSpan
 from .calibration import CalibrationRound
@@ -38,6 +39,7 @@ from .trace_annotation import TraceAnnotation
 
 __all__ = [
     "ActivationIndex",
+    "ActivationStorageRecord",
     "CanonicalQuestion",
     "CaptureManifest",
     "CollectionAssignment",

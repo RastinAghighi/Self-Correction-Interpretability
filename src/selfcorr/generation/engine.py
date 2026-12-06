@@ -755,7 +755,8 @@ class TransformersExecutor:
 
     def __init__(self, model: Any, tokenizer: Any, *, batch_size: int = 1, precision: str,
                  observer_factory: Optional[Any] = None, model_id: str, model_revision: Optional[str],
-                 tokenizer_revision: Optional[str], capture: Optional[Any] = None):
+                 tokenizer_revision: Optional[str], capture: Optional[Any] = None,
+                 capture_storage: Optional[Any] = None):
         if tokenizer.pad_token_id is None:
             raise ConfigError("tokenizer has no pad_token_id")
         if batch_size < 1:
@@ -794,7 +795,19 @@ class TransformersExecutor:
             cfg = model.config
             self._capture = capture
             self._capture_plan = capture.plan_sha256(int(cfg.num_hidden_layers), int(cfg.hidden_size))
-            self._capture_sink = BoundedCaptureSink(max_vectors=capture.max_vectors, max_bytes=capture.max_bytes)
+            if capture_storage is None:
+                self._capture_sink = BoundedCaptureSink(max_vectors=capture.max_vectors, max_bytes=capture.max_bytes)
+            else:
+                # M5 (D-229): incremental storage-backed sink; the in-memory sink stays the reference backend
+                from ..activations.store.sink import CaptureStorage
+
+                if not isinstance(capture_storage, CaptureStorage):
+                    raise ConfigError("capture_storage must be an activations.store.CaptureStorage")
+                self._capture_sink = capture_storage.make_sink(max_vectors=capture.max_vectors,
+                                                               max_bytes=capture.max_bytes)
+        elif capture_storage is not None:
+            raise ConfigError("capture storage needs the original-activation capture")
+        self._capture_storage = capture_storage
 
     @property
     def capture(self):
@@ -811,6 +824,20 @@ class TransformersExecutor:
     @property
     def capture_sink(self):
         return self._capture_sink
+
+    @property
+    def capture_storage(self):
+        return self._capture_storage
+
+    @property
+    def capture_storage_identity(self) -> Optional[dict]:
+        """Effective storage configuration of the sink actually used (bound to the execution identity only when
+        storage is used, so M3/M4 identities are unchanged)."""
+        st = self._capture_storage
+        if st is None:
+            return None
+        return {"config_sha256": st.config_sha256, "store_role": st.store.role,
+                "store_format": "selfcorr-local-activation-store/1"}
 
     @property
     def capture_sink_limits(self) -> Optional[dict]:

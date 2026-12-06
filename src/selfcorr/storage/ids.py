@@ -64,6 +64,11 @@ ID_PREFIXES: dict[str, str] = {
     # M1.1 corrective additions
     "derived_population": "dpop",
     "historical_claim": "hclaim",
+    # M5 transactional activation storage
+    "activation_storage_record": "astor",
+    "activation_block_commit": "abcmt",
+    "activation_group_commit": "agrpc",
+    "activation_logical_content": "alog",
 }
 _ID_RE = re.compile(r"^(?P<prefix>[a-z]+)_(?P<digest>[0-9a-f]{%d})$" % ID_HEX_LENGTH)
 RUN_ID_RE = re.compile(r"^run_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}_[0-9a-f]{6}$")

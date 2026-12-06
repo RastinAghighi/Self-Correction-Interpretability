@@ -361,8 +361,8 @@ INFRASTRUCTURE_STATUS: dict[str, str] = {
     "master_pool_engine": "target_offline_implemented",
     "research_role_allocator": "target_offline_implemented",
     "master_pool_inventory": "target_offline_implemented",
-    "hf_capture_generation": "target_not_implemented",          # M4
-    "activation_storage": "target_not_implemented",
+    "hf_capture_generation": "target_offline_implemented",      # M4 (tiny random-weight CPU models only)
+    "activation_storage": "target_offline_implemented",         # M5 local reference backend; format still open
 }
 
 

@@ -9,6 +9,86 @@
 > that mention slots, allocation priority, keep-one or the 80/10/10 split are historical. Read "Shared master
 > discovery pool (M2)" first.
 
+## M5-P2 storage optimization and commitment integrity (2026-12-06)
+
+Owner decisions P1-D1..P1-D6 (D-234..D-239) and engineering corrections C1, C2 (D-240, D-241); report in
+`docs/M5_P2_STORAGE_OPTIMIZATION_REPORT.md`. Offline only. The M5-P1 module `activations.store.experimental_sync`
+was removed: its grouped modes are folded into the single supported `BlockWriter`, its group record into
+`contracts.activation_storage` (versioned `activation_group_commit/1`) and its journal reading into
+`LocalActivationStore`.
+
+```
+BlockWriter(sync_mode = per_block (A, default, reference) | group_payload (B, diagnostic) | group_commit (C))
+  submit -> _check_block_bounds (oversized block: BlockExceedsBound, never written)
+         -> _admit: flush the open group BEFORE append if the block would cross the shard boundary or the group's
+            block / logical / physical bound (exact bounds, C2)
+         -> append -> [A: fsync] -> read back -> A: commit_block | B/C: pending in the open group (admitted_at)
+  flush triggers: full group, buffer-pool pressure, age (from admission; early flush only), shard publication,
+                  drain, session close, writer close
+  _flush_group: fsync payload -> protected_end := group end -> commit_group (C) or commit_block x n (B)
+                -> _account each member (idempotent)
+  exception after any publication attempt -> _reconcile against journal_lookup (C1):
+      published -> accounted (never failed, never truncated) | absent -> failed, truncate to committed end
+      unreadable / conflicting -> shard SEALED, jobs "uncertain", record deferred (StorageRecordDeferred) to recovery
+StagingShard: committed_end <= protected_end; truncate below protected_end refused; sealed = no append/truncate/publish
+journal: <seq>.json (activation_block_commit/1) and group-<a>-<b>.json (activation_group_commit/1); anything else
+         fails closed; readers never depend on the synchronization mode
+recovery: additionally reports a published shard manifest that omits or contradicts committed journal records
+```
+
+* Identity (D-234, D-236): mode, group bounds, age, block target and the group record format enter the storage
+  configuration digest only when not default (the per-block digest equals M5's); resuming with another configuration
+  is refused.
+* Exposure accounting: `BlockWriter.exposure()` / `StorageBackedCaptureSink.exposure()` report open-group, queued,
+  outstanding-transfer, verification-workspace and unfinished-assembly bytes separately; peaks in `sync_stats`.
+* Optimizations (D-237): `capture.rows_sha256` (O1), `artifact.manifest_lookup` (O2), sink reap cursor and job index
+  (O3), `backend.serialized` single serialization (O4).
+* Durability scope unchanged (D-231, D-239): process crash and ordinary exceptions only.
+
+## M5 transactional activation storage (2026-12-05)
+
+Owner decisions D1-D10 (D-220..D-229) and engineering entries D-230..D-233; report in
+`docs/M5_TRANSACTIONAL_ACTIVATION_STORAGE_REPORT.md`. Offline: local filesystem, synthetic tensors and random-weight
+tiny CPU models only. The physical format is a provisional reference implementation (production format OPEN, D-220).
+
+```
+selfcorr.activations.store            one concern per module
+  encoding   native little-endian bits; lossless codecs only (zlib, lzma, shuffle+zlib); no dtype conversion (D-222)
+  transfer   BufferPool (bounded bytes/count, waits = backpressure) and TransferBuffer ownership lifecycle;
+             SynchronousTransfer (reference), SimulatedAsyncTransfer (tests); no CUDA engine (D-223)
+  backend    LocalActivationStore: staging/ shards/ journal/ indexes/ records/ quarantine/;
+             exclusive publication (fsync + hard link), store-relative references (D-220, D-231)
+  writer     BlockWriter: encode -> append -> fsync -> read back -> BlockCommitRecord; retries from the verified
+             buffer; permanent failure disables storage; unexpected exception = unclassified (D-223, D-232)
+  artifact   reconcile blocks -> ActivationIndex -> ActivationStorageRecord (published last) (D-224, D-230)
+  sink       StorageBackedCaptureSink(BoundedCaptureSink): blocks per (attempt, layer) at commit, verified
+             transfer, sink copies released, backpressure after each forward, shards published at session close
+  reader     ActivationReader: verified partial reads with explicit per-coordinate statuses (D-226, D-233)
+  recovery   recover_store / republish_trace: only verifiable originals; quarantine, never delete (D-225)
+  copying    verified_copy / repack / backup_evidence / check_release (no delete function) (D-221, D-227)
+  benchmark  bounded synthetic benchmarks; measured vs derived vs unknown (D-228)
+
+capture (M4)                       storage (M5)
+OriginalActivationCapture.after_forward
+  sink.commit(forward) ----------> blocks of block_rows rows -> BufferPool.reserve (wait) -> transfer + verify
+                                    -> sink copies released -> BlockWriter (sync | async queue)
+  _storage_backpressure --------> wait until the next forward fits (never drop); unclassified failure -> raise
+close -> sink.close_session -----> flush, drain, publish the session's shards
+natural.run_collection: trace -> manifest -> completion -> acceptance/deferral -> completed record
+  -> finalize_activation_storage: ActivationStorageRecord bound to the manifest digest (never rewrites the above)
+  failed attempt with capture evidence -> record bound to the interrupted-attempt evidence digest
+```
+
+* Four independent facts (D-224): capture completeness (manifest), storage completeness relative to captured
+  coordinates (storage record), current availability (verified reads), scientific eligibility (not decided).
+* Storage failures (D-232): classified ones never interrupt generation; a disabling failure makes later vectors
+  captured-but-unstored (released, recorded); every unstored coordinate is attributed exactly; an unclassified
+  storage failure interrupts the generation at the next safe boundary.
+* M4.1 deferred cases (D-229): A - a batch failure that removed no coordinate of a sequence is context only; B -
+  forward-local failures cannot claim other forwards; storage failures name source forwards separately from detection.
+* Durability scope (D-231): process-crash recovery on one local filesystem; OS/power-failure durability, network or
+  object storage and multi-host operation are not established.
+
 ## M4 original activation capture (2026-12-05)
 
 Owner decisions D1-D7 (D-208, D-209, D-215, D-211, D-216, D-217, D-214) and engineering entries D-210, D-212, D-213,
@@ -31,7 +111,8 @@ natural.run_collection: manifest (v2) published before completion (v2: plan, man
   (before completion), never retried automatically (D-211); activations.missingness: per-attempt evidence (D-214)
 ```
 
-* Tensors stay in process memory (bounded sink); durable records are evidence only. Transactional storage is M5.
+* Tensors stay in process memory (bounded sink); durable records are evidence only. Transactional storage is M5
+  (see the M5 section above; the in-memory sink remains the reference backend).
 * M4.1 (D-219): `CaptureConfig` is an immutable snapshot re-validated before every session (C2); coordinates are
   cross-checked for assignment, generated index, phase and cache column (C3); one shared isolation rule table
   (`contracts.capture.ISOLATED_FAILURE_RULES`) and exact per-layer failure attribution govern runtime, contracts and
