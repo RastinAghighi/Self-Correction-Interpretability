@@ -78,14 +78,19 @@ def test_protocol(pool, *, backend: str = "scripted_fixture", engine: Optional[s
         ordering_seed=11, technical_retry_limit=retry_limit, storage_authority_id=authority_id)
 
 
-def store_for(root: Path, env, *, create: bool = True):
+def store_for(root: Path, env, *, create: bool = True, indexed: bool = False):
     """Open (or create) the collection authority at ``root``, bind ``env.protocol`` to it (M3.1 C1) and return the
-    protocol's authoritative store. Test convenience: production protocols are bound when they are defined."""
+    protocol's authoritative store (the M6 indexed store when ``indexed``). Test convenience: production protocols
+    are bound when they are defined."""
     from ..generation.natural import CollectionAuthority
 
     auth = CollectionAuthority(Path(root), create=create)
     if env.protocol.storage_authority_id is None:
         env.protocol = env.protocol.model_copy(update={"storage_authority_id": auth.authority_id})
+    if indexed:
+        from ..generation.indexed_store import IndexedCollectionStore
+
+        return IndexedCollectionStore(auth, env.protocol.protocol_id)
     return auth.protocol_store(env.protocol.protocol_id)
 
 

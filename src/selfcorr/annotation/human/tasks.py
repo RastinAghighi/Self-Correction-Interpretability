@@ -283,6 +283,8 @@ def build_human_annotation(response_output: Mapping[str, Any], *, item: AnyItem,
         "attempts": [{"attempt_index": 0, "status": attempt}],
         "provenance": provenance.model_dump(mode="json"),
     }
+    if getattr(trace, "revised_subject", None) is not None:      # M6 (D-259): accepted revised ReasoningTrace
+        data["revised_subject"] = trace.revised_subject.model_dump(mode="json")
     try:
         return TraceAnnotation.model_validate(data)
     except ValidationError as exc:

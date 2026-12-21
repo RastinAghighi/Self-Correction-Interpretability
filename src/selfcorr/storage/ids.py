@@ -69,6 +69,26 @@ ID_PREFIXES: dict[str, str] = {
     "activation_block_commit": "abcmt",
     "activation_group_commit": "agrpc",
     "activation_logical_content": "alog",
+    # M6 annotation, population, collection-control and retention records
+    "annotation_version": "annver",
+    "annotation_request": "annreq",
+    "annotation_selection": "annsel",
+    "anchor_set": "anchset",
+    "task_eligibility": "telig",
+    "research_population": "rpop",
+    "sae_reservoir": "saeres",
+    "collection_round": "cround",
+    "unresolved_review": "urev",
+    "annotation_attempt": "annatt",
+    "retention_obligation": "robl",
+    "retention_plan": "rplan",
+    "copy_verification": "cverif",
+    "activation_subset": "asub",
+    "missingness_report": "mrep",
+    "human_workflow_plan": "hwplan",
+    # M6.2 corrective additions
+    "complete_trace_core": "ctcore",
+    "controller_identity": "cctlid",
 }
 _ID_RE = re.compile(r"^(?P<prefix>[a-z]+)_(?P<digest>[0-9a-f]{%d})$" % ID_HEX_LENGTH)
 RUN_ID_RE = re.compile(r"^run_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}_[0-9a-f]{6}$")

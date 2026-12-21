@@ -12,7 +12,7 @@
 | M3 | Stage 4 revision: Transformers-only generation, attempts, RNG policy, continuation | implemented offline incl. M3.1 corrections (owner decisions D1-D5 = D-194..D-198; C1-C8 = D-199..D-205) and the M3.1 final closure (F1-F4 recorded; legacy research-model loading fail-closed; D-206, D-207), pending owner acceptance (`docs/M3_TRANSFORMERS_GENERATION_AND_EXECUTION_REPORT.md`, M3.1 section); no pinned-model, pilot or production generation |
 | M4 | Stage 6A: original activation capture | **accepted and published** (owner decisions D1-D7 = D-208, D-209, D-215, D-211, D-216, D-217, D-214; engineering D-210, D-212, D-213, D-218; M4.1 corrections D-219; commit 2fc7ddf; `docs/M4_ORIGINAL_ACTIVATION_CAPTURE_REPORT.md`); offline tiny CPU fixtures only; no pretrained-model, GPU or production capture |
 | M5 | Stage 6B: transactional activation storage | implemented offline (owner decisions D1-D10 = D-220..D-229, incl. the M4.1 deferred cases A and B; engineering D-230..D-233), pending owner review (`docs/M5_TRANSACTIONAL_ACTIVATION_STORAGE_REPORT.md`); local reference backend, synthetic and tiny-model data only; production format, provider, sizes and codec OPEN; no GPU, pretrained model or production collection; M5-P1 storage diagnosis (`docs/M5_STORAGE_PERFORMANCE_INVESTIGATION.md`); M5-P2 storage optimization and commitment integrity (P1-D1..P1-D6 = D-234..D-239, corrections C1, C2 = D-240, D-241; `docs/M5_P2_STORAGE_OPTIMIZATION_REPORT.md`): grouped commitment supported with provisional offline bounds, production policy OPEN, pending owner review |
-| M6 | Stage 5/6 integration: annotation, collection and retention | not started. Carries D-206 (indexed authoritative assignment/attempt/acceptance lookup before bulk collection) and D-207 (role-specific reuse of accepted traces) |
+| M6 | Stage 5/6 integration: annotation, collection and retention | implemented offline, pending owner review (owner decisions M6-D1..M6-D12 = D-246..D-257; engineering D-258..D-263; M6.1 corrections D-264..D-271; M6.2 corrections D-272..D-283; M6.3 corrections D-284..D-286; `docs/M6_ANNOTATION_COLLECTION_RETENTION_REPORT.md`). D-281 owner-approved (M6.3) as the offline M6 judge-acceptance mechanism: genuine scientific judge acceptance (acceptance-result workflow, frozen evaluation configuration, independent results, thresholds) is deferred to the post-M8 experimental preparation and is not an M6 acceptance blocker. D-206 mechanism implemented (indexed store); production requirement preserved. D-207 reuse implemented. Synthetic and tiny-model data only; no production annotation, collection, human campaign or release; release execution unavailable |
 | M7 | Stage 6C: downstream compatibility and instrumentation | not started |
 | M8 | Integrated offline validation and release audit | not started |
 
@@ -34,6 +34,18 @@ any distributed collection (D-199, F1); a versioned procedure for unresolved com
 of technical-failure and unresolved-completion selection bias (D-202, F2); the retry RNG policy and limit (D-196); the
 capture-failure policy (D-198, refined by D-208/D-209/D-211 in M4; auxiliary eligibility of partial captures D-215 and
 selection-bias analysis D-214 remain OPEN); durable activation storage (implemented offline in M5; production format and provider OPEN, D-220); trusted owner authorization (M8).
+
+**Post-M8 scientific workflow (M6-D2, D-247).** Each step needs its own authorization. No step requires a later
+step's result:
+
+1. Technical validation of the pretrained model, tokenizer, capture and execution configuration (validation levels 2-3, D-153).
+2. A pilot of about 2,000 questions, under the approved pilot design (D-142). It does not need an accepted judge.
+3. Human calibration, independent annotation and adjudication on pilot traces.
+4. Judge development, on development groups only.
+5. Frozen independent judge acceptance, on protected acceptance groups that never develop the judge.
+6. Pilot annotation completion and adequacy review. Task targets are set from pilot measurements (D-252).
+7. Separately authorized production collection and annotation, in predetermined order and completed rounds.
+8. Separate downstream classifier evaluation (natural and nested balanced final evaluation; D-250).
 
 Each checkpoint needs explicit owner authorization. Pretrained-model validation, GPU execution and the ~2K pilot need
 separate authorization (validation levels 2-4, D-153).

@@ -395,7 +395,9 @@ class CaptureEvidenceRef(ContractModel):
 
 
 class StorageRepresentation(ContractModel):
-    kind: Literal["original_write", "verified_copy", "repack"]
+    # M6 (D-255, D-262): "verified_subset" is a verified copy of an explicit coordinate subset of its parent record; it is
+    # never a full copy or backup of the parent (its logical content digest differs)
+    kind: Literal["original_write", "verified_copy", "repack", "verified_subset"]
     source_store_id: Optional[str] = Field(default=None, pattern=STORE_ID_PATTERN)
     source_record_id: Optional[str] = Field(default=None, pattern=r"^astor_[0-9a-f]{24}$")
 

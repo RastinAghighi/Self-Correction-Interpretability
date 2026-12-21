@@ -364,8 +364,26 @@ class NaturalCollectionStore:
         d = self._p("runs")
         return sorted(p.name for p in d.iterdir() if (p / "run.json").exists()) if d.is_dir() else []
 
+    # M6 (D-256): a history opened once through the indexed store is written only through it, so no writer can add
+    # evidence that its index (and its question claims) would not describe
+    _indexed_writer = False
+
+    def _guard_indexed(self) -> None:
+        if not self._indexed_writer and self._p("indexed.json").exists():
+            raise StoreIntegrityError(f"{self.root}: this protocol history is indexed (M6, D-256); write it only "
+                                      "through IndexedCollectionStore")
+
+    # M6 run-scope hooks: the plain store keeps the M3-M5 behaviour (every assignment recovered and audited per run)
+    def collection_scope(self, given: Sequence[CollectionAssignment]) -> list[CollectionAssignment]:
+        return self.assignments()
+
+    def final_audit(self, pool=None, *, render: Optional[Callable] = None,
+                    scope: Sequence[CollectionAssignment] = ()) -> dict:
+        return verify_store(self, pool, render=render)
+
     # assignments
     def put_assignment(self, a: CollectionAssignment) -> None:
+        self._guard_indexed()
         if a.protocol_id != self.protocol_id:
             raise StoreIntegrityError(f"{a.assignment_id} belongs to protocol {a.protocol_id}, not {self.protocol_id}")
         for other in self.assignments():
@@ -387,6 +405,7 @@ class NaturalCollectionStore:
 
     # attempts
     def put_attempt(self, att: GenerationAttempt) -> None:
+        self._guard_indexed()
         n = _STATES.index(att.status)
         create_exclusive(self._p("attempts", att.attempt_id, f"{n}-{att.status}.json"), att.to_dict())
 
@@ -455,6 +474,7 @@ class NaturalCollectionStore:
         return self._p("completions", f"{attempt_id}.json")
 
     def publish_completion(self, record: dict) -> str:
+        self._guard_indexed()
         _check_completion_shape(record, record.get("attempt_id", ""))
         create_exclusive(self.completion_path(record["attempt_id"]), record)
         return hashlib.sha256(_bytes(record)).hexdigest()
@@ -516,6 +536,7 @@ class NaturalCollectionStore:
         return m
 
     def publish_marker(self, marker: dict) -> None:
+        self._guard_indexed()
         path = self.marker_path(marker["protocol_id"], marker["canonical_question_id"])
         if path.exists():
             existing = self.read_marker(marker["protocol_id"], marker["canonical_question_id"])
@@ -1111,6 +1132,9 @@ class CollectionReport:
     # completion and acceptance records are never modified) and storage problems that left no record
     storage: dict = field(default_factory=dict)
     storage_problems: list[str] = field(default_factory=list)
+    # M6.2 (D-278): the STRUCTURED identity of every unresolved entry (attempt, assignment, canonical question,
+    # protocol, attempt number) with its diagnostic text kept verbatim; ``unresolved`` stays the M3-M5 text list
+    unresolved_attempts: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if k != "captures"}
@@ -1403,7 +1427,9 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
         store.sweep_temporaries()
         for a in assignments:
             store.put_assignment(a)
-        stored = store.assignments()
+        # plain store: every assignment of the history (M3-M5 behaviour); indexed store (M6, D-256): the given ones
+        # plus every assignment with open (unaccepted) attempt history, found by indexed lookup
+        stored = store.collection_scope(assignments)
         validate_assignments(stored, env.pool)                  # D-183 on every load and resume
         notes = [r for a in stored if (r := recover(store, env, a))]
         recovered = [r for r in notes if not r.startswith(("unresolved:", "deferred:"))]
@@ -1577,12 +1603,44 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
                                        manifest_sha256=capture_binding["capture_manifest_sha256"])
             if queue:
                 queue.sort(key=lambda t: t[0].ordering.position)
-        verify_store(store, env.pool, render=env.render)
+        store.final_audit(env.pool, render=env.render, scope=stored)
         return CollectionReport(len(stored), accepted, sorted(set(awaiting)), executed, recovered, resumed, run_id,
                                 unresolved, deferred, batches, report_captures_incomplete, report_captures,
-                                storage_out, storage_problems)
+                                storage_out, storage_problems,
+                                unresolved_attempts=_unresolved_identity(store, stored, unresolved))
     finally:
         store.release()
+
+
+def _unresolved_identity(store: NaturalCollectionStore, stored: Sequence[CollectionAssignment],
+                         unresolved: Sequence[str]) -> list[dict]:
+    """Structured identity of the ``unresolved: <attempt_id>: <diagnostic>`` entries (M6.2, D-278), resolved through
+    the store's attempt history - never by guessing from the text alone. An entry whose attempt is not in the history
+    of exactly one stored assignment is kept with ``assignment_id`` None (ambiguous; owner review)."""
+    owners: dict = {}
+    wanted = set()
+    for u in unresolved:
+        parts = u.split(":", 2)
+        if len(parts) == 3:
+            wanted.add(parts[1].strip())
+    if wanted:
+        for a in stored:
+            for att in store.history(a):
+                if att.attempt_id in wanted:
+                    owners.setdefault(att.attempt_id, []).append((a, att))
+    out = []
+    for u in unresolved:
+        parts = u.split(":", 2)
+        att_id = parts[1].strip() if len(parts) == 3 else None
+        hits = owners.get(att_id, [])
+        a, att = hits[0] if len(hits) == 1 else (None, None)
+        out.append({"attempt_id": att_id, "assignment_id": a.assignment_id if a else None,
+                    "canonical_question_id": a.canonical_question_id if a else None,
+                    "protocol_id": a.protocol_id if a else None,
+                    "attempt_number": att.attempt_number if att else None,
+                    "diagnostic": parts[2].strip() if len(parts) == 3 else u, "entry": u,
+                    "ambiguous": len(hits) != 1})
+    return out
 
 
 def verify_store(store: NaturalCollectionStore, pool=None, *, render: Optional[Callable] = None) -> dict:

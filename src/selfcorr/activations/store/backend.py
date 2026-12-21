@@ -231,7 +231,7 @@ class LocalActivationStore:
         if not path.exists():
             if not create:
                 raise ConfigError(f"{self.root} is not an activation store (no store.json)")
-            if role not in ("primary", "working_copy", "backup", "cache"):
+            if role not in ("primary", "working_copy", "backup", "cache", "retention_subset"):
                 raise ConfigError(f"unknown store role {role!r}")
             self.root.mkdir(parents=True, exist_ok=True)
             from ...generation.natural import probe_publication

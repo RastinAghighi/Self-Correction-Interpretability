@@ -35,7 +35,7 @@ from ...contracts.capture import ActivationBlock, forward_index_of_position
 from ...contracts.common import RecordProvenance
 from ...contracts.positions import PositionSet
 from ...contracts.retention import BackupEvidence
-from .artifact import LayerDigest, build_and_publish, check_blocks_published, load_block, row_sha256s
+from .artifact import LayerDigest, build_and_publish, load_block, row_sha256s
 from .backend import ActivationStoreError, CorruptActivationData, LocalActivationStore
 from .encoding import encode, native_encoding, sha256, tensor_to_bytes
 from .reader import ActivationReader
@@ -137,13 +137,14 @@ def verify_existing_copy(source: ActivationStorageRecord, dst: LocalActivationSt
         if mine(got) != mine(source):
             raise CopyRefused(f"{cap}: the existing destination record conflicts with the source record "
                               "(metadata differs); preserved")
-        if idx is not None:
-            check_blocks_published(dst, list(idx.blocks))
-        for x in got.layers:
-            if x.stored.count:
-                res = reader.read_layer(cap, x.layer, verify_digest=True)
-                if len(res.available()) != x.stored.count:
-                    raise CopyRefused(f"{cap} layer {x.layer}: destination copy is incomplete; preserved")
+        # M6 (D-255, D-262): fresh bounded streaming verification - one block in memory at a time, exact per-layer
+        # coordinate inventory and content digests; no layer is materialized (M5-P3 limitation resolved)
+        from .streaming_verify import CopyVerificationFailed, stream_verify_record
+
+        try:
+            stream_verify_record(dst, cap, expected=source)
+        except CopyVerificationFailed as exc:
+            raise CopyRefused(f"{cap}: the existing destination copy fails verification ({exc}); preserved") from exc
     except CopyRefused:
         raise
     except ActivationStoreError as exc:
@@ -240,9 +241,14 @@ def verify_copy(src: LocalActivationStore, dst: LocalActivationStore, capture_ma
     a, b = rs.record(capture_manifest_id), rd.record(capture_manifest_id)
     if a.logical_content_sha256 != b.logical_content_sha256:
         raise CorruptActivationData(f"{capture_manifest_id}: copies differ in logical content")
-    for x in b.layers:
-        if x.stored.count:
-            rd.read_layer(capture_manifest_id, x.layer, verify_digest=True)
+    if b.representation.kind == "verified_subset":
+        raise CorruptActivationData(f"{capture_manifest_id}: a verified subset is not a full copy")
+    from .streaming_verify import CopyVerificationFailed, stream_verify_record   # M6: bounded streaming (D-255, D-262)
+
+    try:
+        stream_verify_record(dst, capture_manifest_id)
+    except CopyVerificationFailed as exc:
+        raise CorruptActivationData(str(exc)) from exc
     return {"capture_manifest_id": capture_manifest_id, "logical_content_sha256": b.logical_content_sha256,
             "source_store_id": src.store_id, "copy_store_id": dst.store_id,
             "same_physical_file": _same_physical_files(src, dst, a, b)}
@@ -254,6 +260,9 @@ def backup_evidence(src: LocalActivationStore, dst: LocalActivationStore, captur
     content digest (representation-independent), so a repacked backup still matches the original."""
     if dst.store_id == src.store_id:
         raise CopyRefused("a store is not a backup of itself")
+    got = dst.read_record(capture_manifest_id)
+    if got is not None and got[0].representation.kind == "verified_subset":
+        raise CopyRefused("a verified subset is never backup evidence for its parent (M6, D-255, D-262)")
     if dst.role != "backup":
         raise CopyRefused(f"destination store role is {dst.role!r}; only a store declared as 'backup' yields backup "
                           "evidence (a working copy or cache does not)")
@@ -287,6 +296,7 @@ def check_release(record: ActivationStorageRecord, *, copies: list[tuple[LocalAc
     for store, _role in copies:
         got = store.read_record(record.capture_manifest_id)
         if got is not None and got[0].logical_content_sha256 == record.logical_content_sha256 and \
+                got[0].representation.kind != "verified_subset" and \
                 store.role == "backup" and store.store_id != record.store_id:
             verified.append(store.store_id)
     if not verified:

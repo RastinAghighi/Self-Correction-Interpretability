@@ -331,6 +331,115 @@ M1.1 additions (D-161..D-166):
   authorization states (`none`, `superseded`, `stale`, `current`); readiness bindings, threshold binding, typed
   prerequisite re-evaluation and operation families (including the separate token-level experiment).
 
+### M6 annotation, collection and retention (2026-12-20; D-246..D-263; M6.1 D-264..D-271; M6.2 D-272..D-283; M6.3 D-284..D-286)
+
+M6 connects the M3-M5 outputs to versioned research populations without changing accepted traces. Each dimension
+remains a separate record, and every record is immutable and content-identified. A later version or a new record
+supersedes an earlier one; nothing is overwritten:
+
+```
+CollectionAuthority ── IndexedCollectionStore (claims/, indexed.json, index/collection_index.sqlite; D-256, D-258)
+      │ accepted ReasoningTrace (unified acceptance validator)        storage.evidence_index: intent -> evidence -> apply
+      ▼
+RevisedTraceSubject ──► AnnotationHistoryStore: AnnotationRequest (annreq_) -> AnnotationVersion (annver_, judge or
+      │                 human adjudication; explicit supersession) -> AnnotationSelection (annsel_, frozen per release)
+      │                 human_workflow: HumanWorkflowPlan (hwplan_, planning only), blind tasks, adjudication
+      ├──► AnchorSet (anchset_): causal_boundary (prefix-step-boundary v1) / fixed_interval / every_token
+      ▼
+TaskEligibility (telig_) = derive_labels(explicit anchors) ∩ verified original availability (all required layers)
+      │   scope: primary | auxiliary_partial | semantic_only | pending_annotation | not_annotated | not_eligible
+      ├──► ResearchPopulation (rpop_): natural roles, nested balanced final evaluation (DerivedEvaluationPopulation)
+      ├──► SaeReservoir (saeres_): training-only natural frame; bottom-k / Efraimidis-Spirakis; O(capacity)
+      ├──► CollectionRound (cround_): adequacy cells, population summary, stop/pause reason (training roles only)
+      ├──► MissingnessReport (mrep_), UnresolvedReview (urev_), readiness levels (research.readiness)
+      ▼
+Retention: ObligationLedger (robl_ open/close) -> RetentionPlan (rplan_, dry run) -> ReleaseSimulation (executed=False)
+           CopyVerification (fresh streaming reads), ActivationSubset (verified_subset; never a backup), inventory
+           execute_release: always raises (no deletion in M6)
+```
+
+Modules: `generation/indexed_store.py`, `storage/evidence_index.py`; `annotation/{revised,human_workflow,
+causal_boundaries}.py`; `contracts/{annotation_history,causal_positions,research,retention_obligations}.py`;
+`research/{eligibility,populations,reservoir,rounds,scheduler,unresolved,missingness,readiness}.py`;
+`activations/store/{streaming_verify,subset,inventory,retention_plan}.py`; fixtures `testing/{m6_fixtures,
+m6_crash}.py`. Changes to existing modules are additive. The plain store refuses to write an indexed history.
+`TraceAnnotation`, `ProbeLabelSet` and human adjudication accept revised trace ids. Copy verification now streams.
+`RawResponseStore` uses one temporary name per writer.
+
+Coordinates: anchor sets, eligibility cells and reservoir entries use generated-only positions `p` (`p` below the
+processed-token count). Stored activation positions are full-sequence `prompt_len + p`.
+`research.eligibility.available_generated_positions` converts between them, and a storage record whose prompt length
+or processed count differs from the trace is refused as shifted.
+
+**M6.1 corrections (2026-12-20; D-264..D-271).** These change the dataflow above as follows:
+
+* **Index sessions.** Every `EvidenceIndex` session opens with a reconcile step, then a rebuild if the index is
+  missing, otherwise a two-way verification (evidence to row and row to evidence, with a UNIQUE `relpath`). An
+  inconsistent index fails closed until an explicit repair.
+* **Annotation requests and attempts.** An `AnnotationRequest` binds the exact judge inputs and is published before
+  the judge runs. Every outcome is an `AnnotationAttempt` (`annatt_`).
+* **Adjudications.** These and their submissions are history evidence, so a human version without them is never
+  selected.
+* **Selections.** Each states its `JudgeAcceptance` (frozen or explicit unvalidated fixture).
+* **Eligibility.** It binds the selected version and content, the capture evidence and the same verified artifact.
+* **Populations and the reservoir.** These require a manifest-bound `LifecycleExposure` and a fixed
+  `NaturalFrameDefinition`.
+* **Collection rounds.** `research.rounds.RoundController` drives `run_collection` through durable intent and round
+  records, with committed storage.
+* **Pending protection.** With a ledger, annotation opens `pending_annotation` obligations and a selection closes
+  them for chosen traces. Unresolved reviews establish `unresolved_candidate` obligations, which only a disposing
+  resolution closes.
+* **Retention planning.** It counts only positive, current evidence.
+* **Readiness.** `require_m6_operation` runs inside every consequential entry point.
+
+**M6.2 corrections (2026-12-21; D-272..D-283).** These change the dataflow further:
+
+* **Availability.** Only a current `CopyVerificationRecord` of the same artifact (original write, verified copy or
+  repack, or a source-linked compared subset) establishes activation availability. A historical storage record alone
+  gives `activation_unverified`: labels are kept, but there are no positives or negatives and nothing reaches
+  populations, the token reservoir or the core. The checkpoint is point-in-time.
+* **Eligibility identity.** The id binds annotation request state and evidence, acceptance basis, checkpoint and
+  scope.
+* **Controller.** One call runs recover, reconcile, re-evaluate, then admit. Durable state:
+  * `identity.json` binds the protocol, candidate frame and policies;
+  * per-assignment `commit-*.json` records hold committed bytes;
+  * the intent, round and reconciliation chain is validated on open;
+  * a blocked recovery executes nothing, and identical decisions are not re-recorded.
+* **Reviews.** A resolution is published durably first. Then `reconcile_review_protection` closes the protection.
+  Adjudication is verified against the history.
+* **Unresolved generations.** `CollectionReport.unresolved_attempts` carries the structured identity, and an
+  ambiguous attempt-to-trace mapping is recorded for owner review.
+* **Selections.** Only the explicit synthetic `unvalidated_fixture` basis exists. Frozen acceptance is refused
+  pending an acceptance-result workflow. Outstanding requests make the trace a `pending` gap. Only resolved requests'
+  protection is closed, after the selection is durable.
+* **SAE.** `build_complete_trace_core` adds a bounded, trace-unit core of verified complete traces, independent of
+  the token reservoir. `publish_sae_selection` opens protection before publishing membership. A frame item may bind
+  the controller admission frame.
+* **Missingness.** Cells bind question and group identity, refuse an accepted generation without a trace, and state
+  `evidence_status`.
+
+**M6.3 corrections (2026-12-21; D-284..D-286).**
+
+* **Review protection.**
+  * Each review lifecycle has its own `unresolved_candidate` obligation, with reference `review:<lifecycle_id>`. A
+    reopening continues its lifecycle.
+  * `ReviewLog.put` re-derives identity and validates lineage on every pathway, and requires the annotation history
+    for an adjudicated resolution.
+  * Reconciliation re-validates, then closes only the resolution's own lifecycle protection.
+* **Controller recovery.** An interrupted admission checks reservations, then integrity, owner pause and budget,
+  before any unexecuted forward.
+  * Under a restriction, it records a pause with the admission outstanding.
+  * Already-generated work is reconciled with a zero-attempt recovery and committed, except under an integrity
+    failure.
+  * Population denominators come from the attempt history of admitted assignments.
+* **SAE reservoir.**
+  * Unverified items offering positions are refused.
+  * The reservoir carries per-sampled-trace evidence (`members`).
+  * Publication validates each trace's original record and checkpoint (trace, capture, content, source link, offset,
+    coverage) before opening obligations on the original artifact.
+  * Publication requires every obligation to be active before writing membership.
+* **Judge acceptance.** D-281 is owner-approved as the offline mechanism. Scientific acceptance is deferred to post-M8.
+
 ### Transitional architecture (during M1-M8)
 
 | State | Components |
@@ -340,7 +449,9 @@ M1.1 additions (D-161..D-166):
 | Historical compatibility paths | `GenerationTrace` v1/v2 (readable unchanged) and `reasoning_trace.from_legacy_generation_trace` (unknown provenance stays unknown); `ActivationRecord` v1 (placeholder, never produced) |
 | Contract-only (incomplete) | all target contracts above, including the M1.1 lifecycle, derived-population, historical-claim and readiness corrections; cross-record validators exist but no runtime path calls them yet |
 | Offline fixture implementation (M4) | original activation capture hooks, bounded in-process sink, capture manifests v2 (tiny CPU fixtures only) |
-| Not implemented | storage engine (M5), eligibility/retention controllers and causal boundary detector (M6), read paths and instrumentation (M7) |
+| Offline fixture implementation (M5) | transactional activation storage, local reference backend (synthetic and tiny-model data only) |
+| Offline fixture implementation (M6) | indexed authoritative collection store, revised-trace annotation history and selection, human workflow planning, prefix-only causal boundary detector, task eligibility, research populations, natural SAE reservoir, rounds and adequacy, bounded scheduler, unresolved review, retention obligations, streaming copy verification, verified subsets, storage inventory, dry-run release planning, missingness and readiness (see "M6 annotation, collection and retention" below) |
+| Not implemented | read paths and instrumentation (M7); trusted authorization and integrated release validation (M8); release execution (never in M6) |
 | Scientifically blocked | every scientific operation (`contracts/operation_readiness.py`): no operation-specific evidence or authorization exists |
 
 Atomic changes still ahead (M0 §17.9): the slot/quota removal set (M2), the writer switch to `ReasoningTrace` with
