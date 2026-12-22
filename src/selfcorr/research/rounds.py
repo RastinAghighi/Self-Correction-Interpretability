@@ -387,6 +387,12 @@ class RoundController:
         return json.loads(p.read_text("utf-8")) if p.exists() else None
 
     @property
+    def configuration(self) -> dict:
+        """What this controller is configured to do (a copy): tasks and horizons, adequacy and stopping policy,
+        backlog limit and admission estimate."""
+        return json.loads(json.dumps(self._config))
+
+    @property
     def frame_sha256(self) -> Optional[str]:
         i = self.identity()
         return i["frame_sha256"] if i else None
@@ -493,9 +499,11 @@ class RoundController:
                   eligibility_for: Callable[[Sequence], Sequence[TaskEligibilityRecord]],
                   owner_pause: Optional[str] = None, integrity_failure: Optional[str] = None,
                   budget_remaining: Optional[int] = None, fault: Optional[Callable[[str], None]] = None,
-                  decided_at: Optional[datetime] = None) -> CollectionRoundRecord:
+                  decided_at: Optional[datetime] = None, admit_new: bool = True) -> CollectionRoundRecord:
         """Recover, reconcile, re-evaluate, then (only if permitted) admit up to ``batch`` new training assignments
-        of the bound frame. ``fault`` is a test seam (``after_intent``, ``after_collection``, ``after_commit``)."""
+        of the bound frame. ``admit_new=False`` (M8.1, D-347) stops after recovery and reconciliation: the caller's
+        reservation covers the work admitted earlier and nothing else. ``fault`` is a test seam (``after_intent``,
+        ``after_collection``, ``after_commit``)."""
         from .readiness import require_m6_operation
 
         require_m6_operation("offline_collection_rounds", namespace=env.provenance.namespace,
@@ -556,6 +564,8 @@ class RoundController:
             if pre.decision != "continue":
                 return pre
             index, previous = pre.round_index + 1, pre.round_id
+        if not admit_new:
+            return pre
 
         # 4. ADMIT new work (every reservation checked; a refusal stops admission without leaking)
         admitted = []
@@ -616,6 +626,9 @@ class RoundController:
             unsettled = [a for a in produced if store.read_marker(a.protocol_id, a.canonical_question_id) is None]
             if unsettled:                                  # recovery bounded to ZERO new attempts (no forward)
                 run_collection(store, env, unsettled, max_new_attempts=0)
+                # M8.1 (D-347): an attempt cut off in the middle fails technically here. While its protocol still
+                # allows a retry the question is unfinished, not final: it is resumed when permitted, never lost
+                produced = [a for a in produced if not _retry_open(store, a)]
             self._commit(produced, iid, self._state["admitted"], bytes_for, fault)
         unexecuted = [a for a in pending_work if a not in produced]
         for a in unexecuted:
@@ -745,6 +758,15 @@ def _dispatched(store, a) -> bool:
     """True when the assignment's generation was already dispatched (accepted, or an attempt beyond ``planned``)."""
     st = store.state(a)
     return st.accepted_attempt_id is not None or (st.last is not None and st.last.status != "planned")
+
+
+def _retry_open(store, a) -> bool:
+    """True while the last attempt failed technically and the protocol would still retry it automatically."""
+    from ..generation.natural import NO_AUTOMATIC_RETRY, _retry_allowed
+
+    st = store.state(a)
+    return (st.accepted_attempt_id is None and st.last is not None and st.last.status == "failed_technical"
+            and st.last.failure.reason_code not in NO_AUTOMATIC_RETRY and _retry_allowed(a, st.attempts))
 
 
 def _generation_accounting(store, assignments) -> dict:

@@ -20,6 +20,7 @@ from .common import RecordProvenance, SamplingParams, StorageRef
 from .dataset_manifest import DatasetManifest, ShardEntry
 from .evaluation import ComputeInfo, EvaluationRecord, SteeringSpec
 from .external_annotation import ExternalAnnotationRecord
+from .execution_plan import EvidenceDecision, ExecutionPlan
 from .human_validation import (
     AdjudicationRecord,
     AssignmentPlan,

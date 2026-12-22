@@ -2,7 +2,7 @@
 
 M7 implements OFFLINE engineering only: synthetic records in the ``test`` namespace, random-weight tiny CPU models or
 scripted fixtures. Every scientific operation it touches is refused here whatever evidence, record or configuration
-is supplied - trusted operation-specific execution authorization is an M8 responsibility. The existing gate table
+is supplied - also by a signed owner approval, which only M8 verification can assess. The existing gate table
 (:data:`~selfcorr.contracts.operation_readiness.OPERATION_GATES`) is reused to report what each refused operation
 would require; nothing here evaluates or grants an authorization.
 
@@ -46,7 +46,7 @@ def require_m7_operation(operation: str, *, provenance=None, namespace: Optional
     """Raise unless ``operation`` is an M7 offline engineering operation on synthetic test-namespace data."""
     if operation in M7_REFUSED_SCIENTIFIC:
         raise M7Refused(f"{operation}: scientific operation refused in M7 (production is NO-GO; no record, evidence "
-                        "or configuration authorizes it; trusted authorization is M8)")
+                        "or configuration authorizes it here)")
     if operation not in M7_ENGINEERING:
         raise M7Refused(f"{operation}: unknown M7 operation")
     if provenance is not None:

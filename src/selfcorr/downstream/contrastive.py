@@ -403,7 +403,7 @@ def balance_diagnostics(pop: ContrastivePopulation, obs_set, *, provenance: Reco
 def check_reviewable(pop: ContrastivePopulation, diagnostics: Optional[BalanceDiagnostics], obs_set) -> None:
     """A contrastive construction can be declared scientifically reviewed only with ITS complete, intact balance
     diagnostics: they are recomputed from the population and its observation set and must match exactly (the
-    review itself, and any interpretation of a direction, remain owner decisions after M8)."""
+    review itself, and any interpretation of a direction, remain owner decisions)."""
     if diagnostics is None:
         raise ContrastiveRefused("no balance diagnostics are associated with this contrastive construction")
     try:

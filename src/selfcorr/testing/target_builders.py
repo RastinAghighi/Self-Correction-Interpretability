@@ -351,19 +351,87 @@ READINESS_IMPL = "a" * 40
 READINESS_BOUND = {"config_sha256": "c" * 64, "model_id": "deepseek_r1_distill_llama_8b",
                    "model_revision": "6a6f4aa4197940add57724a7707d069478df56b1",
                    "tokenizer_revision": "6a6f4aa4197940add57724a7707d069478df56b1", "release_id": "drel_" + "5" * 24}
+# M8.1: component identities stated by default by both the evidence and the context of the fixtures
+READINESS_COMPONENTS = {k: f"fixture-{k}" for k in (
+    "prompt_template", "capture_implementation", "precision", "backend", "storage_backend", "judge_config",
+    "annotation_policy", "label_derivation", "population", "training_membership")}
+
+
+def readiness_report(ev_or_data) -> str:
+    """The synthetic supporting report of a fixture evidence record (its own subject line and nothing else)."""
+    from ..contracts.evidence_support import subject_line
+
+    d = ev_or_data if isinstance(ev_or_data, dict) else ev_or_data.model_dump(mode="json")
+    line = subject_line(dependencies=(d.get("details") or {}).get("dependencies"), **{k: d.get(k) for k in (
+        "operation", "requirement_id", "infrastructure_track", "status", "implementation_version", "bound",
+        "thresholds_applied", "measurements")})
+    return f"Synthetic fixture report (no real run).\n\n{line}\n"
+
+
+def write_reports(root, evidence):
+    """Write the supporting report of every passing fixture record below ``root`` and return ``root``."""
+    from pathlib import Path
+
+    for e in evidence:
+        if e.status == "passed" and "report_sha256" in e.details:
+            p = Path(root) / e.report_ref
+            if not p.exists():
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(readiness_report(e).encode("utf-8"))
+    return Path(root)
+
+
+def with_intact_reports(fn):
+    """``fn`` (an evaluation taking the evidence sequence as its first or second argument) called with an artifact
+    location that holds an intact report for every supplied record, unless the call names a location itself. Lets
+    tests about OTHER rules supply evidence whose support is in order (M8.1, D-348)."""
+    import functools
+
+    @functools.wraps(fn)
+    def call(*args, **kw):
+        if "artifact_root" in kw:
+            return fn(*args, **kw)
+        ev = kw.get("evidence") or next((a for a in args if isinstance(a, (list, tuple))), ())
+        return fn(*args, artifact_root=write_reports(_report_directory(), [e for e in ev if hasattr(
+            e, "report_ref")]), **kw)
+    return call
+
+
+def _report_directory():
+    """One temporary directory per process; report names contain their digest, so records never share a file."""
+    import tempfile
+
+    global _REPORTS
+    if _REPORTS is None:
+        _REPORTS = tempfile.TemporaryDirectory(prefix="selfcorr-reports-")
+    return _REPORTS.name
+
+
+_REPORTS = None
 
 
 def readiness_evidence(op: str, req: str, kind: str, *, sci: bool = True, track: str = "target_shared_pool",
                        status: str = "passed", bound: Optional[dict] = None, **kw: Any):
     from datetime import date
 
-    from ..contracts.operation_readiness import GateEvidence, content_identifier
+    from ..contracts.operation_readiness import REQUIREMENT_DEPENDENCIES, GateEvidence, content_identifier
 
     data = {"operation": op, "requirement_id": req, "kind": kind, "infrastructure_track": track, "status": status,
             "implementation_version": READINESS_IMPL, "bound": dict(bound or READINESS_BOUND),
-            "procedure": f"{req}-procedure", "report_ref": "docs/report.md", "evidence_date": date(2026, 12, 5),
+            "procedure": f"{req}-procedure", "evidence_date": date(2026, 12, 5),
             "provenance": scientific_provenance() if sci else provenance()}
     data.update(kw)
+    # M8.1 (D-348): the record states its components and names a real, digest-bound report (see write_reports)
+    need = REQUIREMENT_DEPENDENCIES.get(req, ())
+    details = dict(data.get("details") or {})
+    if need:
+        details.setdefault("dependencies", {f: READINESS_COMPONENTS[f] for f in need})
+    data["details"] = details
+    if data["bound"] is not None and not isinstance(data["bound"], dict):
+        data["bound"] = data["bound"].model_dump()
+    digest = sha(readiness_report(data))
+    details.setdefault("report_sha256", digest)
+    data.setdefault("report_ref", f"reports/{op}-{req}-{digest[:12]}.md")
     return GateEvidence.model_validate({**data, "evidence_id": content_identifier(GateEvidence, data)})
 
 
@@ -386,4 +454,4 @@ def readiness_context(op: str, track: str = "target_shared_pool", *, bound: Opti
 
     return OperationContext(operation=op, infrastructure_track=track, implementation_version=implementation_version,
                             execution_scope=scope, bound=EvidenceBinding(**(bound or READINESS_BOUND)),
-                            thresholds=thresholds)
+                            thresholds=thresholds, dependencies=dict(READINESS_COMPONENTS))

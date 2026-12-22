@@ -629,6 +629,9 @@ def test_retention_history_rejects_altered_requirements_and_origin():
 
 # ============================================================================== readiness (11)
 
+# M8.1 (D-348): readiness now requires each record's supporting report to exist and be intact. These tests are about
+# other rules, so every record gets an intact report; missing and modified reports: test_m81_evidence_integrity.py.
+evaluate_operation = tb.with_intact_reports(evaluate_operation)
 SUBJECT_OK = dict(tb.READINESS_BOUND)
 
 
@@ -656,15 +659,21 @@ def test_threshold_evidence_must_match_the_current_threshold():
     ev = [*_offline(), *_pretrained_evidence(),
           # M3: the bounded run's capture-parity result is now required by the dependent operation
           _ev("execution_configuration_validation", "pretrained_capture_parity", "pretrained_validation"),
+          # M8.1 (D-349): the tolerance is approved before the run that is judged against it
+          _ev("execution_configuration_validation", "numerical_tolerance", "methodological_approval",
+              thresholds_applied={"activation_tolerance": 0.80}),
           _ev("execution_configuration_validation", "batching_numerics", "empirical_execution",
               measurements={"max_abs_activation_difference": 0.5}, thresholds_applied={"activation_tolerance": 0.80})]
     ctxs = _contexts("offline_infrastructure_tests", "bounded_pretrained_validation")
     ok = evaluate_operation(tb.readiness_context("execution_configuration_validation", activation_tolerance=0.80),
                             ev, [], ctxs)
-    assert ok.ready
+    # M8 (D-334): batching_numerics is the RESULT of this validation run, not a condition of running it; the threshold
+    # safeguard is unchanged and applies to the result, which every dependent operation requires.
+    assert ok.ready and ok.result_state == "passed"
     stricter = evaluate_operation(tb.readiness_context("execution_configuration_validation",
                                                        activation_tolerance=0.95), ev, [], ctxs)
-    assert not stricter.ready and any("evaluated against activation_tolerance=0.8" in x for x in stricter.blockers)
+    assert stricter.result_state == "not_established" and not stricter.results[0]["passed"]
+    assert any("evaluated against activation_tolerance=0.8" in x for x in stricter.results[0]["reasons"])
     with pytest.raises(ValidationError, match="records max_abs_activation_difference"):
         _ev("execution_configuration_validation", "batching_numerics", "empirical_execution")
     with pytest.raises(ValidationError, match="contradicts"):
@@ -717,16 +726,17 @@ def test_authorization_must_match_scope_and_implementation():
     ev = [*_offline(), *_pretrained_evidence()]
     ctxs = _contexts("offline_infrastructure_tests")
     ctx = tb.readiness_context("bounded_pretrained_validation")
-    assert evaluate_operation(ctx, ev, [tb.readiness_authorization("bounded_pretrained_validation")],
-                              ctxs).authorized_for_execution
+    # M8 (D-338): a matching structural record is reported as such; it no longer authorizes execution by itself
+    matching = evaluate_operation(ctx, ev, [tb.readiness_authorization("bounded_pretrained_validation")], ctxs)
+    assert matching.authorization_record_matches and not matching.authorized_for_execution
     for auth in (tb.readiness_authorization("bounded_pretrained_validation", scope="pilot"),
                  tb.readiness_authorization("bounded_pretrained_validation", implementation_version="b" * 40),
                  tb.readiness_authorization("original_activation_capture")):
         rep = evaluate_operation(ctx, ev, [auth], ctxs)
-        assert rep.scientifically_ready and not rep.authorized_for_execution
+        assert rep.scientifically_ready and not rep.authorized_for_execution and not rep.authorization_record_matches
     assert not evaluate_operation(tb.readiness_context("bounded_pretrained_validation", scope=None), ev,
                                   [tb.readiness_authorization("bounded_pretrained_validation")],
-                                  ctxs).authorized_for_execution
+                                  ctxs).authorization_record_matches
 
 
 def test_operation_families_stay_separate():

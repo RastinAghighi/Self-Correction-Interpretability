@@ -228,7 +228,7 @@ selfcorr dedup readiness         operation-specific gates (inventory, fixture de
 Fail-closed rules: an unresolved required pair (unverified, uncertain, malformed or one-dimension-only) holds both
 questions in `pending_review`; inconsistent equivalence is held for review; reference disagreement is quarantined;
 protected membership and protected leakage groups exclude discovery use; incomplete or unvalidated releases cannot be
-role-assigned scientifically; no M2 release is scientifically approved (trusted authorization is M8).
+role-assigned scientifically; no release is scientifically approved (no owner identity is enrolled; D-327).
 
 Retired (historical, readable only): `configs/historical/slot_architecture/` via `selfcorr.config.historical`;
 per-dataset cleaned exports (`iter_cleaned`, `dedup publish/fetch`) for slot-era runs. Still legacy and untouched by M2:
@@ -531,7 +531,48 @@ Four narrow corrections to boundaries M7.1 already defined; no new component:
 | Overhead comparisons | latency and generated-token values need the same explicit `aggregation_basis`; missing or different bases are refused, free text is never parsed and nothing is converted (D-320) |
 | Payload inside one fetch | a decoded block is released before the next is read; a diagnostic result is assembled directly in the computation dtype next to its native row copies; the retriever peak includes the uncached block and the cache, the pipeline bound states that it excludes that block (D-321) |
 
-### Transitional architecture (during M1-M8)
+### M8 integrated offline validation and trusted authorization (2026-12-21; D-322..D-345)
+
+M8 adds two small packages and connects existing components. It changes no methodology and stores no scientific data.
+
+```
+owner-signed ExecutionPlan ──verify──► production trust (fixed system directory; not enrolled)
+      │ one execution, cumulative limits
+      ▼
+ExecutionLedger ◄─reserve / settle─ run_authorized_round ──► RoundController ──► collection store (M3-M6)
+evaluate_operation: requirements (may it run?) ≠ results (did it pass?) ──► dependents need both
+assess_freshness ── why evidence is stale, in words      offline_acceptance ── twelve areas; authorizes nothing
+audit_lineage, audit_isolation, storage/memory/compute preflight ── read-only over existing records
+```
+
+* `selfcorr.authorization` (`trust`, `verify`, `ledger`) and `contracts.execution_plan`: signed plans, signed evidence
+  decisions, cumulative accounting. It only verifies; signing exists in test support alone.
+* `selfcorr.validation` (`freshness`, `lineage`, `leakage`, `preflight`, `acceptance`): read-only audits and estimates.
+* `research.authorized_rounds`: rounds inside one authorization.
+* `contracts.operation_readiness`: results separated from requirements, conflicts independent of order, transitive
+  identities, component dependencies, and `authorized_for_execution` only from a verified production approval.
+* `scripts/release_inventory.py`: compares a published commit with the reviewed tree.
+
+Scientific entry points of M2-M7 still refuse every scientific operation. Enrolling an owner identity is therefore
+necessary but not sufficient: enabling a scientific operation is a separate, reviewed change after M8.
+
+M8.1 corrections (D-346..D-353):
+
+| Concern | Rule |
+|---|---|
+| Accounting | `TrustConfiguration.accounting_root` registers one ledger directory per execution; it is no argument of any caller |
+| Sessions | an OS lock around each change, the newest session only; a work lock while a round runs; `accounting_only` sessions settle finished work after expiry or revocation |
+| Evidence | `contracts.evidence_support` is the only definition of an intact report; readiness and freshness share it and need the artifact location |
+| Storage | `validation.preflight.question_storage` is the only definition of durable bytes per question (encoded blocks, metadata, copies) |
+| Collection approval | `collection_policies` puts frame, order, tasks, adequacy, stopping and bounds into the signed plan |
+| Membership | `audit_lineage` derives expected observations and lists what remains unestablished |
+
+M8.2 correction (D-354): `run_authorized_round` measures free space before a new reservation and again before a resumed
+one admits or generates anything. `remaining_storage` is what the resumed work may still write; with the staging space it
+must fit, otherwise the call returns `insufficient_storage` with the reservation and admission unchanged. Settling
+finished work has no space requirement.
+
+### Transitional architecture (M1-M8)
 
 | State | Components |
 |---|---|
@@ -543,11 +584,12 @@ Four narrow corrections to boundaries M7.1 already defined; no new component:
 | Offline fixture implementation (M5) | transactional activation storage, local reference backend (synthetic and tiny-model data only) |
 | Offline fixture implementation (M6) | indexed authoritative collection store, revised-trace annotation history and selection, human workflow planning, prefix-only causal boundary detector, task eligibility, research populations, natural SAE reservoir, rounds and adequacy, bounded scheduler, unresolved review, retention obligations, streaming copy verification, verified subsets, storage inventory, dry-run release planning, missingness and readiness (see "M6 annotation, collection and retention" below) |
 | Offline fixture implementation (M7) | downstream observation, representation and dataset-view identities; verified retrieval; deterministic streaming with resume; matched layer coverage; trace-balanced weights and evaluation aggregation; training-only normalization; contrastive populations and balance diagnostics; score and displacement coordinate mathematics; temporal windows and read-only coverage planning; SAE membership consumption; intervention provenance and causal feasibility; computational instrumentation semantics (see "M7 downstream compatibility and instrumentation" above) |
-| Not implemented | classifier and SAE training, steering and final scientific evaluation (post-M8, separately authorized); trusted authorization and integrated release validation (M8); release execution (never in M6 or M7) |
+| Offline fixture implementation (M8) | integrated workflows, lineage and isolation audits, evidence freshness, signed owner plans with cumulative accounting (disposable test identities only), authorized rounds, resource preflight, release inventory (see "M8 integrated offline validation and trusted authorization" above) |
+| Not implemented | classifier and SAE training, steering and final scientific evaluation (post-M8, separately authorized); enrolment of the owner identity; release execution (never in M6-M8) |
 | Scientifically blocked | every scientific operation (`contracts/operation_readiness.py`): no operation-specific evidence or authorization exists |
 
-Atomic changes still ahead (M0 §17.9): the slot/quota removal set (M2), the writer switch to `ReasoningTrace` with
-attempts (M3), the profile backend switch with gate and readiness updates (M3), the readiness gate replacement (M6).
+The atomic changes planned in M0 §17.9 (slot and quota removal, `ReasoningTrace` writer, profile backend switch, readiness
+gate replacement) were completed in M2, M3 and M6.
 
 ## Principles
 

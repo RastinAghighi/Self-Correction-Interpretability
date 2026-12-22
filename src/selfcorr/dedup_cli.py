@@ -69,6 +69,8 @@ def register(sub, common: argparse.ArgumentParser) -> None:
     r.add_argument("--authorization", action="append", default=[],
                    help="ExecutionAuthorization record (JSON) for a scientific operation; repeatable")
     r.add_argument("--evidence", action="append", default=[], help="GateEvidence record (JSON); repeatable")
+    r.add_argument("--artifact-root", help="directory that holds the reports named by the evidence; "
+                   "without it no evidence is verified")
     r.add_argument("--scope", help="execution scope named by the authorization")
 
     act.add_parser("status", parents=[common, root], help="list dedup runs and their stage checkpoints")
@@ -88,6 +90,8 @@ def register(sub, common: argparse.ArgumentParser) -> None:
     rd.add_argument("--dedup-config", help="dedup config file (default: configs/dedup/global.yaml)")
     rd.add_argument("--release-id", help="release the publication/assignment gates are evaluated for")
     rd.add_argument("--evidence", action="append", default=[], help="GateEvidence record (JSON); repeatable")
+    rd.add_argument("--artifact-root", help="directory that holds the reports named by the evidence; "
+                   "without it no evidence is verified")
 
     act.add_parser("evaluate-retrieval", parents=[common],
                    help="MinHash candidate retrieval (datatrove vs native) on controlled math duplicate pairs")
@@ -163,6 +167,7 @@ def _run(reg: Registry, args) -> int:
                          operation=args.operation, execution_scope=args.scope,
                          readiness_evidence=_records(args.evidence, GateEvidence),
                          readiness_authorizations=_records(args.authorization, ExecutionAuthorization),
+                         readiness_artifacts=Path(args.artifact_root) if args.artifact_root else None,
                          log=lambda m: print(m, file=sys.stderr, flush=True))
     run = engine.open_run(resume=args.resume, allow_missing_discovery=args.allow_missing_discovery)
     state = engine.run(run)
@@ -202,7 +207,7 @@ def _assign_roles(reg: Registry, args) -> int:
     namespace = bundle.manifest.provenance.namespace
     if namespace == "scientific":
         raise SafetyGateError("scientific research-role assignment is not executed in M2 (allocation sizes and "
-                              "evaluation design unset, D-160; trusted authorization is M8)")
+                              "evaluation design unset, D-160; no production owner identity is enrolled)")
     cfg = parse_config(Path(args.roles_config), ResearchRolesConfig) if args.roles_config else \
         load_target_configs(reg.config_dir)["research_roles"]
     request = request_from_config(cfg, namespace=namespace)   # drafts are refused here
@@ -234,7 +239,8 @@ def _readiness(reg: Registry, args) -> int:
                               release_id=args.release_id,
                               thresholds={"near_duplicate_threshold": pool.dedup.near_duplicate_threshold,
                                           "semantic_threshold": pool.dedup.semantic_threshold},
-                              evidence=_records(args.evidence, GateEvidence)), args.json)
+                              evidence=_records(args.evidence, GateEvidence),
+                              artifact_root=Path(args.artifact_root) if args.artifact_root else None), args.json)
     return 0
 
 

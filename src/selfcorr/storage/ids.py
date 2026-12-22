@@ -61,6 +61,9 @@ ID_PREFIXES: dict[str, str] = {
     "compute_measurement": "cmeas",
     "gate_evidence": "gev",
     "execution_authorization": "xauth",
+    # M8 owner-signed plans and evidence decisions
+    "execution_plan": "xplan",
+    "evidence_decision": "xrec",
     # M1.1 corrective additions
     "derived_population": "dpop",
     "historical_claim": "hclaim",

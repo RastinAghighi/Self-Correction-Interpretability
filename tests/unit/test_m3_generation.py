@@ -601,10 +601,12 @@ def test_generation_readiness_is_operation_specific_and_noncircular():
                                 "pretrained_validation")]
     from selfcorr.contracts.operation_readiness import evaluate_operation
 
-    rep = evaluate_operation(tb.readiness_context("bounded_pretrained_validation"), ev,
+    # M8.1 (D-348): with intact supporting reports (see test_m81_evidence_integrity.py)
+    rep = tb.with_intact_reports(evaluate_operation)(tb.readiness_context("bounded_pretrained_validation"), ev,
                              [tb.readiness_authorization("bounded_pretrained_validation")],
                              {"offline_infrastructure_tests": tb.readiness_context("offline_infrastructure_tests")})
-    assert rep.scientifically_ready and rep.authorized_for_execution
+    # M8 (D-338): a matching structural record is not owner consent
+    assert rep.scientifically_ready and rep.authorization_record_matches and not rep.authorized_for_execution
 
 
 def test_m3_refuses_every_scientific_generation_operation():

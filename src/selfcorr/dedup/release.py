@@ -14,7 +14,8 @@ Release states (reported by :func:`release_state`):
   :class:`ReleaseValidationError`);
 * ``validated_structural``    - complete and structurally validated, but not scientifically approved;
 * ``scientifically_approved`` - additionally ready and authorized under ``global_dedup_release`` with trusted owner
-  authorization. Unreachable in M2: trusted authorization provenance is M8 work, so no M2 release reaches it.
+  authorization. Unreachable here: M8 can verify a signed owner approval, but no production owner identity is
+  enrolled and scientific publication is refused, so no release reaches it.
 
 A structurally valid artifact is never a scientifically approved release, and a historical slot-era cleaned manifest
 marked ``final`` is not a :class:`~selfcorr.contracts.pool.DedupReleaseManifest` and cannot be loaded here.
@@ -44,7 +45,9 @@ MANIFEST_FILE = "release_manifest.json"
 INDEX_FILE = "files.json"
 LOG_FILE = "verification_log.jsonl"
 DIAGNOSTICS_FILE = "diagnostics.json"
-TRUSTED_AUTHORIZATION_AVAILABLE = False   # M8: trusted owner-authorization provenance is not implemented
+# M8 (D-338): signed approvals can be verified (selfcorr.authorization), but no production owner identity is enrolled and
+# no scientific operation is executed at this checkpoint. A later, separately approved change turns this on.
+TRUSTED_AUTHORIZATION_AVAILABLE = False
 
 
 class ReleaseValidationError(SafetyGateError):
@@ -295,7 +298,7 @@ def release_state(bundle: ReleaseBundle, *, readiness: Optional[Any] = None) -> 
                     and m.is_complete_scientific_release)
     blockers = list(m.blockers) + list((m.details or {}).get("scientific_blockers", []))
     if not TRUSTED_AUTHORIZATION_AVAILABLE:
-        blockers.append("scientific approval needs trusted owner-authorization provenance (not implemented; M8)")
+        blockers.append("scientific approval needs a trusted owner approval; no production owner identity is enrolled (M8)")
     return {"release_id": m.release_id, "release_kind": m.release_kind, "completeness": m.completeness,
             "validation_state": m.validation_state, "structural_state": structural,
             "state": "scientifically_approved" if approved else structural,

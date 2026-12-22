@@ -132,6 +132,30 @@ def encode(logical: bytes, enc: StoredEncoding) -> bytes:
     return zlib.compress(_shuffle(logical, ELEMENT_BYTES[enc.logical_dtype]), int(level))
 
 
+def encoded_size_bound(logical_nbytes: int, codec: Optional[str]) -> int:
+    """The most bytes :func:`encode` may produce for ONE block of ``logical_nbytes`` native bytes, whatever its content
+    (M8.1, D-350). Incompressible data grows, so the logical size is never this bound for a real codec.
+
+    * no codec: the logical bytes themselves;
+    * ``zlib`` and ``shuffle-zlib`` (the shuffle is a permutation): the documented ``compressBound`` of zlib for the
+      default window and memory level; a zlib-ng build may add up to one bit per byte, so its larger bound is used
+      when the interpreter reports one;
+    * ``lzma``: an xz stream with one block. LZMA2 stores a chunk uncompressed when it would grow, at a few header
+      bytes per chunk of at most 64 KiB; half-size chunks and 256 bytes for stream, block, index and check are assumed.
+    """
+    check_codec(codec)
+    n = logical_nbytes
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise UnsupportedEncoding(f"a logical block size is a non-negative integer, not {n!r}")
+    if codec is None:
+        return n
+    if codec.startswith("lzma:"):
+        return n + 6 * (n // (32 << 10) + 1) + 256
+    if hasattr(zlib, "ZLIBNG_VERSION"):              # pragma: no cover - depends on the interpreter build
+        return n + (n + 7) // 8 + 64
+    return n + (n >> 12) + (n >> 14) + (n >> 25) + 13
+
+
 def decode(physical: bytes, enc: StoredEncoding, logical_nbytes: int) -> bytes:
     check_encoding(enc)
     codec = enc.compression

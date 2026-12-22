@@ -8,7 +8,8 @@ evidence or authorization is supplied. Release execution (deletion of original a
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from pathlib import Path
+from typing import Mapping, Optional, Sequence
 
 from ..contracts.operation_readiness import (OPERATION_GATES, ExecutionAuthorization, GateEvidence,
                                              OperationContext, evaluate_operation)
@@ -60,7 +61,9 @@ def _levels(operation: str) -> dict:
 
 def m6_readiness(operation: str, *, evidence: Sequence[GateEvidence] = (),
                  authorizations: Sequence[ExecutionAuthorization] = (),
-                 context: Optional[OperationContext] = None) -> dict:
+                 context: Optional[OperationContext] = None,
+                 prerequisite_contexts: Optional[Mapping[str, OperationContext]] = None,
+                 artifact_root: Optional[Path] = None) -> dict:
     """Readiness view: always ``ready: False`` for scientific operations in M6 (with the existing gate's blockers)."""
     if operation in M6_ENGINEERING:
         return {"operation": operation, "scientific": False, "ready": True, "scope": "offline engineering only",
@@ -72,7 +75,8 @@ def m6_readiness(operation: str, *, evidence: Sequence[GateEvidence] = (),
     if gate is None:
         blockers.append("deletion of original activation data is unavailable in M6")
     elif context is not None:
-        report = evaluate_operation(context, evidence, authorizations)
+        report = evaluate_operation(context, evidence, authorizations, prerequisite_contexts,
+                                    artifact_root=artifact_root)
         blockers += list(report.blockers)
     else:
         spec = OPERATION_GATES[gate]

@@ -488,7 +488,8 @@ def plan_retention(primary: LocalActivationStore, ledger: ObligationLedger, *,
 
 
 NOTICES = ("execution unavailable in M6: no original activation data are deleted",
-           "a structured authorization record is not evidence of genuine owner consent (trusted authorization is M8)")
+           "a structured authorization record is not evidence of genuine owner consent (M8 "
+           "verifies signed owner approvals; no production owner identity is enrolled)")
 
 
 def release_binding(plan: RetentionPlan, capture_manifest_id: str, requested_scope: str) -> dict:

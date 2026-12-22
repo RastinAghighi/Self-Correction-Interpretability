@@ -232,7 +232,7 @@ def load_research_model(model_cfg: "ModelConfig", profile: "ProfileConfig", *, d
     Fail closed, in this order, before Transformers is imported (M3.1 closure, D-200): the profile gate
     (``guard_model_load``); a named pinned-model ``operation``; that operation's readiness gate
     (``readiness.require_generation_operation``), which refuses every pinned-model operation in M3 whatever records
-    are supplied (locally created authorization records are not owner consent, M8); a pinned revision. There is no
+    are supplied (locally created authorization records are not owner consent, D-338); a pinned revision. There is no
     override argument: a later checkpoint authorizes loading by changing the readiness gate, not this function."""
     from ..orchestration.gates import guard_model_load
     from .readiness import require_generation_operation

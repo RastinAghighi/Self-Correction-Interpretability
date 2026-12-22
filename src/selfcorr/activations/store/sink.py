@@ -30,7 +30,7 @@ observation ``failed`` after completion).
 Memory bounds: resident finalized vectors are bounded by the M4 sink limits, transfer buffers by the pool, queued
 writes by the writer queue. Per-coordinate *metadata* (``CapturedCoordinate`` and the staging checksum) is retained for
 every finalized vector for the lifetime of the sink, so total process memory still grows with the number of captured
-coordinates (documented limitation; compact columnar evidence is an M7/M8 integration checkpoint).
+coordinates (documented limitation; compact columnar evidence is still open).
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ from ...storage.ids import content_digest
 from ..capture import TENSOR_DTYPES, BoundedCaptureSink, SinkStateError
 from .artifact import LayerDigest, build_and_publish, load_block
 from .backend import ActivationStoreError, FaultPoints, LocalActivationStore
-from .encoding import ELEMENT_BYTES, native_encoding
+from .encoding import encoded_size_bound, ELEMENT_BYTES, native_encoding
 from .transfer import BufferPool, PoolUnavailable, TransferEngine, TransferIntegrityError, make_transfer_engine
 from .writer import SYNC_MODES, BlockJob, BlockWriter, StorageUnclassifiedFailure, WriterUnavailable
 
@@ -165,6 +165,22 @@ class CaptureStorageConfig:
         if self.sync_mode != "per_block":
             caps.append(self.sync_group_logical_bytes // row_bytes)
         return max(1, min([rows] + caps))
+
+    def encoded_rows_bound(self, rows: int, row_bytes: int) -> int:
+        """The most payload bytes ``rows`` rows of one layer occupy on disk (M8.1, D-350). Blocks are encoded one by
+        one and may be closed before they are full (backpressure, end of a session), so every possible split is
+        covered: codec overhead is largest for one-row blocks."""
+        per = self.rows_per_block(row_bytes)
+        full, rest = divmod(rows, per)
+        whole = full * encoded_size_bound(per * row_bytes, self.codec) + \
+            (encoded_size_bound(rest * row_bytes, self.codec) if rest else 0)
+        return max(whole, rows * encoded_size_bound(row_bytes, self.codec))
+
+    @property
+    def temporary_bytes_bound(self) -> int:
+        """The most staging space that is not (yet) durable data at one moment: an open shard and one group being
+        committed or rewritten. Publication links the staged file, so it needs no second copy."""
+        return self.shard_max_bytes + (0 if self.sync_mode == "per_block" else self.effective_group_physical_bytes)
 
     def encoding(self, logical_dtype: str) -> StoredEncoding:
         return native_encoding(logical_dtype, container=self.container, codec=self.codec)

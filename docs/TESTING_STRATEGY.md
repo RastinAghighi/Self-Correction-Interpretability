@@ -88,7 +88,7 @@ new regression tests, passing in two consecutive runs. Details: `docs/STAGE_01_V
 | `tests/unit/test_m1_register_and_configs.py` | decision-register integrity (unique ids, superseded references, traceability, Q4 verbatim) and the inactive target configuration schemas |
 | `tests/unit/test_m1_1_corrections.py` | M1.1: group-level lifecycle compatibility from bound evidence, derived balanced evaluation, manifest identity binding, release-level integrity (cross-group leakage edges, extraneous members, conflicting sources, protection, content digests), historical claims, capture cross-record provenance and layer scope, retention temporal semantics, readiness threshold/binding/prerequisite/authorization checks and operation families |
 
-These are contract-level tests on synthetic records. They do not establish runtime enforcement (M2-M8) or any
+These are contract-level tests on synthetic records. They do not establish runtime enforcement or any
 scientific readiness.
 
 ## M2 shared-pool tests (2026-12-05)
@@ -427,6 +427,55 @@ Modified existing tests (fixtures only, each marked `M7.3 (F1)` in place): the s
 `test_m7_consumers.py`, `test_m71_corrections.py`, `test_m72_corrections.py`, `test_m7_integrated.py` and
 `test_m72_integrated.py` state `aggregation_basis="population_total"`. No assertion was changed and no M0-M6.3 test was
 modified.
+
+## M8 integrated offline validation tests (2026-12-21; D-322..D-345)
+
+Offline, CPU only: synthetic sources, hand-written reasoning texts, scripted judge, random-weight tiny model. Signing
+keys are generated inside each test's temporary directory and never leave it. Expected scientific values come from the
+hand-marked texts or from plain arithmetic in the test, not from production functions.
+
+| File | Decisions | Covers |
+|---|---|---|
+| `tests/end_to_end/test_m8_workflow_a.py` | D-323, D-324, D-329 | source files to a weighted, normalized stream through the real deduplication engine, roles, generation, capture, storage and retrieval; lineage from the release |
+| `tests/end_to_end/test_m8_integrated.py` | D-323..D-325, D-329 | 18 marked stories: every position label of P1-P5 against an independent oracle; bitwise payloads from real storage; adjudication; SAE core and reservoir; collection accounting; each lineage defect kind; isolation across all uses |
+| `tests/end_to_end/test_m8_recovery.py` | D-330, D-342 | real child-process termination in collection, authorized rounds and streaming; pending annotation across a restart |
+| `tests/unit/test_m8_invariants.py` | D-325 | weights, aggregations, normalization, score and displacement conversion, contrastive direction, compute arithmetic, the known compute-matching limitation |
+| `tests/unit/test_m8_readiness.py` | D-326, D-334..D-336 | noncircular runs, conflicts in either order, transitive identities, component dependencies, refusal at every family's entry point |
+| `tests/unit/test_m8_authorization.py` | D-327, D-338, D-339 | reviewed text, altered or mismatched approvals, trust replacement, revocation, expiry, cumulative accounting |
+| `tests/unit/test_m8_freshness_and_release.py` | D-322, D-328, D-332 | stale evidence in words, missing and modified reports, reconciliation, acceptance outcome, release inventory |
+| `tests/unit/test_m8_budget_and_preflight.py` | D-331, D-342, D-343 | rounds under one cumulative budget, preflight arithmetic, explicit unknowns |
+
+Existing tests changed because D-326 and D-327 change what they asserted (each marked `M8` in place; the safeguard is kept
+or strengthened): `test_m1_1_corrections.py` (`test_threshold_evidence_must_match_the_current_threshold`,
+`test_authorization_must_match_scope_and_implementation`), `test_m1_retention_readiness.py`
+(`test_pretrained_validation_needs_scientific_evidence_and_explicit_authorization`), `test_m2_roles_readiness.py`
+(`test_bounded_validation_permission_is_separate_from_its_results`) and one assertion in `test_m3_generation.py`.
+
+## M8.1 review correction tests (2026-12-21; D-346..D-353)
+
+| File | Decisions | Covers |
+|---|---|---|
+| `tests/unit/test_m81_ledger_sessions.py` | D-346, D-347 | second directories, copies, aliases, missing accounting, changed plans, competing real processes, superseded and accounting-only sessions |
+| `tests/end_to_end/test_m81_recovery.py` | D-347 | the actual controller after real process termination at six stages, with revocation, expiry, partial execution and takeover; results equal the uninterrupted run |
+| `tests/unit/test_m81_evidence_integrity.py` | D-348, D-349 | missing, modified, foreign and unidentified reports; removed components; reconciliation; approvals; the tolerance matrix |
+| `tests/unit/test_m81_storage_bounds.py` | D-350 | every supported codec on incompressible data against its bound, block splits, equality of preflight, plan limit and admission by hand calculation |
+| `tests/end_to_end/test_m81_storage_rounds.py` | D-350, D-351 | authorized rounds that write real encoded payloads; understated bounds, exhaustion, termination, temporary space |
+| `tests/unit/test_m81_collection_identity.py` | D-351 | changed frame, order, controller, bound and operation refused with nothing reserved or run |
+| `tests/end_to_end/test_m81_lineage.py` | D-352 | consistently recomputed but wrong observation sets, against hand-marked spans |
+| `tests/unit/test_m81_acceptance.py` | D-353 | every incomplete combination of the twelve areas |
+
+Existing tests changed (marked `M8.1` in place, none removed or weakened): readiness and freshness tests now supply intact
+reports (`testing.target_builders.with_intact_reports`), one names an approved tolerance record, and three M8 budget and
+preflight tests state the storage configuration that a bound needs. The report lists each one.
+
+## M8.2 review correction tests (2026-12-21; D-354)
+
+`tests/end_to_end/test_m82_storage_recovery.py`: authorized rounds with a real M5 store, the M6 controller, the ledger and
+killed child processes; only the free space is simulated. Covers interruption after the reservation, after the admission,
+during the second question and before settlement; bounds exact and one byte short; missing staging space alone; repeated
+pauses; restored space compared with an uninterrupted run (tokens and vectors); expiry, revocation, takeover and an
+exhausted authorization; a second copy; stored bytes beyond the reservation; damaged completion evidence. No existing
+test changed.
 
 ## Network policy: what is actually enforced
 

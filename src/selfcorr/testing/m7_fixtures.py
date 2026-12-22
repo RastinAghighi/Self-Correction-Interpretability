@@ -50,13 +50,14 @@ def judge_replies(subjects) -> dict:
 
 def real_world(root: Path, tok, *, max_new_tokens: int = 12, block_rows: int = 4, intervals: Optional[Mapping] = None,
                n: Optional[int] = None, required_layers: Optional[Sequence[int]] = None,
-               subsets: Optional[Mapping] = None):
+               subsets: Optional[Mapping] = None, pool=None, exposure=None):
     """The real offline chain (see the module docstring). ``intervals`` maps assignment index -> fixed anchor interval
     (default: every processed token) to give traces different eligible-position counts. ``subsets`` maps assignment
     index -> {layer: generated positions or None (all processed)}: that trace's availability is established by a
     REAL source-linked retained subset (M5 ``subset_copy`` into a separate ``retention_subset`` store, verified
     against its source) instead of the full original, giving controlled per-layer availability differences.
-    ``required_layers`` is the eligibility layer requirement (default: every captured layer)."""
+    ``required_layers`` is the eligibility layer requirement (default: every captured layer). ``pool`` (M8): a validated
+    pool already published under ``root/pool`` (default: the fixture pool), with its lifecycle ``exposure``."""
     from ..activations.store import LocalActivationStore
     from ..activations.store.reader import ActivationReader
     from ..activations.store.streaming_verify import verify_surviving_copy
@@ -74,7 +75,7 @@ def real_world(root: Path, tok, *, max_new_tokens: int = 12, block_rows: int = 4
     from .annotation_fixtures import MOCK_CORRECT, run_config
 
     root = Path(root)
-    pool = gf.fixture_pool(root / "pool")
+    pool = pool or gf.fixture_pool(root / "pool")
     env, store, act, asg, rep = mf.captured_collection(root, pool, tok, max_new_tokens=max_new_tokens,
                                                        block_rows=block_rows, n=n)
     subs = [accepted_subject(store, a, pool, render=env.render) for a in asg]
@@ -120,7 +121,7 @@ def real_world(root: Path, tok, *, max_new_tokens: int = 12, block_rows: int = 4
                                              else [x.layer for x in r.layers])
     hist.close()
     rm = mf.role_manifest(root / "pool")
-    ex = mf.fixture_exposure(root / "pool")
+    ex = exposure or mf.fixture_exposure(root / "pool")
 
     def pop(kind, role, task="P2"):
         es = [e for e in eligs.values() if e.research_role == role]

@@ -354,13 +354,16 @@ def _offline():
 def test_bounded_validation_permission_is_separate_from_its_results():
     from selfcorr.dedup.readiness import evaluate_dedup_operation
 
+    # M8.1 (D-348): the records' supporting reports exist and are intact (see test_m81_evidence_integrity.py)
+    evaluate_dedup_operation = tb.with_intact_reports(evaluate_dedup_operation)
     ev = [*_offline(), _ev("bounded_dedup_validation", "master_pool_engine", "implementation", sci=False)]
     kw = dict(**BIND, implementation_version=IMPL, scope="bounded-1")
-    # the gate structure is intact: without authorization not authorized; with a matching record ready + authorized
+    # the gate structure is intact: ready without its own results; a matching structural record is recognized, but
+    # M8 (D-338) no longer treats it as authorization
     assert not evaluate_dedup_operation("bounded_dedup_validation", evidence=ev, **kw).authorized_for_execution
     report = evaluate_dedup_operation("bounded_dedup_validation", evidence=ev,
                                       authorizations=[_auth("bounded_dedup_validation")], **kw)
-    assert report.ready and report.authorized_for_execution
+    assert report.ready and report.authorization_record_matches and not report.authorized_for_execution
     # its own success is never a prerequisite (no circularity): the gate has no empirical requirement at all
     assert {r.kind for r in OPERATION_GATES["bounded_dedup_validation"].requirements} == {"implementation",
                                                                                          "authorization"}

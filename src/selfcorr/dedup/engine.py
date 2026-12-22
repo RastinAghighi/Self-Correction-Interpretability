@@ -350,6 +350,7 @@ class DedupEngine:
     operation: Optional[str] = None        # scientific inputs: "bounded_dedup_validation" | "global_dedup_execution"
     readiness_evidence: list = field(default_factory=list)
     readiness_authorizations: list = field(default_factory=list)
+    readiness_artifacts: Optional[Path] = None      # where the reports named by the evidence are kept (M8.1)
     execution_scope: Optional[str] = None
     fail_verification_after: Optional[int] = None   # tests: simulated verifier failure after N batches
 
@@ -396,10 +397,11 @@ class DedupEngine:
             self.operation, config_sha256=self.cfg_sha, inventory_sha256=inventory,
             verifier_config_sha256=identity[1], implementation_version=git["commit"], scope=self.execution_scope,
             evidence=self.readiness_evidence, authorizations=self.readiness_authorizations,
+            artifact_root=self.readiness_artifacts,
             thresholds={"near_duplicate_threshold": self.pool_cfg.dedup.near_duplicate_threshold,  # type: ignore
                         "semantic_threshold": self.pool_cfg.dedup.semantic_threshold})       # type: ignore
         return {"operation": self.operation, "report_sha256": report.report_sha256, "scope": self.execution_scope,
-                "authorization_provenance": "structural record only; trusted owner provenance is M8 work"}
+                "authorization_provenance": "structural record only; not owner consent"}
 
     def open_run(self, *, resume: bool, allow_missing_discovery: bool = False) -> DedupRun:
         inputs, missing = select_inputs(self.registry, self.data_root, self.pool_cfg,  # type: ignore[arg-type]
@@ -502,7 +504,8 @@ class DedupEngine:
             require_dedup_operation(op, config_sha256=self.cfg_sha, inventory_sha256=state.get("inventory_sha256"),
                                     verifier_config_sha256=identity[1] if identity else None,
                                     implementation_version=state.get("code_commit"), scope=self.execution_scope,
-                                    evidence=self.readiness_evidence, authorizations=self.readiness_authorizations)
+                                    evidence=self.readiness_evidence, authorizations=self.readiness_authorizations,
+                                    artifact_root=self.readiness_artifacts)
         problems = []
         if self.cfg_sha != state.get("dedup_config_sha256"):
             problems.append("dedup configuration differs from the run's configuration")

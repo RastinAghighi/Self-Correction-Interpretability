@@ -2,9 +2,9 @@
 
 This is the target-architecture gate registry. M2 wires the deduplication operations into their runtime entry points
 (``selfcorr.dedup.readiness``: inventory inspection, synthetic fixture deduplication, bounded real-data validation,
-production execution, release publication, role assignment). Integration of the remaining operations: M3/M4
-pretrained validation and generation/capture, M6 annotation and corpus release, M8 audit and trusted authorization. The Stage 5C annotation readiness report (``annotation/readiness.py``,
-D-130) keeps working unchanged as the legacy annotation gate report.
+production execution, release publication, role assignment); M3/M4 generation and capture, M6 annotation and corpus
+release and M7 consumption call it from their own readiness modules. The Stage 5C annotation readiness report
+(``annotation/readiness.py``, D-130) keeps working unchanged as the legacy annotation gate report.
 
 Rules encoded here:
 
@@ -25,28 +25,60 @@ Rules encoded here:
   readiness dictionaries are never accepted, and shared identity bindings (model, tokenizer, release) must agree;
 * **M1.1** evidence and authorization identifiers are derived from their complete content;
 * passing every evidence requirement makes an operation *scientifically ready*; running it additionally needs an
-  explicit :class:`ExecutionAuthorization` matching operation, track, scope, bindings and implementation version.
-  A structurally valid authorization record is not proof of authentic owner consent: trusted provenance and runtime
-  verification remain required (M8).
+  explicit authorization matching operation, track, scope, bindings and implementation version. A structurally valid
+  :class:`ExecutionAuthorization` is not proof of authentic owner consent: it is reported as
+  ``authorization_record_matches`` and never authorizes execution (M8, see below).
+
+M8 (D-334..D-337):
+
+* **Noncircular validation runs.** A validation run's own outcome is declared in :attr:`OperationGateSpec.results`,
+  never among the requirements for permission to run it. ``ready`` answers "may this bounded run be performed";
+  ``result_state`` answers whether it was performed and passed; an operation that depends on the run needs both.
+  Evidence records keep their operation and requirement ids (no serialized-format change), with one exception: the
+  target-storage round trip is now the result of ``target_storage_validation``.
+* **Conflicting evidence blocks.** A failed record that applies to the same operation, requirement, implementation,
+  bindings and thresholds as a passing one is an unresolved conflict, in either order. Only a verified owner
+  reconciliation naming the failed record resolves it; the failure stays in ``conflicts`` / ``reconciled``.
+* **Transitive identities.** Subject-model, judge-model and release identities must agree across the whole supplied
+  prerequisite closure, including through operations that do not bind them. A prerequisite established with another
+  implementation needs a verified owner equivalence decision.
+* **Trusted authorization.** ``authorized_for_execution`` requires an owner approval whose signature is verified
+  against a production trust configuration (:mod:`selfcorr.authorization`). None is enrolled in this repository.
+
+M8.1 (D-348, D-349):
+
+* **Verified and structural readiness.** ``ready`` (and everything derived from it, authorization included) needs the
+  supporting report of every relied-on record to be present, unmodified and about exactly that result
+  (:mod:`~selfcorr.contracts.evidence_support`), here and in every prerequisite. ``structurally_ready`` answers the
+  narrower question whether the records alone would suffice; it permits nothing. Without ``artifact_root`` nothing
+  can be verified, so ``ready`` is false for every operation that needs evidence.
+* **Unknown is not equal.** A component a result depends on must be stated by the evidence AND by the current
+  context. A missing statement on either side makes a pass unusable, and never dismisses a failure: only a KNOWN
+  difference shows that a failure is about something else.
+* **Criteria come first.** A run that is judged against a threshold may be started only after that threshold is set
+  and approved (:class:`OperationGateSpec` refuses a result criterion no requirement establishes).
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Literal, Mapping, Optional, Sequence
+from pathlib import Path
+from typing import Any, Literal, Mapping, NamedTuple, Optional, Sequence
 
 from pydantic import Field, JsonValue, ValidationInfo, field_validator, model_validator
 
 from ..storage.ids import artifact_id, content_digest
 from .base import ContractModel, Record, register_record
 from .common import RecordProvenance, Sha256Hex
+from .evidence_support import stated_dependencies, support_problems
 
 Operation = Literal[
     "offline_infrastructure_tests", "dataset_inventory_inspection", "synthetic_fixture_dedup",
     "bounded_dedup_validation", "global_dedup_execution", "global_dedup_release", "research_role_assignment",
     "offline_scripted_generation", "offline_tiny_model_generation", "bounded_pretrained_generation_validation",
     "bounded_pretrained_validation", "execution_configuration_validation", "human_annotation_calibration",
-    "judge_development", "independent_judge_acceptance", "pilot_2k", "original_activation_capture",
+    "judge_development", "independent_judge_acceptance", "pilot_2k", "target_storage_validation",
+    "original_activation_capture",
     "bulk_natural_generation", "supervised_corpus_release", "classifier_training", "steering_evaluation",
     "sae_training", "final_scientific_evaluation", "token_level_intervention_experiment",
 ]
@@ -69,6 +101,25 @@ ValidationLevel = Literal[1, 2, 3, 4, 5]
 VALIDATION_LEVELS = {1: "offline engineering tests", 2: "pinned pretrained-model capture validation",
                      3: "batching and execution-configuration validation", 4: "~2K-question end-to-end pilot",
                      5: "downstream classifier and steering validation"}
+
+
+# M8 (D-335): component identities evidence can depend on, beyond the mandatory bindings. ``config_sha256`` already
+# covers them as a whole; stating them individually explains WHICH component changed and which evidence it affects.
+DEPENDENCY_FIELDS = ("prompt_template", "capture_implementation", "precision", "backend", "storage_backend",
+                     "judge_config", "annotation_policy", "label_derivation", "population", "training_membership")
+_GENERATION = ("prompt_template", "precision", "backend")
+REQUIREMENT_DEPENDENCIES: dict[str, tuple[str, ...]] = {
+    "pretrained_capture_parity": ("capture_implementation", "precision", "backend"),
+    "batching_numerics": ("capture_implementation", "precision", "backend"),
+    "storage_round_trip": ("storage_backend",),
+    "pilot_review": (*_GENERATION, "capture_implementation", "storage_backend", "annotation_policy"),
+    "calibration_round": ("annotation_policy",),
+    "development_benchmark": ("judge_config", "annotation_policy"),
+    "acceptance_labels": ("annotation_policy",),
+    "acceptance_run": ("judge_config", "annotation_policy"),
+    "corpus_audit": ("annotation_policy", "label_derivation", "population"),
+    "classifier_results": ("label_derivation", "population", "training_membership"),
+}
 
 
 class ThresholdComparison(ContractModel):
@@ -102,12 +153,21 @@ class OperationGateSpec(ContractModel):
     scientific: bool                                   # False: engineering-only operation
     prerequisites: tuple[Operation, ...] = ()
     requirements: tuple[RequirementSpec, ...]
+    # M8 (D-334): what the operation's own run establishes. Never needed to run it; needed by every dependent.
+    results: tuple[RequirementSpec, ...] = ()
     required_bindings: tuple[BindingField, ...] = ()
     implementation_checkpoint: str = Field(min_length=1)
 
     @model_validator(mode="after")
     def _check(self) -> "OperationGateSpec":
-        ids = [r.requirement_id for r in self.requirements]
+        ids = [r.requirement_id for r in (*self.requirements, *self.results)]
+        if any(r.kind == "authorization" for r in self.results):
+            raise ValueError("an authorization is never the result of a run")
+        # M8.1 (D-349): a result is judged against criteria fixed before the run
+        open_criteria = {k for r in self.results for k in r.threshold_keys} - \
+            {k for r in self.requirements for k in r.threshold_keys}
+        if open_criteria:
+            raise ValueError(f"result criteria {sorted(open_criteria)} are not established by any requirement")
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate requirement id")
         if self.scientific and not any(r.kind == "authorization" for r in self.requirements):
@@ -227,27 +287,29 @@ OPERATION_GATES: dict[str, OperationGateSpec] = {g.operation: g for g in (
     OperationGateSpec(operation="execution_configuration_validation", family="primary_mechanistic", scientific=True,
                       implementation_checkpoint="M3", prerequisites=("bounded_pretrained_validation",),
                       required_bindings=_SUBJECT,
+                      # M8.1 (D-349): the tolerance is approved before the run it judges; no value is selected here
                       requirements=(_PARITY,
-                                    _r("batching_numerics", "empirical_execution",
-                                       "batched vs unbatched numerics within frozen tolerances",
-                                       thresholds=("activation_tolerance",), level=3,
-                                       comparisons=(ThresholdComparison(
-                                           threshold_key="activation_tolerance",
-                                           measurement_key="max_abs_activation_difference",
-                                           rule="measurement_at_most_threshold"),)),
-                                    _AUTH)),
+                                    _r("numerical_tolerance", "methodological_approval",
+                                       "comparison procedure and numerical tolerance approved before the validation",
+                                       thresholds=("activation_tolerance",)),
+                                    _AUTH),
+                      results=(_r("batching_numerics", "empirical_execution",
+                                  "batched vs unbatched numerics within frozen tolerances",
+                                  thresholds=("activation_tolerance",), level=3,
+                                  comparisons=(ThresholdComparison(
+                                      threshold_key="activation_tolerance",
+                                      measurement_key="max_abs_activation_difference",
+                                      rule="measurement_at_most_threshold"),)),)),
     OperationGateSpec(operation="human_annotation_calibration", family="annotation_judge", scientific=True,
                       implementation_checkpoint="Stage 5", prerequisites=("offline_infrastructure_tests",),
                       required_bindings=("config_sha256",),
-                      requirements=(_r("annotation_workflow", "implementation", "human annotation workflow"),
-                                    _r("calibration_round", "human_validation", "closed calibration round"),
-                                    _AUTH)),
+                      requirements=(_r("annotation_workflow", "implementation", "human annotation workflow"), _AUTH),
+                      results=(_r("calibration_round", "human_validation", "closed calibration round"),)),
     OperationGateSpec(operation="judge_development", family="annotation_judge", scientific=True,
                       implementation_checkpoint="Stage 5", prerequisites=("human_annotation_calibration",),
                       required_bindings=_JUDGE,
-                      requirements=(_r("benchmark_runner", "implementation", "judge benchmark runner"),
-                                    _r("development_benchmark", "empirical_execution", "development benchmark run"),
-                                    _AUTH)),
+                      requirements=(_r("benchmark_runner", "implementation", "judge benchmark runner"), _AUTH),
+                      results=(_r("development_benchmark", "empirical_execution", "development benchmark run"),)),
     OperationGateSpec(operation="independent_judge_acceptance", family="annotation_judge", scientific=True,
                       implementation_checkpoint="Stage 5", prerequisites=("judge_development",),
                       required_bindings=_JUDGE,
@@ -255,17 +317,24 @@ OPERATION_GATES: dict[str, OperationGateSpec] = {g.operation: g for g in (
                                        "class-specific acceptance criteria", thresholds=("acceptance_thresholds",),
                                        decisions=("D-019",)),
                                     _r("acceptance_labels", "human_validation", "independent acceptance labels"),
-                                    _r("acceptance_run", "empirical_execution", "frozen-configuration acceptance run",
-                                       thresholds=("acceptance_thresholds",)),
-                                    _AUTH)),
+                                    _AUTH),
+                      results=(_r("acceptance_run", "empirical_execution", "frozen-configuration acceptance run",
+                                  thresholds=("acceptance_thresholds",)),)),
+    # M8 (D-334): bounded validation of the target storage itself - the producer of the round-trip evidence that
+    # original activation capture depends on. It writes validation data only and never needs its own success.
+    OperationGateSpec(operation="target_storage_validation", family="primary_mechanistic", scientific=True,
+                      implementation_checkpoint="M5/M8", prerequisites=("offline_infrastructure_tests",),
+                      required_bindings=("config_sha256",),
+                      requirements=(_r("activation_storage", "implementation", "transactional activation storage"),
+                                    _AUTH),
+                      results=(_r("storage_round_trip", "empirical_execution",
+                                  "native-dtype bitwise round trip on the target storage"),)),
     OperationGateSpec(operation="original_activation_capture", family="primary_mechanistic", scientific=True,
-                      implementation_checkpoint="M4/M5", prerequisites=("bounded_pretrained_validation",),
+                      implementation_checkpoint="M4/M5",
+                      prerequisites=("bounded_pretrained_validation", "target_storage_validation"),
                       required_bindings=_SUBJECT,
                       requirements=(_r("capture_and_storage", "implementation", "capture and transactional storage"),
-                                    _PARITY,
-                                    _r("storage_round_trip", "empirical_execution",
-                                       "native-dtype bitwise round trip on the target storage"),
-                                    _AUTH)),
+                                    _PARITY, _AUTH)),
     OperationGateSpec(operation="pilot_2k", family="primary_mechanistic", scientific=True,
                       implementation_checkpoint="M8",
                       prerequisites=("research_role_assignment", "original_activation_capture",
@@ -340,7 +409,7 @@ def prerequisite_closure(operation: str) -> set[str]:
     return out
 
 
-# Status of infrastructure components after M2 (documentation and tests; nothing here is scientifically validated).
+# Status of infrastructure components after M8 (documentation and tests; nothing here is scientifically validated).
 # "target_offline_implemented": implemented and offline-tested on synthetic fixtures only (no empirical validation).
 INFRASTRUCTURE_STATUS: dict[str, str] = {
     "legacy_slot_registry_and_quotas": "legacy_retired_historical",
@@ -351,18 +420,20 @@ INFRASTRUCTURE_STATUS: dict[str, str] = {
     "legacy_annotation_readiness_report": "legacy_operational",
     "shared_pool_contracts": "target_offline_implemented",
     "role_assignment_contracts": "target_offline_implemented",
-    "derived_population_contracts": "target_contract_only",
+    "derived_population_contracts": "target_offline_implemented",
     "collection_attempt_contracts": "target_offline_implemented",
     "reasoning_trace_contract": "target_offline_implemented",
     "historical_claim_contracts": "target_contract_only",
-    "capture_and_index_contracts": "target_contract_only",
-    "retention_contracts": "target_contract_only",
+    "capture_and_index_contracts": "target_offline_implemented",
+    "retention_contracts": "target_offline_implemented",
     "operation_readiness_registry": "target_offline_implemented",
     "master_pool_engine": "target_offline_implemented",
     "research_role_allocator": "target_offline_implemented",
     "master_pool_inventory": "target_offline_implemented",
     "hf_capture_generation": "target_offline_implemented",      # M4 (tiny random-weight CPU models only)
     "activation_storage": "target_offline_implemented",         # M5 local reference backend; format still open
+    "owner_authorization_verification": "target_offline_implemented",   # M8; no production owner identity enrolled
+    "integrated_validation_and_audit": "target_offline_implemented",    # M8
 }
 
 
@@ -427,7 +498,7 @@ class GateEvidence(Record):
         if self.status == "passed" and any(v is None for v in self.thresholds_applied.values()):
             raise ValueError("evidence cannot pass against an unset threshold")
         spec = OPERATION_GATES[self.operation]
-        req = next((r for r in spec.requirements if r.requirement_id == self.requirement_id), None)
+        req = next((r for r in (*spec.requirements, *spec.results) if r.requirement_id == self.requirement_id), None)
         if req is None or req.kind != self.kind:
             raise ValueError(f"{self.operation} has no {self.kind} requirement {self.requirement_id!r}")
         for cmp in req.comparisons:
@@ -485,6 +556,17 @@ class OperationContext(ContractModel):
     execution_scope: Optional[str] = None
     bound: EvidenceBinding = EvidenceBinding()
     thresholds: dict[str, Optional[float]] = {}        # current approved values; None = unset
+    # M8 (D-335): current component identities (:data:`DEPENDENCY_FIELDS`), e.g. precision or prompt template. Every
+    # one stated here must also be stated, equal, by the evidence of a requirement that depends on it.
+    dependencies: dict[str, str] = {}
+
+    @field_validator("dependencies")
+    @classmethod
+    def _known(cls, v: dict) -> dict:
+        unknown = sorted(set(v) - set(DEPENDENCY_FIELDS))
+        if unknown:
+            raise ValueError(f"unknown evidence dependencies {unknown}")
+        return v
 
 
 class OperationReadinessReport(ContractModel):
@@ -498,10 +580,26 @@ class OperationReadinessReport(ContractModel):
     by_kind: dict[str, Optional[bool]]
     missing_prerequisites: list[str]
     evidence_ids: list[str]
+    # M8.1 (D-348): every relied-on record has an intact supporting report of exactly that result
     ready: bool
+    # the records alone would suffice (their reports were not, or could not be, verified). Permits nothing.
+    structurally_ready: bool = False
     scientifically_ready: bool
     engineering_validated: bool
+    # M8: a structural authorization record that matches the context. Informative only.
+    authorization_record_matches: bool = False
+    # M8: an owner approval verified against a trust configuration (synthetic test trust included).
+    authorization_verified: bool = False
+    # M8: verified against the PRODUCTION trust configuration, for a scientific plan.
     authorized_for_execution: bool
+    # M8 (D-334): outcome of the operation's own run (separate from permission to run it)
+    results: list[dict[str, Any]] = []
+    result_state: Literal["not_applicable", "not_performed", "passed", "failed", "conflicting", "not_established"] = \
+        "not_applicable"
+    structural_result_state: Literal["not_applicable", "not_performed", "passed", "failed", "conflicting",
+                                     "not_established"] = "not_applicable"
+    conflicts: list[dict[str, Any]] = []
+    reconciled: list[dict[str, Any]] = []
     blockers: list[str]
     report_sha256: Sha256Hex
 
@@ -523,12 +621,165 @@ def _binding_problems(spec: OperationGateSpec, context: OperationContext, bound:
     return out
 
 
+# Model identities of an annotation judge and of the subject model are different things: a judge gate's ``model_id``
+# never has to equal the subject model of the operations that later depend on the accepted judge.
+def _identity_scope(operation: str, field: str) -> str:
+    if field in ("model_id", "model_revision", "tokenizer_revision"):
+        return "judge" if OPERATION_GATES[operation].family == "annotation_judge" else "subject"
+    return "shared"
+
+
+def transitive_identity_conflicts(context: OperationContext, contexts: Mapping[str, OperationContext]) -> list[str]:
+    """M8 (D-336): shared identities that disagree anywhere in the supplied prerequisite closure, including through
+    intermediate operations that do not bind them (a corpus release binds no model, its generation run does)."""
+    seen: dict[tuple[str, str], dict] = {}
+    closure = [context.operation, *sorted(prerequisite_closure(context.operation))]
+    for op in closure:
+        ctx = context if op == context.operation else contexts.get(op)
+        if ctx is None:
+            continue
+        for f in SHARED_IDENTITY_BINDINGS:
+            if f in OPERATION_GATES[op].required_bindings:
+                seen.setdefault((_identity_scope(op, f), f), {}).setdefault(getattr(ctx.bound, f), []).append(op)
+    out = []
+    for (scope, f), values in sorted(seen.items()):
+        if len(values) > 1:
+            detail = "; ".join(f"{v!r} in {', '.join(ops)}" for v, ops in sorted(values.items(), key=str))
+            out.append(f"{scope} {f} differs across the prerequisite chain: {detail}")
+    return out
+
+
+class EvidenceProblem(NamedTuple):
+    """One way a record fails to describe the current context. ``differs``: both sides are known and disagree.
+    ``unstated``: at least one side is unknown."""
+
+    category: Literal["differs", "unstated"]
+    field: str
+    previous: Optional[str]                            # what the evidence states
+    current: Optional[str]                             # what the context states
+    text: str
+
+
+def evidence_problems(req: RequirementSpec, spec: OperationGateSpec, context: OperationContext,
+                      ev: GateEvidence) -> list[EvidenceProblem]:
+    """Every way ``ev`` does not describe the current context (empty: it applies, whatever its status). The one
+    definition of applicability, for readiness and for the freshness report (M8.1, D-348)."""
+    out = []
+
+    def add(field: str, was, now, text: str) -> None:
+        out.append(EvidenceProblem("unstated" if was is None or now is None else "differs", field,
+                                   None if was is None else str(was), None if now is None else str(now), text))
+
+    if ev.infrastructure_track != context.infrastructure_track:
+        add("infrastructure_track", ev.infrastructure_track, context.infrastructure_track,
+            f"evidence from {ev.infrastructure_track}")
+    if req.kind not in OFFLINE_KINDS and not _scientific(ev):
+        add("provenance", "test-namespace or synthetic", "scientific",
+            "test-namespace or synthetic evidence cannot satisfy a scientific requirement")
+    if req.kind in IMPLEMENTATION_BOUND_KINDS and ev.implementation_version != context.implementation_version:
+        add("implementation", ev.implementation_version, context.implementation_version,
+            f"implementation {ev.implementation_version!r} != {context.implementation_version!r}")
+    for f in BINDING_FIELDS:
+        was, now = getattr(ev.bound, f), getattr(context.bound, f)
+        if (f in spec.required_bindings or now is not None) and was != now:
+            add(f, was, now, f"{f} {was!r} != {now!r}")
+    for key in req.threshold_keys:
+        was, now = ev.thresholds_applied.get(key), context.thresholds.get(key)
+        if was != now:
+            add(f"threshold {key}", was, now, f"evaluated against {key}={was!r}, current {now!r}")
+    stated = stated_dependencies(ev)
+    for f in REQUIREMENT_DEPENDENCIES.get(req.requirement_id, ()):
+        was, now = stated.get(f), context.dependencies.get(f)
+        if was is None and now is None:
+            add(f, None, None, f"dependency {f}: stated neither by the evidence nor by the current context")
+        elif was != now:
+            add(f, was, now, f"dependency {f}: evidence states {was!r}, current {now!r}")
+    return out
+
+
+def _check_requirement(req: RequirementSpec, spec: OperationGateSpec, context: OperationContext,
+                       evidence: Sequence[GateEvidence], reconciled: Mapping[str, Any],
+                       support: Mapping[str, list[str]]) -> dict[str, Any]:
+    """One requirement from EVERY record that names it: the order of the records never matters (M8, D-335).
+    ``support`` holds, per passing record, what is wrong with its supporting report (M8.1, D-348)."""
+    reasons: list[str] = []
+    claimed, failures = [], []
+    for ev in evidence:
+        if ev.operation != context.operation or ev.requirement_id != req.requirement_id:
+            continue
+        problems = evidence_problems(req, spec, context, ev)
+        why = [p.text for p in problems]
+        if ev.status != "passed":
+            reasons += [f"status {ev.status}", *why]
+            # a failure is dismissed only by a KNOWN difference; an unstated identity does not dismiss it
+            if ev.status == "failed" and not any(p.category == "differs" for p in problems):
+                failures.append(ev)
+        elif why:
+            reasons += why
+        else:
+            claimed.append(ev)
+            reasons += [f"{ev.evidence_id}: {x}" for x in support[ev.evidence_id]]
+    claimed = sorted({e.evidence_id: e for e in claimed}.values(), key=lambda e: e.evidence_id)
+    passes = [e for e in claimed if not support[e.evidence_id]]
+    failures = sorted({e.evidence_id: e for e in failures}.values(), key=lambda e: e.evidence_id)
+
+    def unsettled(relied: set) -> list:
+        # a reconciliation counts only if the evidence it relies on is one of the usable passing records
+        return [e for e in failures if e.evidence_id not in reconciled
+                or reconciled[e.evidence_id].relied_on_evidence_id not in relied]
+
+    pass_ids = {e.evidence_id for e in passes}
+    open_failures = unsettled(pass_ids)
+    settled = {e.evidence_id: reconciled[e.evidence_id] for e in failures if e not in open_failures}
+    unset = [k for k in req.threshold_keys if context.thresholds.get(k) is None]
+    ok = bool(passes) and not open_failures and not unset
+    structural_open = unsettled({e.evidence_id for e in claimed})
+    structural = bool(claimed) and not structural_open and not unset
+    if passes and open_failures:
+        reasons = [f"unresolved conflicting evidence: {len(open_failures)} applicable failure(s) "
+                   f"{[e.evidence_id for e in open_failures]} against {len(passes)} passing record(s); a newer or "
+                   "additional pass never erases a failure (owner reconciliation required)"]
+    if unset:
+        reasons = reasons + [f"thresholds unset: {unset}"]
+    if not ok and not reasons:
+        reasons = ["no evidence"]
+    state = "passed" if ok else "conflicting" if passes and open_failures else "failed" if open_failures else \
+        "not_performed" if reasons == ["no evidence"] else "not_established"
+    structural_state = "passed" if structural else "conflicting" if claimed and structural_open else \
+        "not_established" if claimed else state
+    return {"requirement_id": req.requirement_id, "kind": req.kind, "passed": ok, "reasons": [] if ok else reasons,
+            "structural": structural, "structural_state": structural_state,
+            "state": state, "used": [passes[0].evidence_id] if ok else [],
+            "conflicts": [{"requirement_id": req.requirement_id, "failed": [e.evidence_id for e in open_failures],
+                           "passed": sorted(pass_ids)}] if passes and open_failures else [],
+            "reconciled": [{"requirement_id": req.requirement_id, "failed": k, "reconciliation_id":
+                            v.reconciliation_id, "relied_on": v.relied_on_evidence_id} for k, v in settled.items()]}
+
+
+def _check_record_identities(records: Sequence[Record], kind: str, id_field: str) -> None:
+    """A record altered after validation (e.g. by a copy that skips validation) is refused, never evaluated."""
+    for r in records:
+        if getattr(r, id_field) != _content_id(kind, r, id_field):
+            raise ValueError(f"{getattr(r, id_field)}: content was modified after the record was created (its "
+                             "identifier no longer matches); modified evidence is never evaluated")
+
+
 def evaluate_operation(context: OperationContext, evidence: Sequence[GateEvidence] = (),
                        authorizations: Sequence[ExecutionAuthorization] = (),
-                       prerequisite_contexts: Optional[Mapping[str, OperationContext]] = None,
+                       prerequisite_contexts: Optional[Mapping[str, OperationContext]] = None, *,
+                       approvals: Sequence[Any] = (), reconciliations: Sequence[Any] = (), trust: Any = None,
+                       now: Optional[datetime] = None, artifact_root: Optional[Path] = None
                        ) -> OperationReadinessReport:
     """Readiness of one operation from its own requirements and its declared prerequisites, which are re-evaluated
-    from the same evidence under their own contexts."""
+    from the same evidence under their own contexts.
+
+    ``approvals`` (:class:`~selfcorr.contracts.execution_plan.SignedApproval`) and ``reconciliations``
+    (:class:`~selfcorr.contracts.execution_plan.SignedReconciliation`) are owner-signed documents; both are verified
+    HERE against ``trust`` (a :class:`~selfcorr.authorization.trust.TrustConfiguration`). Without a trust
+    configuration neither has any effect: the caller's word that something was verified is never accepted.
+
+    ``artifact_root`` (M8.1) is where the reports the evidence refers to are kept. Every report is read here; without
+    it no evidence is verified and only ``structurally_ready`` can be true."""
     if not isinstance(context, OperationContext):
         raise TypeError("context must be an OperationContext")
     for e in evidence:
@@ -543,6 +794,22 @@ def evaluate_operation(context: OperationContext, evidence: Sequence[GateEvidenc
         if not isinstance(ctx, OperationContext) or ctx.operation != op:
             raise TypeError(f"prerequisite {op!r} needs a typed OperationContext for that operation; readiness "
                             "dictionaries or reports are not accepted")
+    _check_record_identities(evidence, "gate_evidence", "evidence_id")
+    _check_record_identities(authorizations, "execution_authorization", "authorization_id")
+    settled: dict[str, Any] = {}
+    equivalences: list[Any] = []
+    refused: list[str] = []
+    if reconciliations:
+        from ..authorization.verify import verified_reconciliations
+
+        settled, equivalences, refused = verified_reconciliations(reconciliations, trust, evidence, now=now)
+    support = {e.evidence_id: support_problems(e, artifact_root) for e in evidence if e.status == "passed"}
+    return _evaluate(context, evidence, authorizations, contexts, settled, equivalences, support, approvals, trust,
+                     now, refused)
+
+
+def _evaluate(context, evidence, authorizations, contexts, settled, equivalences, support, approvals=(), trust=None,
+              now=None, refused=(), top: bool = True) -> OperationReadinessReport:
     spec = OPERATION_GATES[context.operation]
     legacy = context.infrastructure_track == "legacy_slot_architecture"
     blockers: list[str] = []
@@ -551,47 +818,16 @@ def evaluate_operation(context: OperationContext, evidence: Sequence[GateEvidenc
         blockers.append(f"required operation bindings unset: {missing_bindings}")
     if context.implementation_version is None:
         blockers.append("implementation version unset")
-    checks: list[dict[str, Any]] = []
-    used: list[str] = []
-    for req in spec.requirements:
-        if req.kind == "authorization":
-            continue
-        reasons: list[str] = []
-        ok = False
-        for ev in evidence:
-            if ev.operation != context.operation or ev.requirement_id != req.requirement_id:
-                continue
-            why = []
-            if ev.status != "passed":
-                why.append(f"status {ev.status}")
-            if ev.infrastructure_track != context.infrastructure_track:
-                why.append(f"evidence from {ev.infrastructure_track}")
-            if req.kind not in OFFLINE_KINDS and not _scientific(ev):
-                why.append("test-namespace or synthetic evidence cannot satisfy a scientific requirement")
-            if req.kind in IMPLEMENTATION_BOUND_KINDS and ev.implementation_version != context.implementation_version:
-                why.append(f"implementation {ev.implementation_version!r} != {context.implementation_version!r}")
-            why += _binding_problems(spec, context, ev.bound)
-            for key in req.threshold_keys:
-                current = context.thresholds.get(key)
-                if current is not None and ev.thresholds_applied.get(key) != current:
-                    why.append(f"evaluated against {key}={ev.thresholds_applied.get(key)!r}, current {current!r}")
-            if not why:
-                ok = True
-                used.append(ev.evidence_id)
-                break
-            reasons += why
-        unset = [k for k in req.threshold_keys if context.thresholds.get(k) is None]
-        if unset:
-            ok, reasons = False, reasons + [f"thresholds unset: {unset}"]
-        if not ok and not reasons:
-            reasons = ["no evidence"]
-        checks.append({"requirement_id": req.requirement_id, "kind": req.kind, "passed": ok,
-                       "reasons": [] if ok else reasons})
+    checks = [_check_requirement(r, spec, context, evidence, settled, support) for r in spec.requirements
+              if r.kind != "authorization"]
+    results = [_check_requirement(r, spec, context, evidence, settled, support) for r in spec.results]
     missing_prereqs = []
+    unmet_structurally = []                            # prerequisites that not even the records alone satisfy
     for p in spec.prerequisites:
         pctx = contexts.get(p)
         if pctx is None:
             missing_prereqs.append(p)
+            unmet_structurally.append(p)
             blockers.append(f"prerequisite {p}: no typed context supplied")
             continue
         shared = [f for f in SHARED_IDENTITY_BINDINGS if f in spec.required_bindings
@@ -601,11 +837,32 @@ def evaluate_operation(context: OperationContext, evidence: Sequence[GateEvidenc
             mismatch.append("infrastructure_track")
         if mismatch:
             missing_prereqs.append(p)
+            unmet_structurally.append(p)
             blockers.append(f"prerequisite {p} evaluated in a different context ({mismatch})")
             continue
-        if not evaluate_operation(pctx, evidence, authorizations, contexts).ready:
+        if pctx.implementation_version != context.implementation_version and not any(
+                e.operation == p and e.from_implementation == pctx.implementation_version
+                and e.to_implementation == context.implementation_version for e in equivalences):
+            missing_prereqs.append(p)
+            unmet_structurally.append(p)
+            blockers.append(f"prerequisite {p} was established with implementation {pctx.implementation_version!r}, "
+                            f"current {context.implementation_version!r}: evidence is not transferred without a "
+                            "verified equivalence decision")
+            continue
+        rep = _evaluate(pctx, evidence, authorizations, contexts, settled, equivalences, support, top=False)
+        if not rep.structurally_ready or rep.structural_result_state not in ("not_applicable", "passed"):
+            unmet_structurally.append(p)
+        if not rep.ready:
             missing_prereqs.append(p)
             blockers.append(f"prerequisite {p} not ready")
+            blockers += [b for b in rep.blockers if "supporting report" in b and b not in blockers]
+        elif rep.result_state not in ("not_applicable", "passed"):
+            missing_prereqs.append(p)
+            why = "; ".join(f"{c['requirement_id']}: {'; '.join(c['reasons'])}" for c in rep.results
+                            if not c["passed"])
+            blockers.append(f"prerequisite {p} may be run but its result is {rep.result_state} ({why})")
+    identity = transitive_identity_conflicts(context, contexts) if top else []
+    blockers += identity
     by_kind: dict[str, Optional[bool]] = {}
     for kind in ("methodological_approval", "implementation", "offline_regression", "pretrained_validation",
                  "empirical_execution", "human_validation", "scientific_readiness"):
@@ -614,24 +871,49 @@ def evaluate_operation(context: OperationContext, evidence: Sequence[GateEvidenc
     blockers = [f"{c['requirement_id']}: {'; '.join(c['reasons'])}" for c in checks if not c["passed"]] + blockers
     if legacy and spec.scientific:
         blockers.append("legacy slot architecture is not approved for revised scientific production (D-158)")
-    ready = all(c["passed"] for c in checks) and not missing_prereqs and not missing_bindings and \
-        context.implementation_version is not None and not (legacy and spec.scientific)
-    authorized = False
+    stated = not missing_bindings and not identity and context.implementation_version is not None and \
+        not (legacy and spec.scientific)
+    ready = all(c["passed"] for c in checks) and not missing_prereqs and stated
+    structurally_ready = all(c["structural"] for c in checks) and not unmet_structurally and stated
+    structural = verified = authorized = False
     if spec.scientific and ready:
-        for a in authorizations:
-            if a.operation == context.operation and a.infrastructure_track == context.infrastructure_track and \
-                    _scientific(a) and not _binding_problems(spec, context, a.bound) and \
-                    a.implementation_version == context.implementation_version and \
-                    context.execution_scope is not None and a.scope == context.execution_scope:
-                authorized = True
-                break
-        if not authorized:
-            blockers.append("no matching explicit execution authorization (operation, track, scope, bindings, "
-                            "implementation)")
+        structural = any(
+            a.operation == context.operation and a.infrastructure_track == context.infrastructure_track and
+            _scientific(a) and not _binding_problems(spec, context, a.bound) and
+            a.implementation_version == context.implementation_version and
+            context.execution_scope is not None and a.scope == context.execution_scope for a in authorizations)
+        why_not: list[str] = []
+        if approvals:
+            from ..authorization.verify import verify_for_context
+
+            verified, authorized, why_not = verify_for_context(approvals, trust, context, now=now)
+        if not authorized and top:
+            if structural and not verified:
+                blockers.append("a structural authorization record matches, but it is not proof of owner consent: a "
+                                "signed owner approval verified against the production trust configuration is "
+                                "required")
+            elif not structural and not verified:
+                blockers.append("no matching explicit execution authorization (operation, track, scope, bindings, "
+                                "implementation)")
+            blockers += why_not
+    def outcome(key: str) -> str:
+        states = [c[key] for c in results]
+        return "not_applicable" if not states else "passed" if all(x == "passed" for x in states) else next(
+            x for x in ("conflicting", "failed", "not_established", "not_performed") if x in states)
+
+    result_state = outcome("state")
+    blockers += [f"reconciliation refused: {x}" for x in refused]
+    both = [*checks, *results]
+    keep = ("requirement_id", "kind", "passed", "reasons")
     body = {"operation": context.operation, "context": context, "scientific_operation": spec.scientific,
-            "checks": checks, "by_kind": by_kind, "missing_prerequisites": missing_prereqs, "evidence_ids": used,
-            "ready": ready, "scientifically_ready": ready and spec.scientific,
-            "engineering_validated": ready and not spec.scientific, "authorized_for_execution": authorized,
-            "blockers": blockers}
+            "checks": [{k: c[k] for k in keep} for c in checks], "by_kind": by_kind,
+            "missing_prerequisites": missing_prereqs, "evidence_ids": [x for c in both for x in c["used"]],
+            "ready": ready, "structurally_ready": structurally_ready, "scientifically_ready": ready and spec.scientific,
+            "engineering_validated": ready and not spec.scientific, "authorization_record_matches": structural,
+            "authorization_verified": verified, "authorized_for_execution": authorized,
+            "results": [{**{k: c[k] for k in keep}, "state": c["state"]} for c in results],
+            "result_state": result_state, "structural_result_state": outcome("structural_state"),
+            "conflicts": [x for c in both for x in c["conflicts"]],
+            "reconciled": [x for c in both for x in c["reconciled"]], "blockers": blockers}
     digest = content_digest({**body, "context": context.model_dump(mode="json")})
     return OperationReadinessReport(**body, report_sha256=digest)

@@ -147,6 +147,11 @@ CFG, REV = "c" * 64, "6a6f4aa4197940add57724a7707d069478df56b1"
 
 # M1.1: evidence and authorization identifiers are content-derived and contexts carry the mandatory bindings,
 # implementation version and execution scope; the helpers delegate to selfcorr.testing.target_builders.
+# M8.1 (D-348): readiness now requires each record's supporting report to exist and be intact. These tests are about
+# other rules, so every record gets an intact report; missing and modified reports: test_m81_evidence_integrity.py.
+evaluate_operation = tb.with_intact_reports(evaluate_operation)
+
+
 def _ev(op, req, kind, *, sci=True, track="target_shared_pool", status="passed", bound=None, **kw):
     return tb.readiness_evidence(op, req, kind, sci=sci, track=track, status=status, bound=bound, **kw)
 
@@ -190,12 +195,14 @@ def test_pretrained_validation_needs_scientific_evidence_and_explicit_authorizat
     rep = _pretrained([impl, parity])
     assert rep["scientifically_ready"] and not rep["authorized_for_execution"]           # missing authorization
     assert any("authorization" in x for x in rep["blockers"])
-    assert _pretrained([impl, parity], [_auth("bounded_pretrained_validation")])["authorized_for_execution"]
+    # M8 (D-338): the matching structural record is recognized but never authorizes execution by itself
+    rep = _pretrained([impl, parity], [_auth("bounded_pretrained_validation")])
+    assert rep["authorization_record_matches"] and not rep["authorized_for_execution"]
     synthetic = _ev("bounded_pretrained_validation", "pinned_model_files_verified", "pretrained_validation", sci=False)
     rep = _pretrained([impl, synthetic])
     assert not rep["ready"] and any("test-namespace or synthetic" in x for x in rep["blockers"])
     assert not _pretrained([impl, parity], [_auth("bounded_pretrained_validation", sci=False)])[
-        "authorized_for_execution"]
+        "authorization_record_matches"]
 
 
 def test_evidence_must_match_model_and_configuration():
@@ -209,7 +216,7 @@ def test_evidence_must_match_model_and_configuration():
     assert not _pretrained([impl, other_cfg])["ready"]
     parity = _ev("bounded_pretrained_validation", "pinned_model_files_verified", "pretrained_validation")
     wrong_auth = _auth("bounded_pretrained_validation", bound={"config_sha256": "d" * 64, "model_revision": REV})
-    assert not _pretrained([impl, parity], [wrong_auth])["authorized_for_execution"]
+    assert not _pretrained([impl, parity], [wrong_auth])["authorization_record_matches"]
     with pytest.raises(ValidationError, match="has no"):
         _ev("bounded_pretrained_validation", "complete_verified_run", "empirical_execution")
 
