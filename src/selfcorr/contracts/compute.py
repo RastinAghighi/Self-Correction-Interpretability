@@ -15,7 +15,7 @@ from typing import Literal, Optional
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
-from ..annotation.costs import CostEntry, Quantity
+from .cost_entry import CostEntry, Quantity
 from ..storage.ids import artifact_id
 from .base import ContractModel, Record, register_record
 from .common import RecordProvenance, Sha256Hex

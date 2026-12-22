@@ -89,6 +89,21 @@ ID_PREFIXES: dict[str, str] = {
     # M6.2 corrective additions
     "complete_trace_core": "ctcore",
     "controller_identity": "cctlid",
+    # M7 downstream compatibility (D-287..D-298)
+    "scientific_observation": "obsv",
+    "observation_set": "dobs",
+    "activation_representation": "drep",
+    "comparison_view": "dcmp",
+    "dataset_view": "dview",
+    "normalization_artifact": "dnorm",
+    "contrastive_population": "dcpop",
+    "contrastive_direction": "dcdir",
+    "balance_diagnostics": "dbal",
+    "linear_score": "dscore",
+    "intervention_displacement": "ddisp",
+    "coverage_report": "dcov",
+    "evaluation_spec": "devspec",
+    "sae_dataset_view": "dsae",
 }
 _ID_RE = re.compile(r"^(?P<prefix>[a-z]+)_(?P<digest>[0-9a-f]{%d})$" % ID_HEX_LENGTH)
 RUN_ID_RE = re.compile(r"^run_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}_[0-9a-f]{6}$")

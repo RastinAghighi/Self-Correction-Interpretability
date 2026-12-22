@@ -440,6 +440,97 @@ or processed count differs from the trace is refused as shifted.
   * Publication requires every obligation to be active before writing membership.
 * **Judge acceptance.** D-281 is owner-approved as the offline mechanism. Scientific acceptance is deferred to post-M8.
 
+### M7 downstream compatibility and instrumentation (2026-12-21; D-287..D-298; engineering D-299..D-303)
+
+M7 adds a read-and-compute layer (`selfcorr.downstream`) over the M4-M6 evidence. It consumes the frozen M6
+populations, eligibility cells and anchor sets and the M5 verified originals; it never relabels, regenerates,
+replays, stores, releases or trains. Every entry point calls `require_m7_operation` (synthetic test-namespace
+records only; no pretrained model, GPU or paid service), and every M7 record carries
+`authorization = offline_engineering_only`:
+
+```
+ResearchPopulation (rpop_) + TaskEligibility (telig_) + AnchorSet (anchset_) + accepted RevisedTraceSubject
+      │  build_observation_set: definite positive/negative evidence only; other states counted as exclusions
+      ▼
+ObservationSet (dobs_) ── ScientificObservation (obsv_, layer-free id; P, p, P + p, processed count, evidence ids)
+      │                   AuditMetadata: covariates with availability prefix | retrospective | unavailable (never X)
+      ├──► ComparisonView (dcmp_): common coverage in EVERY comparison layer under each observation's own checkpoint
+      ▼
+DatasetView (dview_) = observation set [+ comparison] + RepresentationSpec (drep_) + weighting + ordering [+ dnorm_]
+      │
+      │  bind_source: fresh CopyVerificationRecord ── store ── manifest digest ── storage record (D-272, D-288)
+      ▼
+ActivationRetriever (strict | diagnostic; byte-bounded LRU block cache; logical vs physical vs decoded counters)
+      ▼
+ActivationStream (logical order; identity digest; checkpoint/resume; failed != partial != complete)
+      ├──► WeightTable (1 / n_t over the complete view) ── ObjectiveAccumulator (global denominator T)
+      ├──► NormalizationArtifact (dnorm_; training views only; float64 mergeable moments; scale floor)
+      ├──► ContrastivePopulation (dcpop_) ── ContrastiveDirection (dcdir_) ── BalanceDiagnostics (dbal_)
+      ├──► LinearScore (dscore_; w_x = D^-1 w_z) ── InterventionDisplacement (ddisp_; delta_x = D delta_z)
+      ├──► EvaluationSpec (devspec_; frozen before results) ── MetricReport (final-evaluation kinds refused)
+      └──► Measured counters (measured | estimated | unknown | not_applicable)
+Temporal windows (prospective only) ── CoverageReport (dcov_; read-only; ledger digest unchanged)
+SaeDatasetView (dsae_): core OR reservoir, raw values, recorded order; mixtures refused
+Intervention provenance: activation_state, check_execution_order, causal_feasibility, check_comparison
+```
+
+Modules: `downstream/{readiness,representation,ordering,observations,weighting,retrieval,streaming,
+normalization,coordinates,contrastive,temporal,sae,intervention,instrumentation,_ids}.py`;
+`contracts/cost_entry.py` (leaf holding `CostEntry` and `Quantity`, re-exported by `annotation.costs` and
+`contracts.compute`: the circular import is gone); fixtures `testing/m7_fixtures.py`. Changes to existing modules
+are additive: `ActivationReader.index` (public read-only accessor of the resolved index) and new id prefixes in
+`storage/ids.py`.
+
+Coordinates: observations use generated-only `p` and record `P` and `P + p` explicitly; retrieval reads stored
+full-sequence position `P + p` and refuses `p` at or beyond the processed count. The activation at `P + p`
+processed generated token `p` and predicts token `p + 1`. The last captured layer is the decoder-block output
+before the final norm.
+
+Combined layers: an ordered stack declares its order and feature offsets; `split_concatenated` returns the
+layer slices. Coordinate conversions refuse combined-layer artifacts as single-layer intervention vectors.
+
+### M7.1 review corrections (2026-12-21; D-304..D-314; refined D-302 owner-approved)
+
+The M7 layer keeps its shape; the corrections tighten what each boundary accepts:
+
+| Boundary | M7.1 rule (decision) |
+|---|---|
+| Identity | observation-set and dataset-view ids cover population kind, purpose, task, horizon, research roles and complete observation content; purpose must equal the kind's purpose; consumers re-validate received records (D-304) |
+| Evaluation | `evaluate` requires exactly the frozen view membership and content and finite scores; final scientific evaluation stays refused (D-304) |
+| Statistics | weight tables are recomputed from the view's policy and membership; one pass per stream object; normalization and contrastive fits need a fresh stream, consume it themselves and check counts and weight sums (D-305) |
+| Compatibility | normalization applies only to its representation, task and horizon; a contrastive direction accepts only a fresh stream of its own view and transformation artifact, without loss weights (D-306) |
+| Diagnostics | readable `subtype:<field>` covariates, multi-valued categories, raw and weighted frequencies; diagnostics are recomputed and compared by `check_reviewable(pop, diagnostics, obs_set)` (D-307) |
+| Payload | native, computation, delivered and workspace tensor bytes are distinct; `max_batch_payload_bytes` bounds the delivered tensor before any read (D-308) |
+| Delivery | every planned (row, layer) slot is delivered exactly once by a verified block or the batch is refused; `ActivationReader.index` returns a deep copy (D-309) |
+| SAE | references are recomputed from the authoritative M6 core or reservoir at view and stream time; keys name their coordinate; retained subsets are read through their source-linked original record identity (D-310) |
+| Coverage | a checkpoint counts only when it is evidence about exactly the record (trace, capture, storage record, content, representation, subset linkage, mapping key) (D-311) |
+| Steering math | displacements have exactly the layer's hidden size; controls keep the reference's representation, model and layer (D-312) |
+| Intervention order | every (position, layer) point is checked; interleaved schedules are refused (D-313) |
+| Instrumentation | purpose-based categories with `unresolved`; `overhead` enforces categories and workload identity; currency, price source and other evidence preserved; no cross-currency or non-additive sums; outcome bounds and pairing evidence (D-302, D-314) |
+
+The only change outside `selfcorr.downstream` and the M7 fixtures is `ActivationReader.index` returning a deep copy
+(read-only; the published index is unchanged). `testing.m7_fixtures.scripted_task_world` adds the M6 scripted P1-P5
+chain for observation-set and diagnostic coverage (synthetic availability; never retrieval).
+
+### M7.2 review corrections (2026-12-21; D-315..D-319)
+
+Four narrow corrections to boundaries M7.1 already defined; no new component:
+
+| Boundary | M7.2 rule (decision) |
+|---|---|
+| Matched normalization | `fit_normalization(..., comparison=)` validates a matched layer-comparison view through `view_observations`; each layer fits its own statistics over the common membership with recomputed trace-balanced weights; a missing, different or foreign comparison is refused (D-315) |
+| SAE requirements | `requirement_from_core` / `requirement_from_reservoir` are built from the re-validated M6 membership; `sae.member_record` binds every supplied record to its member (trace, capture, original record id, prompt offset); a foreign or shorter record is refused (D-316) |
+| Coverage authority | a `CoverageSource` carries its storage record and checkpoint and is re-derived at `plan_coverage`; only a streaming checkpoint gives `verified`; synthetic checkpoints stay unverified and are counted separately; items must agree with their source's trace and prompt offset (D-317) |
+| Payload lifetimes | the stream and the internal statistical consumers drop their batch references before the next fetch; the pipeline bound is the maximum over the sequential phases of one batch plus the declared cache (D-318) |
+| Computational comparisons | `overhead` checks role quantities, measurement-level configuration, hardware and timing evidence; cost effectiveness needs the same expenditure quantity and an explicit `population_total` cost basis (D-319) |
+
+### M7.3 review corrections (2026-12-21; D-320, D-321)
+
+| Boundary | M7.3 rule (decision) |
+|---|---|
+| Overhead comparisons | latency and generated-token values need the same explicit `aggregation_basis`; missing or different bases are refused, free text is never parsed and nothing is converted (D-320) |
+| Payload inside one fetch | a decoded block is released before the next is read; a diagnostic result is assembled directly in the computation dtype next to its native row copies; the retriever peak includes the uncached block and the cache, the pipeline bound states that it excludes that block (D-321) |
+
 ### Transitional architecture (during M1-M8)
 
 | State | Components |
@@ -451,7 +542,8 @@ or processed count differs from the trace is refused as shifted.
 | Offline fixture implementation (M4) | original activation capture hooks, bounded in-process sink, capture manifests v2 (tiny CPU fixtures only) |
 | Offline fixture implementation (M5) | transactional activation storage, local reference backend (synthetic and tiny-model data only) |
 | Offline fixture implementation (M6) | indexed authoritative collection store, revised-trace annotation history and selection, human workflow planning, prefix-only causal boundary detector, task eligibility, research populations, natural SAE reservoir, rounds and adequacy, bounded scheduler, unresolved review, retention obligations, streaming copy verification, verified subsets, storage inventory, dry-run release planning, missingness and readiness (see "M6 annotation, collection and retention" below) |
-| Not implemented | read paths and instrumentation (M7); trusted authorization and integrated release validation (M8); release execution (never in M6) |
+| Offline fixture implementation (M7) | downstream observation, representation and dataset-view identities; verified retrieval; deterministic streaming with resume; matched layer coverage; trace-balanced weights and evaluation aggregation; training-only normalization; contrastive populations and balance diagnostics; score and displacement coordinate mathematics; temporal windows and read-only coverage planning; SAE membership consumption; intervention provenance and causal feasibility; computational instrumentation semantics (see "M7 downstream compatibility and instrumentation" above) |
+| Not implemented | classifier and SAE training, steering and final scientific evaluation (post-M8, separately authorized); trusted authorization and integrated release validation (M8); release execution (never in M6 or M7) |
 | Scientifically blocked | every scientific operation (`contracts/operation_readiness.py`): no operation-specific evidence or authorization exists |
 
 Atomic changes still ahead (M0 §17.9): the slot/quota removal set (M2), the writer switch to `ReasoningTrace` with

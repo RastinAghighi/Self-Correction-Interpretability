@@ -93,6 +93,13 @@ class ActivationReader:
                 "layers": [x.layer for x in rec.layers], "storage_failures": len(rec.storage_failures),
                 "logical_content_sha256": rec.logical_content_sha256}
 
+    def index(self, capture_manifest_id: str) -> Optional[ActivationIndex]:
+        """The published index bound by the record (digest-checked at resolution; None when nothing is stored).
+        Additive M7 accessor (D-289): lets a consumer schedule verified block reads without private access. A DEEP COPY
+        is returned (M7.1, D-309): mutating it never changes the reader's cached authoritative index."""
+        idx = self._resolve(capture_manifest_id)[1]
+        return None if idx is None else idx.model_copy(deep=True)
+
     def coverage(self, capture_manifest_id: str) -> dict[int, dict]:
         rec, _ = self._resolve(capture_manifest_id)
         return {x.layer: {"captured": x.captured, "stored": x.stored,

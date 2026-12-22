@@ -352,6 +352,82 @@ and in-process exceptions model ordinary failures. No OS-crash or power-loss gua
 Benchmarks: `scripts/m6_scalability_benchmark.py` (bounded synthetic sizes; metadata and payload memory reported
 separately; projections labelled `derived`).
 
+## M7 downstream compatibility and instrumentation tests (2026-12-21; D-287..D-298; engineering D-299..D-303)
+
+All M7 tests are offline. They use the approved random-weight tiny CPU model (real M4 capture, M5 storage and
+streaming verification, M6 annotation with a scripted judge, selection, anchors, eligibility and populations), real
+retained subsets and copies in temporary stores, hand-built synthetic observation sets and computed-on-demand
+synthetic vectors. No existing test was modified or replaced.
+
+| File | Decisions | Covers |
+|---|---|---|
+| `tests/unit/test_m7_alignment_retrieval.py` | D-287, D-288, D-290 | layer-independent observation identity; explicit `P`, `p`, `P + p`; values equal the test's own decoder-block hooks on a separately built model (cache-free forward) at exact offsets, differ at `±1` and at the adjacent layer, across both prompt lengths of a left-padded batch; logits of the stored state predict token `p + 1` and the last layer is pre-final-norm; off-by-one, shifted prompt, terminal emitted-unprocessed and prompt positions refused; wrong trace, artifact, checkpoint, manifest, capture point and synthetic checkpoint refused; a real retained subset reads bit-identically inside its scope and reports outside coordinates; an unlinked subset is refused; corruption and a missing shard in a copied store refuse strict results (diagnostic partial status), original untouched; another checkpoint refused in matched coverage |
+| `tests/unit/test_m7_statistics.py` | D-289, D-291..D-294 | trace-balanced weights and global objective independent of batch partition; duplicate and incomplete passes; unapproved weightings and double weighting refused; evaluation aggregations, undefined traces listed, freezing before results, final-evaluation refusal; deterministic permutation, interruption and exact resume, checkpoint refused for a changed stream; failed streams and payload bounds; trace-balanced standardization (mean of trace means), constant and near-constant dimensions floored; large-offset float64 merge stability; normalization refused outside training (development, calibration, final, non-training roles); the sigma (2, 10) example: `w_z = (1, 1) -> w_x = (0.5, 0.1)`, `delta_z = (1, 1) -> delta_x = (2, 10)`; affine score conversion; random, opposite, ablation and SAE-object controls; combined-layer order; within-class trace-balanced contrastive means, diagnostics, retrospective matching refused, tampered direction refused |
+| `tests/unit/test_m7_consumers.py` | D-295..D-298, readiness | prospective token and boundary windows equal single fetches, prompt crossing, cross-trace and event-relative refusal; union coverage accounting with scope, overlap and additional bytes, ledger unchanged; reservoir consumption in recorded order with raw values and no labels; core consumption (complete trajectories) and wrong records refused; mixtures refused; activation states, prior-operation lineage, execution order; causal-feasibility classes and oracle triggers; matched-prefix, free-running and replay comparisons; measured/estimated/unknown/not-applicable rules, aggregation refusals, overlapping timers, research vs deployment, overhead, cost per additional correct answer, compute matching, Pareto; counters from real traces, D-157 measurements and retrieval; every scientific operation refused, non-synthetic, pretrained, GPU and paid inputs refused at entry points |
+| `tests/unit/test_m7_bounded.py` | D-289 | live payload of real retrieval bounded by batch + declared cache + one block for several cache and batch settings; a 20 000-observation virtual stream with constant batch payload and exact streaming statistics |
+| `tests/unit/test_m7_cost_import.py` | D-298 | every import order of `annotation.costs`, `contracts.compute` and `contracts.cost_entry` (and the packages) in a fresh interpreter; the same class is re-exported; the leaf imports only the contract base |
+| `tests/end_to_end/test_m7_integrated.py` | §17 A-F | (A) supervised consumption from real generation to frozen normalization and measurement accounting, values against an independent forward; (B) controlled per-layer availability through real retained subsets, matched coverage, deterministic concatenation, strict refusal, isolated corruption in a copied store; (C) different eligible counts, batch partitions, interleaving, resume, trace-balanced influence, independent two-pass reference, evaluation metadata, constant and near-constant dimensions; (D) contrastive weighted means and sign, `D d_z = d_x`, score conversion and intercept, score direction vs displacement, incorrect provenance; (E) windows, real core and reservoir published with their own protections, overlap, read-only coverage against the ledger, unavailable future coordinates; (F) intervention lineage and feasibility, prefix divergence, research vs deployment cost, fixed-workload vs free-running overhead, cost effectiveness, production refusal |
+
+Reference independence: alignment references come from the tests' own forward hooks on a separately built model
+and plain index arithmetic, never from a production coordinate helper. The fp32 tolerance `1e-5` is a tiny-CPU
+fixture tolerance (cached batched decode vs cache-free recompute), not a production tolerance. Statistics are
+checked against direct two-pass computations; coordinate conversions against hand-computed values.
+
+## M7.1 review-correction tests (2026-12-21; D-304..D-314; refined D-302)
+
+Offline as in M7. Every refusal is paired with the legitimate path it must not break. Defect reproductions were run
+on the preserved M7 candidate (every C1-C10 defect present) and on the corrected tree (every one refused or
+correct); the reproduction script is review evidence, not a repository test.
+
+| File | Decisions | Covers |
+|---|---|---|
+| `tests/unit/test_m71_corrections.py` | D-304..D-308, D-312..D-314 | exact evaluation membership (foreign, subset, duplicate, substituted, non-finite, extra keys); purpose, kind and role tamper; weight-table policy, weight, count and denominator validation; fresh single-pass fits for identity, mean centring and standardization; contrastive stream binding (raw versus normalized, artifact substitution, loss weights, unrelated views); task, horizon and representation compatibility with held-out application; delivered-payload exact limit and one byte below, measured independently; readable multi-valued weighted diagnostics and forged diagnostics; displacement dimensions and control identity; interleaved execution orders; fixed-workload identity, categories, currency, additivity, outcome bounds and pairing |
+| `tests/end_to_end/test_m71_integrated.py` | groups A-F | (A) real population identity and exact evaluation membership; (B) exact physical delivery with in-memory fault injection into the reader's cached index (missing and duplicate blocks; strict and diagnostic modes; counters) and the immutable index accessor; (C) fresh passes, weight validation and float64 payload limits on real storage, held-out application; (D) P1-P5 observation sets, readable diagnostics and contrastive construction on the M6 scripted chain; (E) SAE core and reservoir membership refusals, legitimate retained-subset consumption equal to direct fetches, coverage evidence compatibility; (F) controls, interleaved order, real D-157 records refused as deployment overhead and non-additive sums |
+
+Modified M7 tests (corrected behaviour only, each marked `M7.1` in place): `test_m7_statistics.py` (the calibration
+role is `natural_calibration`; a training-kind set with a non-training role is refused when built; `check_reviewable`
+takes the observation set); `test_m7_consumers.py` (`sae_stream` takes its M6 source; fixed-workload conditions
+declare a workload identity, zero denominators are shown on free-running data, paired outcomes carry pairing
+evidence); `tests/end_to_end/test_m7_integrated.py` (the same signature, workload-identity and pairing changes). The
+virtual retriever fixture now applies the declared computation dtype like the real retriever. No M0-M6.3 test was
+modified.
+
+## M7.2 review-correction tests (2026-12-21; D-315..D-319)
+
+Offline as in M7. Defect reproductions were run on the preserved M7.1 candidate (every R1-R4 defect present) and on
+the corrected tree (every one refused or correct); the new tests fail on the M7.1 source except the two preservation
+tests (early termination and failure release, exact delivered-payload limit). Lifetime checks use real CPU PyTorch
+tensors, weak references read at the start of the next fetch and no forced garbage collection.
+
+| File | Decisions | Covers |
+|---|---|---|
+| `tests/unit/test_m72_corrections.py` | D-318, D-319 | permitted condition pairs; contradictory measurement-level hardware, configuration, device, synchronization and timing evidence; one-sided evidence reported as gaps; latency, generated-token and count role quantities and units; research and unresolved expenditure excluded; cost aggregation basis and expenditure quantity; peak quantities never summed; every cost-effectiveness outcome preserved; generator-owned references released before the next fetch (native, float64 computation, normalized float64; full and partial batches; early termination; retrieval failure); caller-retained batches unchanged; per-phase payload accounting; exact delivered-payload limit |
+| `tests/end_to_end/test_m72_integrated.py` | groups A-D | (A) matched layer-comparison normalization on real M5 storage with retained subsets: independent weighted reference statistics, per-trace weights after intersection, observable exclusions, per-layer artifacts, held-out application, missing / different / foreign / superfluous comparison and stale-stream refusals; (B) core and reservoir requirements from the M6 membership, substituted, edited and subset records refused, substituted reservoir member evidence refused at construction and at planning, conflicting traces for one capture, verified status only from a carried streaming checkpoint (hand-filled, invented, mutated, unsupported-method, foreign and synthetic evidence), retained-subset sufficiency, union accounting, unchanged ledger and storage tree; (C) D-157 records through the M7 adapter with consistent and contradictory hardware and configuration, monetary cost effectiveness with currencies and bases; (D) real retriever lifetimes with cache disabled and enabled, conversion and normalization, caller retention checked against direct fetches |
+
+Modified existing tests (fixtures only, each marked `M7.2 (R3)` in place): `test_m7_consumers.py` (the overhead
+fixture's latency and generated-token measurements name the D-157 quantities `wall_clock_latency` and
+`generated_tokens`; paired outcomes state `cost_basis="population_total"`); `test_m71_corrections.py` (the same two
+fixture changes); `tests/end_to_end/test_m7_integrated.py` (the same two fixture changes). No assertion was changed
+and no M0-M6.3 test was modified.
+
+## M7.3 review-correction tests (2026-12-21; D-320, D-321)
+
+Offline as in M7. F1, F2.1 and F2.2 were reproduced on the preserved M7.2 candidate before any change. F2 payload is
+measured with real CPU PyTorch tensors from outside the implementation by `m7_fixtures.PayloadProbe`: every storage
+allocated during a fetch is registered through a torch dispatch mode and held by a weak storage reference, so views and
+aliases count once, clones count separately, and a block kept alive by one row view is visible. Expected byte counts
+are written by hand in the tests, not taken from the production formulas; no garbage collection is forced.
+
+| File | Decisions | Covers |
+|---|---|---|
+| `tests/unit/test_m73_corrections.py` | D-320, D-321 | the 4 s per question / 6 s total example through D-157 records and the public adapter; differing, missing and inapplicable latency and generated-token bases (equal values included); differing timing scopes under identical outer identities; equal bases of every applicable kind, fixed and free-running; unknown values; optional counters; earlier protections; cost-effectiveness rule. Decoded-block release (cache disabled, partial and full cache, row view of a wide block, corrupt block); fully cached fetch; strict and diagnostic conversion payload for five dtype pairs and native delivery; independent evidence rows; special values; incomplete diagnostic requests; phase accounting |
+| `tests/end_to_end/test_m73_integrated.py` | D-321 | real M5 storage, streaming checkpoint, bound retriever, several blocks, strict and diagnostic retrieval, native and float64 computation, cache disabled and enabled: values and logical order against direct M5 reads, hand-computed peak; incomplete request; diagnostic streams with and without normalization |
+
+Modified existing tests (fixtures only, each marked `M7.3 (F1)` in place): the shared overhead fixtures of
+`test_m7_consumers.py`, `test_m71_corrections.py`, `test_m72_corrections.py`, `test_m7_integrated.py` and
+`test_m72_integrated.py` state `aggregation_basis="population_total"`. No assertion was changed and no M0-M6.3 test was
+modified.
+
 ## Network policy: what is actually enforced
 
 * Default pytest suite: `tests/conftest.py` blocks `socket.connect`, `connect_ex`, `create_connection` and
