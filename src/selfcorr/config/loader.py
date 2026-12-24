@@ -14,7 +14,7 @@ from yaml.resolver import BaseResolver
 from ..errors import ConfigError
 
 CONFIG_DIR_ENV = "SELFCORR_CONFIG_DIR"
-REQUIRED_SUBDIRS = ("datasets", "models", "profiles", "experiments")
+REQUIRED_SUBDIRS = ("datasets", "models", "profiles", "pool")
 
 M = TypeVar("M", bound=BaseModel)
 

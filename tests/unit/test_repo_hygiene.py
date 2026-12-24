@@ -10,6 +10,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKIP_DIRS = {".git", ".venv", "venv", "env", "__pycache__", ".pytest_cache", "artifacts", "node_modules", "_checkouts",
              ".mypy_cache", ".ruff_cache", "build", "dist"}
+UNRELATED = {"tatus --short"}                          # a local file of the owner that nothing here opens (TV-I2.3)
 SOURCE_ROOTS = ("src", "configs", "tests", "docs", "scripts", "third_party", "constraints", ".github")
 REQUIRED_IGNORES = [
     "/artifacts/", "/data/", "/models/", "/hf_cache/", ".cache/",
@@ -42,6 +43,8 @@ def _walk(roots=None):
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.endswith(".egg-info")]
             for name in filenames:
+                if name in UNRELATED:
+                    continue
                 if name.startswith(".env") and name != ".env.example":
                     continue  # local, git-ignored credentials files are expected on developer machines
                 yield Path(dirpath) / name

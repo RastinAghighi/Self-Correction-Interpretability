@@ -1,5 +1,62 @@
 # Implementation Roadmap
 
+> **M1 (2026-12-05):** the approved implementation order is now M0-M8 (D-154). The numbered stage table below is
+> the historical stage roadmap (Stages 1-13; Stages 1-5D are complete). Rows describing seven experiments, per-experiment quotas, 1,120/224
+> classifiers, vLLM generation, replay-based extraction and per-DTM SAEs are superseded (D-133..D-152).
+
+| Checkpoint | Objective | Status |
+|---|---|---|
+| M0 | Baseline audit and migration specification | done (`docs/M0_BASELINE_AUDIT_AND_MIGRATION_REPORT.md`) |
+| M1 | Decision register and shared data contracts (incl. M1.1 corrections) | done, accepted by the owner (`docs/M1_DECISION_REGISTER_AND_CONTRACTS_REPORT.md`, M1.1 section) |
+| M2 | Stage 3 revision: master discovery pool, global deduplication, research-role assignment | implemented offline incl. M2.1 corrections, accepted (`docs/M2_MASTER_DISCOVERY_POOL_AND_DEDUP_REPORT.md`); no production dedup |
+| M3 | Stage 4 revision: Transformers-only generation, attempts, RNG policy, continuation | implemented offline incl. M3.1 corrections (owner decisions D1-D5 = D-194..D-198; C1-C8 = D-199..D-205) and the M3.1 final closure (F1-F4 recorded; legacy research-model loading fail-closed; D-206, D-207), accepted (`docs/M3_TRANSFORMERS_GENERATION_AND_EXECUTION_REPORT.md`, M3.1 section); no pinned-model, pilot or production generation |
+| M4 | Stage 6A: original activation capture | **accepted and published** (owner decisions D1-D7 = D-208, D-209, D-215, D-211, D-216, D-217, D-214; engineering D-210, D-212, D-213, D-218; M4.1 corrections D-219; commit 2fc7ddf; `docs/M4_ORIGINAL_ACTIVATION_CAPTURE_REPORT.md`); offline tiny CPU fixtures only; no pretrained-model, GPU or production capture |
+| M5 | Stage 6B: transactional activation storage | implemented offline (owner decisions D1-D10 = D-220..D-229, incl. the M4.1 deferred cases A and B; engineering D-230..D-233), accepted (`docs/M5_TRANSACTIONAL_ACTIVATION_STORAGE_REPORT.md`); local reference backend, synthetic and tiny-model data only; production format, provider, sizes and codec OPEN; no GPU, pretrained model or production collection; M5-P1 storage diagnosis (`docs/M5_STORAGE_PERFORMANCE_INVESTIGATION.md`); M5-P2 storage optimization and commitment integrity (P1-D1..P1-D6 = D-234..D-239, corrections C1, C2 = D-240, D-241; `docs/M5_P2_STORAGE_OPTIMIZATION_REPORT.md`): grouped commitment supported with provisional offline bounds, production policy OPEN, accepted |
+| M6 | Stage 5/6 integration: annotation, collection and retention | implemented offline, accepted (owner decisions M6-D1..M6-D12 = D-246..D-257; engineering D-258..D-263; M6.1 corrections D-264..D-271; M6.2 corrections D-272..D-283; M6.3 corrections D-284..D-286; `docs/M6_ANNOTATION_COLLECTION_RETENTION_REPORT.md`). D-281 owner-approved (M6.3) as the offline M6 judge-acceptance mechanism: genuine scientific judge acceptance (acceptance-result workflow, frozen evaluation configuration, independent results, thresholds) is deferred to the post-M8 experimental preparation and is not an M6 acceptance blocker. D-206 mechanism implemented (indexed store); production requirement preserved. D-207 reuse implemented. Synthetic and tiny-model data only; no production annotation, collection, human campaign or release; release execution unavailable |
+| M7 | Stage 6C: downstream compatibility and instrumentation | implemented offline; M7.1 review corrections C1-C10 implemented (D-304..D-314; refined D-302 owner-approved); M7.2 review corrections R1-R4 implemented (D-315..D-319); M7.3 review corrections F1 and F2 implemented (D-320, D-321); accepted (owner decisions M7-D1..M7-D12 = D-287..D-298; engineering D-299..D-303; `docs/M7_DOWNSTREAM_COMPATIBILITY_AND_INSTRUMENTATION_REPORT.md`). Offline engineering only: verified downstream consumption, streaming, weighting, normalization, contrastive and coordinate mathematics, temporal and retention coverage, SAE membership consumption, intervention provenance and computational instrumentation on synthetic and tiny-model data. No classifier or SAE training, steering, final scientific evaluation, pretrained model, GPU or release; the `annotation.costs` circular import is fixed (D-298) |
+| M8 | Integrated offline validation and release audit | implementation and offline verification complete; independent acceptance and owner publication pending; scientific production NO-GO (owner decisions D-322..D-333; engineering D-334..D-345; M8.1 review corrections C1-C7 implemented, D-346..D-353; M8.2 review correction R1 implemented, D-354; `docs/M8_INTEGRATED_OFFLINE_VALIDATION_AND_RELEASE_AUDIT_REPORT.md`). Last offline milestone of Stage 6 |
+
+**Mandatory production deduplication readiness checkpoint (D-185):** before full-scale scientific deduplication
+(not before offline M3): approved inventory, current revisions/licences, protected sources, retrieval recall and
+thresholds, accepted verification methodology and verifier, grouping, uncertainty and reference policies,
+production-scalable release construction and bounded-memory validation, validated semantic retrieval, bounded
+real-data profiling (D-186), verification volume/cost and trusted authorization; also (final M2.1 review) the
+integrity and completeness of the authoritative collected/intermediate database state on resume, and upstream-schema
+verification that adapters preserve all task-defining context (the offline classifier is not proof of completeness).
+It does not reorder M3-M8.
+
+**Production collection-readiness prerequisites (M3.1 final review):** before bulk scientific natural collection
+(not before offline M4-M6): indexed authoritative assignment, attempt and acceptance lookup with bounded processing
+that preserves protocol-level uniqueness, retry history, integrity and resume guarantees, with a review of the other
+repeated history scans (D-206; the current filesystem store scans every assignment record per insertion and is
+accepted for bounded offline development only); a validated authority-transfer or shared-authority mechanism before
+any distributed collection (D-199, F1); a versioned procedure for unresolved completion evidence and an investigation
+of technical-failure and unresolved-completion selection bias (D-202, F2); the retry RNG policy and limit (D-196); the
+capture-failure policy (D-198, refined by D-208/D-209/D-211 in M4; auxiliary eligibility of partial captures D-215 and
+selection-bias analysis D-214 remain OPEN); durable activation storage (implemented offline in M5; production format and provider OPEN, D-220); trusted owner authorization (mechanism implemented in M8, D-327; the owner identity is not enrolled; the production trust and accounting directories, D-338 and D-346, are not prepared).
+
+**Post-M8 scientific workflow (M6-D2, D-247).** Each step needs its own authorization. No step requires a later
+step's result:
+
+1. Technical validation of the pretrained model, tokenizer, capture and execution configuration (validation levels 2-3, D-153).
+2. A pilot of about 2,000 questions, under the approved pilot design (D-142). It does not need an accepted judge.
+3. Human calibration, independent annotation and adjudication on pilot traces.
+4. Judge development, on development groups only.
+5. Frozen independent judge acceptance, on protected acceptance groups that never develop the judge.
+6. Pilot annotation completion and adequacy review. Task targets are set from pilot measurements (D-252).
+7. Separately authorized production collection and annotation, in predetermined order and completed rounds.
+8. Separate downstream classifier evaluation (natural and nested balanced final evaluation; D-250).
+
+Work that can proceed in parallel: the D-185 deduplication checkpoint, step 1, target-storage validation and the design
+of step 3. Blocked work: step 2 needs step 1, target-storage validation and a deduplication release with assigned roles;
+step 4 needs step 3; step 5 needs step 4; step 7 needs steps 2, 5 and 6. Before the first scientific run the owner
+installs a trusted identity and signs a bounded plan for that run (D-327).
+
+Each checkpoint needs explicit owner authorization. Pretrained-model validation, GPU execution and the ~2K pilot need
+separate authorization (validation levels 2-4, D-153).
+
+## Historical roadmap (Stages 1-13)
+
 Stage 1 (this foundation) is complete when its CPU suite has passed twice; see `docs/STAGE_01_REPORT.md`. Each later
 stage ends with a gate; do not start a stage whose predecessor's gate has not passed. Stage numbers match
 `selfcorr.orchestration.stages.ROADMAP`.

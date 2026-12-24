@@ -487,7 +487,8 @@ def test_protection_is_derived_from_the_registry_not_self_declared(registry):
         check_problem_against_registry(ProblemRecord.from_json(disguised.to_json()), registry)
     with pytest.raises(SchemaError, match="unknown source dataset"):
         check_problem_against_registry(b.make_problem(source_dataset="not_registered"), registry)
-    with pytest.raises(SchemaError, match="ownership OPEN"):
+    # M2: no record may claim exclusive dataset ownership any more (D-001 superseded by D-133).
+    with pytest.raises(SchemaError, match="no longer exists"):
         check_problem_against_registry(b.make_problem(owner_experiment="slot_01"), registry)
     unpinned = b.make_problem(provenance=b.scientific_provenance())
     with pytest.raises(SchemaError, match="not the pinned revision"):

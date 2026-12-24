@@ -48,8 +48,10 @@ def test_registry_contains_exactly_the_specified_sources(registry):
 
 
 def test_seven_active_discovery_datasets_and_one_backup(registry):
+    # M2: seven registered discovery sources + one backup remain inventory facts (D-009), decoupled from any experiment
+    # count; none of them is admitted to the master pool by registration alone (D-133).
     active = [d.id for d in registry.datasets_by_role("discovery")]
-    assert len(active) == registry.collection.num_discovery_experiments == 7
+    assert len(active) == 7 and not hasattr(registry, "collection") and not hasattr(registry, "experiments")
     assert [d.id for d in registry.datasets_by_role("discovery_backup")] == ["openmathreasoning"]
     assert not registry.datasets["openmathreasoning"].is_active_discovery
 
@@ -157,20 +159,33 @@ def test_every_dataset_uses_a_registered_adapter_of_the_right_kind(registry):
 
 def test_known_feasibility_and_access_issues_are_visible(registry):
     deepscaler = registry.datasets["deepscaler_difficulty"]
-    assert deepscaler.available_rows() == 40308 < registry.collection.initial_candidate_pool
+    assert deepscaler.available_rows() == 40308   # (the 50,000 per-experiment pool it fell short of is retired)
     assert registry.datasets["big_math_rl_verified"].source.gated is True
     assert registry.datasets["openmathreasoning"].available_rows() == 306000  # unique problems, not solution rows
     assert registry.datasets["reasoning_gym"].available_rows() == 0  # generators are OPEN
 
 
-@pytest.mark.parametrize("dataset", ["openmathreasoning", "omni_math", "gsm8k"])
-def test_non_discovery_datasets_cannot_be_assigned_to_experiments(config_copy, mutate_yaml, dataset):
-    def assign(d):
-        d.update(dataset=dataset, assignment_status="locked", candidate_datasets=[])
+@pytest.mark.parametrize("dataset", ["omni_math", "gsm8k"])
+def test_protected_datasets_can_never_be_admitted_to_the_master_pool(registry, dataset):
+    # M2 replacement of the slot-assignment rule: a protected evaluation dataset can never be a discovery source,
+    # whatever an (even approved) master-pool configuration claims (D-013, D-133).
+    from selfcorr.config.target_schema import MasterPoolConfig, load_target_configs
+    from selfcorr.dedup.inventory import validate_admission
 
-    mutate_yaml(config_copy / "experiments" / "slot_03.yaml", assign)
+    draft = load_target_configs(registry.config_dir)["master_pool"].model_dump(mode="json")
+    draft.update(config_status="approved", sources=[*draft["sources"], {"dataset_id": dataset, "admission": "admitted"}])
+    problems = validate_admission(registry, MasterPoolConfig.model_validate(draft), namespace="scientific")
+    assert any(f"{dataset}: a protected evaluation dataset can never be a discovery source" in p for p in problems)
+
+
+def test_historical_slots_still_reject_non_discovery_assignments(config_copy, mutate_yaml):
+    # The historical slot configuration stays internally validated when read for reproducibility.
+    from selfcorr.config.historical import load_historical_slot_architecture
+
+    mutate_yaml(config_copy / "historical" / "slot_architecture" / "slot_03.yaml",
+                lambda d: d.update(dataset="openmathreasoning", assignment_status="locked", candidate_datasets=[]))
     with pytest.raises(ConfigError, match="only use active discovery datasets"):
-        Registry.load(config_copy)
+        load_historical_slot_architecture(config_copy)
 
 
 def test_new_dataset_can_be_added_through_configuration(config_copy, registry, mutate_yaml):
@@ -181,7 +196,7 @@ def test_new_dataset_can_be_added_through_configuration(config_copy, registry, m
     # A new *protected* evaluation set must also be added to the locked list (Stage 1B rule) ...
     with pytest.raises(ConfigError, match="'math500_copy' is protected but missing"):
         Registry.load(config_copy)
-    mutate_yaml(config_copy / "experiments" / "collection_targets.yaml",
+    mutate_yaml(config_copy / "pool" / "protected_evaluation.yaml",
                 lambda d: d["protected_evaluation_datasets"].append("math500_copy"))
     extended = Registry.load(config_copy)
     assert extended.dataset("math500_copy").adapter == "hf_qa"
@@ -197,7 +212,7 @@ def test_new_dataset_can_be_added_through_configuration(config_copy, registry, m
 
 
 def test_locked_protected_list_matches_the_registry(registry):
-    assert set(registry.collection.protected_evaluation_datasets) == {d.id for d in registry.datasets.values() if d.protected}
+    assert set(registry.protected_evaluation_datasets) == {d.id for d in registry.datasets.values() if d.protected}
 
 
 def test_demoting_an_evaluation_set_through_its_dataset_file_alone_is_rejected(config_copy, mutate_yaml):
@@ -212,7 +227,7 @@ def test_demoting_an_evaluation_set_through_its_dataset_file_alone_is_rejected(c
 
 
 def test_unlisted_protected_dataset_is_rejected(config_copy, mutate_yaml):
-    mutate_yaml(config_copy / "experiments" / "collection_targets.yaml",
+    mutate_yaml(config_copy / "pool" / "protected_evaluation.yaml",
                 lambda d: d["protected_evaluation_datasets"].remove("lemma"))
     with pytest.raises(ConfigError, match="'lemma' is protected but missing"):
         Registry.load(config_copy)

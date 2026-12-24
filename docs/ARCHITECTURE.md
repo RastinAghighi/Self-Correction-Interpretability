@@ -1,5 +1,683 @@
 # Architecture
 
+> **M1 (2026-12-05):** the methodology was revised (Batches A-H, Q1-Q5; `docs/RESEARCH_DECISIONS.md` D-132..D-160).
+> The sections after "Architecture states" describe the **legacy** slot-based architecture, which stays operational
+> for development and regression tests during the migration but is not approved for revised scientific production
+> (D-158). Read "Architecture states" first.
+>
+> **M2 (2026-12-05):** the slot architecture is retired from the runtime (D-167); the deduplication sections below
+> that mention slots, allocation priority, keep-one or the 80/10/10 split are historical. Read "Shared master
+> discovery pool (M2)" first.
+
+## M5-P2 storage optimization and commitment integrity (2026-12-06)
+
+Owner decisions P1-D1..P1-D6 (D-234..D-239) and engineering corrections C1, C2 (D-240, D-241); report in
+`docs/M5_P2_STORAGE_OPTIMIZATION_REPORT.md`. Offline only. The M5-P1 module `activations.store.experimental_sync`
+was removed: its grouped modes are folded into the single supported `BlockWriter`, its group record into
+`contracts.activation_storage` (versioned `activation_group_commit/1`) and its journal reading into
+`LocalActivationStore`.
+
+```
+BlockWriter(sync_mode = per_block (A, default, reference) | group_payload (B, diagnostic) | group_commit (C))
+  submit -> _check_block_bounds (oversized block: BlockExceedsBound, never written)
+         -> _admit: flush the open group BEFORE append if the block would cross the shard boundary or the group's
+            block / logical / physical bound (exact bounds, C2)
+         -> append -> [A: fsync] -> read back -> A: commit_block | B/C: pending in the open group (admitted_at)
+  flush triggers: full group, buffer-pool pressure, age (from admission; early flush only), shard publication,
+                  drain, session close, writer close
+  _flush_group: fsync payload -> protected_end := group end -> commit_group (C) or commit_block x n (B)
+                -> _account each member (idempotent)
+  exception after any publication attempt -> _reconcile against journal_lookup (C1):
+      published -> accounted (never failed, never truncated) | absent -> failed, truncate to committed end
+      unreadable / conflicting -> shard SEALED, jobs "uncertain", record deferred (StorageRecordDeferred) to recovery
+StagingShard: committed_end <= protected_end; truncate below protected_end refused; sealed = no append/truncate/publish
+journal: <seq>.json (activation_block_commit/1) and group-<a>-<b>.json (activation_group_commit/1); anything else
+         fails closed; readers never depend on the synchronization mode
+recovery: additionally reports a published shard manifest that omits or contradicts committed journal records
+```
+
+* Identity (D-234, D-236): mode, group bounds, age, block target and the group record format enter the storage
+  configuration digest only when not default (the per-block digest equals M5's); resuming with another configuration
+  is refused.
+* Exposure accounting: `BlockWriter.exposure()` / `StorageBackedCaptureSink.exposure()` report open-group, queued,
+  outstanding-transfer, verification-workspace and unfinished-assembly bytes separately; peaks in `sync_stats`.
+* Optimizations (D-237): `capture.rows_sha256` (O1), `artifact.manifest_lookup` (O2), sink reap cursor and job index
+  (O3), `backend.serialized` single serialization (O4).
+* Durability scope unchanged (D-231, D-239): process crash and ordinary exceptions only.
+
+## M5 transactional activation storage (2026-12-05)
+
+Owner decisions D1-D10 (D-220..D-229) and engineering entries D-230..D-233; report in
+`docs/M5_TRANSACTIONAL_ACTIVATION_STORAGE_REPORT.md`. Offline: local filesystem, synthetic tensors and random-weight
+tiny CPU models only. The physical format is a provisional reference implementation (production format OPEN, D-220).
+
+```
+selfcorr.activations.store            one concern per module
+  encoding   native little-endian bits; lossless codecs only (zlib, lzma, shuffle+zlib); no dtype conversion (D-222)
+  transfer   BufferPool (bounded bytes/count, waits = backpressure) and TransferBuffer ownership lifecycle;
+             SynchronousTransfer (reference), SimulatedAsyncTransfer (tests); no CUDA engine (D-223)
+  backend    LocalActivationStore: staging/ shards/ journal/ indexes/ records/ quarantine/;
+             exclusive publication (fsync + hard link), store-relative references (D-220, D-231)
+  writer     BlockWriter: encode -> append -> fsync -> read back -> BlockCommitRecord; retries from the verified
+             buffer; permanent failure disables storage; unexpected exception = unclassified (D-223, D-232)
+  artifact   reconcile blocks -> ActivationIndex -> ActivationStorageRecord (published last) (D-224, D-230)
+  sink       StorageBackedCaptureSink(BoundedCaptureSink): blocks per (attempt, layer) at commit, verified
+             transfer, sink copies released, backpressure after each forward, shards published at session close
+  reader     ActivationReader: verified partial reads with explicit per-coordinate statuses (D-226, D-233)
+  recovery   recover_store / republish_trace: only verifiable originals; quarantine, never delete (D-225)
+  copying    verified_copy / repack / backup_evidence / check_release (no delete function) (D-221, D-227)
+  benchmark  bounded synthetic benchmarks; measured vs derived vs unknown (D-228)
+
+capture (M4)                       storage (M5)
+OriginalActivationCapture.after_forward
+  sink.commit(forward) ----------> blocks of block_rows rows -> BufferPool.reserve (wait) -> transfer + verify
+                                    -> sink copies released -> BlockWriter (sync | async queue)
+  _storage_backpressure --------> wait until the next forward fits (never drop); unclassified failure -> raise
+close -> sink.close_session -----> flush, drain, publish the session's shards
+natural.run_collection: trace -> manifest -> completion -> acceptance/deferral -> completed record
+  -> finalize_activation_storage: ActivationStorageRecord bound to the manifest digest (never rewrites the above)
+  failed attempt with capture evidence -> record bound to the interrupted-attempt evidence digest
+```
+
+* Four independent facts (D-224): capture completeness (manifest), storage completeness relative to captured
+  coordinates (storage record), current availability (verified reads), scientific eligibility (not decided).
+* Storage failures (D-232): classified ones never interrupt generation; a disabling failure makes later vectors
+  captured-but-unstored (released, recorded); every unstored coordinate is attributed exactly; an unclassified
+  storage failure interrupts the generation at the next safe boundary.
+* M4.1 deferred cases (D-229): A - a batch failure that removed no coordinate of a sequence is context only; B -
+  forward-local failures cannot claim other forwards; storage failures name source forwards separately from detection.
+* Durability scope (D-231): process-crash recovery on one local filesystem; OS/power-failure durability, network or
+  object storage and multi-host operation are not established.
+
+## M4 original activation capture (2026-12-05)
+
+Owner decisions D1-D7 (D-208, D-209, D-215, D-211, D-216, D-217, D-214) and engineering entries D-210, D-212, D-213,
+D-218; report in `docs/M4_ORIGINAL_ACTIVATION_CAPTURE_REPORT.md`. Offline, random-weight tiny CPU fixtures only.
+
+```
+TransformersExecutor(capture=CaptureConfig)          plan digest + policy id -> protocol-bound store identity (D-213)
+  └─ DecodingSession(observer=OriginalActivationCapture)   one observer per session, shared BoundedCaptureSink
+       attach   -> forward hooks on the actual decoder blocks (expected layers only); refused before any forward
+       before_forward(ForwardContext) -> forward map, prefix selection, sink.begin(transaction)
+       hook(layer L, output)          -> resid_post = decoder block output (pre final norm), owned CPU copies staged
+       after_forward                  -> every hooked layer fired exactly once -> commit (checksums re-verified);
+                                         otherwise unclassified decoder_invocation_anomaly -> interrupt (M4.1 C1)
+       abort_forward                  -> quarantine staged vectors, record failure (stage, scope, forward identity)
+       close                          -> remove hooks, close the session in the sink
+  SequenceOutcome.capture (SequenceCapture) -> build_capture_manifest -> validate_capture (forward map, coverage)
+natural.run_collection: manifest (v2) published before completion (v2: plan, manifest id+digest, capture status);
+  acceptance via check_generation_acceptance (D-202) + _check_capture_evidence (D-208): isolated capture-only failure
+  -> accepted with incomplete/failed capture; unclassified -> unresolved (after completion) or failed_technical
+  (before completion), never retried automatically (D-211); activations.missingness: per-attempt evidence (D-214)
+```
+
+* Tensors stay in process memory (bounded sink); durable records are evidence only. Transactional storage is M5
+  (see the M5 section above; the in-memory sink remains the reference backend).
+* M4.1 (D-219): `CaptureConfig` is an immutable snapshot re-validated before every session (C2); coordinates are
+  cross-checked for assignment, generated index, phase and cache column (C3); one shared isolation rule table
+  (`contracts.capture.ISOLATED_FAILURE_RULES`) and exact per-layer failure attribution govern runtime, contracts and
+  acceptance (C4); interrupted attempts keep per-layer evidence (C5); sink limits are in the execution identity (C6).
+* Detector, causal-step-boundary and explicit-position policies fail closed; pretrained models, GPU execution and
+  `original_activation_capture` readiness remain refused.
+
+## M3.1 corrections to the generation boundary (2026-12-05)
+
+Owner decisions D1-D5 (D-194..D-198) and corrective entries D-199..D-205; report addendum in
+`docs/M3_TRANSFORMERS_GENERATION_AND_EXECUTION_REPORT.md` (section "M3.1").
+
+```
+CollectionAuthority(root)  authority.json (random id)            <- protocol.storage_authority_id must equal it
+  protocols/<proto_..>/    ONE authoritative history per collection protocol (single-writer protocol.lock)
+     protocol.json         protocol digest + execution identity (resume refused on any change)
+     runs/<run_id>/        subordinate execution invocations (never independent histories)
+     assignments/ attempts/ traces/ completions/ accepted/ compute/ quarantine/
+
+run_collection: checks (environment, authority binding, readiness, fixture authorization, assignments) -> lock ->
+  recover every assignment with check_generation_acceptance -> queue in candidate order ->
+  per physical batch (executor.batch_size): render+validate ONLY this batch -> planned -> running (dispatched) ->
+  execute -> trace (exclusive publish, read back) -> completion record (authoritative digest) ->
+  check_generation_acceptance -> acceptance marker -> completed(accepted) -> measurements (per attempt: tokens;
+  per batch: shared timings) -> final verify_store (same validator)
+```
+
+* **Authoritative storage domain** (D-199): one local filesystem; a protocol bound to authority A is refused under any
+  other root; a second assignment for an assigned question (other round/role/run) is refused. Cross-authority,
+  distributed and multi-host execution are unsupported (fail closed); no authority transfer is implemented.
+* **Controlled execution** (D-200): `models.authorize_offline_model` - only unchanged `build_tiny_model` fixtures
+  (registered + weight fingerprint), CPU, within the offline bounds; checked by the executor, by `DecodingSession`
+  construction and every `run`/continuation, and by `run_collection` before any record. Not an adversarial sandbox.
+* **Lifecycle** (D-201): planned = prepared, not dispatched (reused, no retry consumed); running = dispatched, start
+  not established (recovered as `process_interrupted`, `execution_start: uncertain`).
+* **Acceptance** (D-195, D-202): first compliant, integrity-validated attempt; one validator for acceptance, recovery,
+  resume and audit; completion evidence binds the trace digest; unresolved evidence is preserved, never accepted,
+  never retried. Publication: hard-link exclusive creation only (fails closed without hard links); atomic visibility
+  and process-crash recovery on a local filesystem; no power-loss or distributed-filesystem guarantee.
+* **Observer lifecycle** (D-203): forward identity `session_id#forward_index`; `before_forward` -> forward ->
+  `after_forward`; optional `abort_forward(ctx, failure)` with origin and `model_completed`; optional
+  `close(summary)` always; secondary errors never hide the original. Observation outcome is separate from generation
+  (D-198): `completed` + acceptance `not_decided` when only the observation failed; `capture_failure` never retried
+  automatically.
+* **Forward-time phase** (D-204): `RowForward.segment` (logical view) and `RowForward.execution_phase`
+  (`prompt_prefill` | `standard` | `continuation`, prefix-local).
+* **Timing** (D-205): measured times are per physical batch (`subject_kind="run"`); per-attempt timings `unknown`.
+* **Historical model loading (M3.1 closure, D-200):** `models.load_research_model` requires a named pinned-model
+  operation and its readiness gate (refused in M3) before Transformers is imported; `HFTransformersBackend` (the
+  `generate()` reference path) runs only `authorize_execution_model` models (an authorized fixture, or a model from
+  the gated loader); `VLLMBackend` accepts contract stubs only. One authority per protocol (F1); store scalability is
+  an M6 prerequisite (D-206); accepted traces are reused downstream, never regenerated for another use (D-207).
+
+## Transformers-only natural generation (M3, 2026-12-05)
+
+Offline implementation (D-187..D-193; `docs/M3_TRANSFORMERS_GENERATION_AND_EXECUTION_REPORT.md`):
+
+```
+ValidatedMasterPool --> CollectionProtocol (one release + manifest, generation policy, seed policy)
+        |                       |
+        v                       v
+ build_assignments  --> CollectionAssignment (one per canonical question; covered_roles for training+reservoir)
+        |
+        v
+ run_collection --> GenerationAttempt planned/running --> executor (TransformersExecutor | ScriptedExecutor)
+                                                            |  DecodingSession: per-row torch.Generator, HF warpers,
+                                                            |  DynamicCache, finished-row compaction, views,
+                                                            |  ForwardContext observers (M4 seam, metadata only)
+                                                            v
+                      ReasoningTrace (atomic) --> acceptance marker (exclusive) --> attempt completed/accepted
+                                                            + ComputeMeasurement records
+```
+
+* `generation/assignments.py` - protocol, assignments, seeded candidate order, pool re-checks, release binding (D-183).
+* `generation/sampling.py` - `SeedPolicy` (versioned SHA-256 seeds; retry mode explicit) and `RowSampler`.
+* `generation/engine.py` - the decoding loop, `SequenceRequest`/`SequenceOutcome`, `ForwardContext`/`RowForward`,
+  `TransformersExecutor`, `ScriptedExecutor`.
+* `generation/natural.py` - `NaturalCollectionStore` (transactional layout, recovery, quarantine, verification) and
+  `run_collection`.
+* `generation/readiness.py` - operation-specific generation readiness; every scientific generation operation is
+  refused in M3.
+* CLI: `selfcorr generate collect` (synthetic fixture pool only) and `selfcorr generate readiness`. The per-dataset
+  `generate plan/run/fixtures` path and `generation/collection.py` are historical (test namespace only); vLLM is
+  retired as the subject-model backend (profiles, schema, CLI).
+
+## Shared master discovery pool (M2, 2026-12-05)
+
+M2 replaced the slot-based Stage 3 runtime with the shared master pool (D-133..D-138, D-167..D-176). The data flow:
+
+```
+configs/pool/master_pool.yaml (admission states)  configs/pool/protected_evaluation.yaml (locked)
+        │ selfcorr dedup inventory: candidates, protected and annotation resources (no network)
+        ▼
+selfcorr dataset prepare-all  ──►  standardized ProblemRecord v2 shards (real adapters, Math-Verify answer checks)
+        ▼
+selfcorr dedup run   collect ─► exact (byte-identical = identity; normalized text = candidate; template candidates)
+                      ─► minhash (DataTrove, streamed) ─► embed (checksummed float16 parts) ─► knn (blocked, mmap)
+                      ─► verify (one pair identity per candidate across channels; two verdicts: equivalence AND
+                         leakage relevance; cross-run cache bound to content, definition and verifier identity)
+                      ─► release (canonical questions with every membership; lifted leakage relationships;
+                         leakage groups; reference claims and conflicts; protected screening; DedupReleaseManifest;
+                         complete validator; transactional publication under release/<drel id>/)
+        ▼
+selfcorr dedup release <dir>     checksums + check_dedup_release on every load; structural state vs approval
+        ▼
+selfcorr dedup assign-roles      outcome-blind group-level allocation from a test/approved roles config, authoritative
+                                 lifecycle partitions + index, frozen-evaluation preservation, versioned manifests
+        ▼
+selfcorr dedup readiness         operation-specific gates (inventory, fixture dedup, bounded validation, execution,
+                                 publication, role assignment); production/scientific operations refused in M2
+```
+
+Fail-closed rules: an unresolved required pair (unverified, uncertain, malformed or one-dimension-only) holds both
+questions in `pending_review`; inconsistent equivalence is held for review; reference disagreement is quarantined;
+protected membership and protected leakage groups exclude discovery use; incomplete or unvalidated releases cannot be
+role-assigned scientifically; no release is scientifically approved (no owner identity is enrolled; D-327).
+
+Retired (historical, readable only): `configs/historical/slot_architecture/` via `selfcorr.config.historical`;
+per-dataset cleaned exports (`iter_cleaned`, `dedup publish/fetch`) for slot-era runs. Still legacy and untouched by M2:
+the generation writer and vLLM profiles (M3), replay-dependent eligibility and the Stage 5C readiness report (M6).
+Details: `docs/M2_MASTER_DISCOVERY_POOL_AND_DEDUP_REPORT.md`.
+
+### M2.1 corrections (D-177..D-186)
+
+* **Identity** = identical complete task-defining representation (`dedup/task_context.py`): question text plus the
+  adapter-preserved context fields; records referring to absent figures/passages/options are incomplete and only
+  produce `identical_text` candidates. Normalization stays candidate retrieval.
+* **Relationships**: verified equivalence implies leakage relevance, recorded as `derived_from_equivalence`;
+  non-equivalence never implies irrelevance; equivalence-only (historical YES/NO) judges resolve pairs only with an
+  `EquivalenceAcceptance`; contradictory verdicts are quarantined with both values kept.
+* **Protected**: distinct members of protected groups are excluded (not configurable); protected-internal pairs are
+  retained as deferred candidates, never as verified distinct.
+* **Execution boundary**: `DedupEngine.run()` re-checks every entry (resume or lower-level): scientific runs are
+  refused (including bounded validation), and the run's configuration, inventory, backends and prepared inputs
+  (manifest digest, revision, namespace, counts, shards; full shard checksums before collection) must match.
+* **Releases**: `load_release` loads committed releases only (staging `.partial` directories are refused even when
+  complete); the artifact inventory is fixed by the index schema (v2), paths must be plain names, counts must match;
+  re-publication is idempotent for identical artifacts and a conflict otherwise.
+* **Roles**: whole-group pool eligibility (D-184); `publish_role_manifest(…, release=, lifecycle=, previous=)`
+  re-validates independently; version chains cannot change release (D-183); `check_protocol_release_binding` is the
+  M3 hook for protocol-level release freezing.
+* **Consumer boundary for M3**: `roles.access.ValidatedMasterPool` (release + validated manifest + lifecycle evidence;
+  deterministic role-filtered iteration, lookup, exact wording and provenance). Its current backend materializes the
+  whole release in memory; it decouples consumers from the representation, it does not bound memory.
+* **Production**: the mandatory production deduplication readiness checkpoint (D-185) gates full-scale dedup
+  (`global_dedup_execution` requirement `production_readiness_checkpoint`); it does not reorder M3-M8.
+
+## Architecture states (M1)
+
+### Legacy architecture (operational for development and regression only)
+
+| Component | Where | Replaced by |
+|---|---|---|
+| Seven experiment slots, dataset ownership (D-001, superseded) | now `configs/historical/slot_architecture/`, `config/historical.py` | **retired in M2** (historical, read-only) |
+| Per-experiment quotas and the 224-classifier aggregate (D-004/D-005, superseded) | historical targets, `data/quotas.py` (historical arithmetic) | **retired in M2** |
+| Dedup allocation priority, keep-one, 80/10/10 split inside dedup (D-068 clauses, superseded) | removed from `dedup/engine.py`; config schema 3 | **retired in M2** |
+| Slot-derived dedup completeness, `dedup fetch --slot` | replaced by `completeness_blockers` (inventory admission) | **retired in M2** |
+| vLLM as pilot/full generation backend; `VLLMBackend` | `configs/profiles/{pilot,full}.yaml`, `generation/backends.py`, `generate_cli.py` | **retired in M3** (profiles/schema/CLI; class kept as historical code) |
+| Legacy generation writer (`GenerationTrace` v2, no attempt provenance, no capture) | `generation/collection.py` | **replaced in M3** by `generation/natural.py` (legacy kept for test-namespace regression; pilot/full refused) |
+| Replay-dependent eligibility (`technical_activation_replay`) | `annotation/eligibility.py` | M6 |
+| Stage 5C readiness report (vLLM detokenization, replay parity, D-001 blockers) | `annotation/readiness.py`, `configs/annotation/validation_status.yaml` | M2/M3/M6 gates |
+| Pilot/full gates keyed on experiment slots | `orchestration/gates.py` (now `shared_pool_prerequisites`, always refusing) | **retired in M2**; revised gates M3-M6 |
+
+M1 runtime safeguard: `generation.collection.collect` refuses scientific-namespace runs. The legacy writer records no
+collection assignment or attempt provenance and captures no original activations, which can never be recovered
+afterwards (D-144, D-158). Test-namespace behaviour is unchanged.
+
+### Target architecture (contracts implemented in M1; runtime not implemented)
+
+```
+source records (ProblemRecord, prob_)
+   │ verified equivalence (QuestionRelationship, qrel_)            verified leakage relevance (qrel_)
+   ▼                                                                         │
+canonical questions (CanonicalQuestion, cq_) ──── members of ───► leakage groups (LeakageGroup, lgrp_)
+   │                                                                         │
+   └──────────── population of ──► deduplication release (DedupReleaseManifest, drel_)
+                                             │ referenced by exactly one
+                                             ▼
+                          research-role assignment (RoleAssignmentManifest, rolemf_; versioned, frozen evaluation)
+                                             │
+                                             ▼
+                          collection assignment (CollectionAssignment, coll_; protocol, round, candidate order)
+                                             │ 1..n technical attempts
+                                             ▼
+                          generation attempt (GenerationAttempt, att_; retry provenance, acceptance)
+                                             │ completed attempt
+                                             ▼
+                          reasoning trace (ReasoningTrace, rtrace_) ──► capture manifests (CaptureManifest, cap_)
+                                                                              │ policy-relative completeness
+                                                                              ▼
+                          activation index (ActivationIndex, aidx_; native-dtype blocks, integrity, publication)
+                                             │
+                          eligibility (ScientificEligibilityAssessment)   retention (RetentionRecord, ret_)
+                          intervention provenance (InterventionCaptureContext, ictx_)
+                          measurements (ComputeMeasurement)   readiness (GateEvidence, ExecutionAuthorization)
+```
+
+Modules: `contracts/{positions,pool,roles,collection,reasoning_trace,capture,intervention,retention,compute,
+operation_readiness}.py`; inactive drafts `configs/pool/{master_pool,research_roles}.yaml` and
+`configs/collection/targets.yaml` (schemas in `config/target_schema.py`, not read by `Registry.load`).
+
+M1.1 additions (D-161..D-166):
+
+* **Lifecycle evidence**: a role manifest binds versioned `EvaluationPartition` references (`lifecycle_evidence`);
+  `check_lifecycle_compatibility` derives each leakage group's exposure from them and applies the approved policy to
+  every member of the group (development data may enter training, never final evaluation; independent acceptance
+  stays out of classifier and SAE training; undecided pairs stay unestablished).
+* **Derived evaluation populations**: `DerivedEvaluationPopulation` (`dpop_`) records an optional balanced subset of
+  a frozen natural final evaluation (parent manifest and version, release, predefined policy, frozen membership
+  digest, never an independent replication). Independent group-disjoint evaluations remain supported.
+* **Historical claims**: `HistoricalProvenanceClaim` (`hclaim_`) adds verified associations to immutable historical
+  traces without execution or activation history.
+* **Integrity**: content-derived identities for role manifests, relationships, collection assignments, activation
+  indexes and eligibility assessments; release content digests; the release-level validator; capture cross-record
+  checks without wildcards; declared capture scope (primary all-layer sweep vs diagnostic subsets); retention
+  authorization states (`none`, `superseded`, `stale`, `current`); readiness bindings, threshold binding, typed
+  prerequisite re-evaluation and operation families (including the separate token-level experiment).
+
+### M6 annotation, collection and retention (2026-12-20; D-246..D-263; M6.1 D-264..D-271; M6.2 D-272..D-283; M6.3 D-284..D-286)
+
+M6 connects the M3-M5 outputs to versioned research populations without changing accepted traces. Each dimension
+remains a separate record, and every record is immutable and content-identified. A later version or a new record
+supersedes an earlier one; nothing is overwritten:
+
+```
+CollectionAuthority ── IndexedCollectionStore (claims/, indexed.json, index/collection_index.sqlite; D-256, D-258)
+      │ accepted ReasoningTrace (unified acceptance validator)        storage.evidence_index: intent -> evidence -> apply
+      ▼
+RevisedTraceSubject ──► AnnotationHistoryStore: AnnotationRequest (annreq_) -> AnnotationVersion (annver_, judge or
+      │                 human adjudication; explicit supersession) -> AnnotationSelection (annsel_, frozen per release)
+      │                 human_workflow: HumanWorkflowPlan (hwplan_, planning only), blind tasks, adjudication
+      ├──► AnchorSet (anchset_): causal_boundary (prefix-step-boundary v1) / fixed_interval / every_token
+      ▼
+TaskEligibility (telig_) = derive_labels(explicit anchors) ∩ verified original availability (all required layers)
+      │   scope: primary | auxiliary_partial | semantic_only | pending_annotation | not_annotated | not_eligible
+      ├──► ResearchPopulation (rpop_): natural roles, nested balanced final evaluation (DerivedEvaluationPopulation)
+      ├──► SaeReservoir (saeres_): training-only natural frame; bottom-k / Efraimidis-Spirakis; O(capacity)
+      ├──► CollectionRound (cround_): adequacy cells, population summary, stop/pause reason (training roles only)
+      ├──► MissingnessReport (mrep_), UnresolvedReview (urev_), readiness levels (research.readiness)
+      ▼
+Retention: ObligationLedger (robl_ open/close) -> RetentionPlan (rplan_, dry run) -> ReleaseSimulation (executed=False)
+           CopyVerification (fresh streaming reads), ActivationSubset (verified_subset; never a backup), inventory
+           execute_release: always raises (no deletion in M6)
+```
+
+Modules: `generation/indexed_store.py`, `storage/evidence_index.py`; `annotation/{revised,human_workflow,
+causal_boundaries}.py`; `contracts/{annotation_history,causal_positions,research,retention_obligations}.py`;
+`research/{eligibility,populations,reservoir,rounds,scheduler,unresolved,missingness,readiness}.py`;
+`activations/store/{streaming_verify,subset,inventory,retention_plan}.py`; fixtures `testing/{m6_fixtures,
+m6_crash}.py`. Changes to existing modules are additive. The plain store refuses to write an indexed history.
+`TraceAnnotation`, `ProbeLabelSet` and human adjudication accept revised trace ids. Copy verification now streams.
+`RawResponseStore` uses one temporary name per writer.
+
+Coordinates: anchor sets, eligibility cells and reservoir entries use generated-only positions `p` (`p` below the
+processed-token count). Stored activation positions are full-sequence `prompt_len + p`.
+`research.eligibility.available_generated_positions` converts between them, and a storage record whose prompt length
+or processed count differs from the trace is refused as shifted.
+
+**M6.1 corrections (2026-12-20; D-264..D-271).** These change the dataflow above as follows:
+
+* **Index sessions.** Every `EvidenceIndex` session opens with a reconcile step, then a rebuild if the index is
+  missing, otherwise a two-way verification (evidence to row and row to evidence, with a UNIQUE `relpath`). An
+  inconsistent index fails closed until an explicit repair.
+* **Annotation requests and attempts.** An `AnnotationRequest` binds the exact judge inputs and is published before
+  the judge runs. Every outcome is an `AnnotationAttempt` (`annatt_`).
+* **Adjudications.** These and their submissions are history evidence, so a human version without them is never
+  selected.
+* **Selections.** Each states its `JudgeAcceptance` (frozen or explicit unvalidated fixture).
+* **Eligibility.** It binds the selected version and content, the capture evidence and the same verified artifact.
+* **Populations and the reservoir.** These require a manifest-bound `LifecycleExposure` and a fixed
+  `NaturalFrameDefinition`.
+* **Collection rounds.** `research.rounds.RoundController` drives `run_collection` through durable intent and round
+  records, with committed storage.
+* **Pending protection.** With a ledger, annotation opens `pending_annotation` obligations and a selection closes
+  them for chosen traces. Unresolved reviews establish `unresolved_candidate` obligations, which only a disposing
+  resolution closes.
+* **Retention planning.** It counts only positive, current evidence.
+* **Readiness.** `require_m6_operation` runs inside every consequential entry point.
+
+**M6.2 corrections (2026-12-21; D-272..D-283).** These change the dataflow further:
+
+* **Availability.** Only a current `CopyVerificationRecord` of the same artifact (original write, verified copy or
+  repack, or a source-linked compared subset) establishes activation availability. A historical storage record alone
+  gives `activation_unverified`: labels are kept, but there are no positives or negatives and nothing reaches
+  populations, the token reservoir or the core. The checkpoint is point-in-time.
+* **Eligibility identity.** The id binds annotation request state and evidence, acceptance basis, checkpoint and
+  scope.
+* **Controller.** One call runs recover, reconcile, re-evaluate, then admit. Durable state:
+  * `identity.json` binds the protocol, candidate frame and policies;
+  * per-assignment `commit-*.json` records hold committed bytes;
+  * the intent, round and reconciliation chain is validated on open;
+  * a blocked recovery executes nothing, and identical decisions are not re-recorded.
+* **Reviews.** A resolution is published durably first. Then `reconcile_review_protection` closes the protection.
+  Adjudication is verified against the history.
+* **Unresolved generations.** `CollectionReport.unresolved_attempts` carries the structured identity, and an
+  ambiguous attempt-to-trace mapping is recorded for owner review.
+* **Selections.** Only the explicit synthetic `unvalidated_fixture` basis exists. Frozen acceptance is refused
+  pending an acceptance-result workflow. Outstanding requests make the trace a `pending` gap. Only resolved requests'
+  protection is closed, after the selection is durable.
+* **SAE.** `build_complete_trace_core` adds a bounded, trace-unit core of verified complete traces, independent of
+  the token reservoir. `publish_sae_selection` opens protection before publishing membership. A frame item may bind
+  the controller admission frame.
+* **Missingness.** Cells bind question and group identity, refuse an accepted generation without a trace, and state
+  `evidence_status`.
+
+**M6.3 corrections (2026-12-21; D-284..D-286).**
+
+* **Review protection.**
+  * Each review lifecycle has its own `unresolved_candidate` obligation, with reference `review:<lifecycle_id>`. A
+    reopening continues its lifecycle.
+  * `ReviewLog.put` re-derives identity and validates lineage on every pathway, and requires the annotation history
+    for an adjudicated resolution.
+  * Reconciliation re-validates, then closes only the resolution's own lifecycle protection.
+* **Controller recovery.** An interrupted admission checks reservations, then integrity, owner pause and budget,
+  before any unexecuted forward.
+  * Under a restriction, it records a pause with the admission outstanding.
+  * Already-generated work is reconciled with a zero-attempt recovery and committed, except under an integrity
+    failure.
+  * Population denominators come from the attempt history of admitted assignments.
+* **SAE reservoir.**
+  * Unverified items offering positions are refused.
+  * The reservoir carries per-sampled-trace evidence (`members`).
+  * Publication validates each trace's original record and checkpoint (trace, capture, content, source link, offset,
+    coverage) before opening obligations on the original artifact.
+  * Publication requires every obligation to be active before writing membership.
+* **Judge acceptance.** D-281 is owner-approved as the offline mechanism. Scientific acceptance is deferred to post-M8.
+
+### M7 downstream compatibility and instrumentation (2026-12-21; D-287..D-298; engineering D-299..D-303)
+
+M7 adds a read-and-compute layer (`selfcorr.downstream`) over the M4-M6 evidence. It consumes the frozen M6
+populations, eligibility cells and anchor sets and the M5 verified originals; it never relabels, regenerates,
+replays, stores, releases or trains. Every entry point calls `require_m7_operation` (synthetic test-namespace
+records only; no pretrained model, GPU or paid service), and every M7 record carries
+`authorization = offline_engineering_only`:
+
+```
+ResearchPopulation (rpop_) + TaskEligibility (telig_) + AnchorSet (anchset_) + accepted RevisedTraceSubject
+      │  build_observation_set: definite positive/negative evidence only; other states counted as exclusions
+      ▼
+ObservationSet (dobs_) ── ScientificObservation (obsv_, layer-free id; P, p, P + p, processed count, evidence ids)
+      │                   AuditMetadata: covariates with availability prefix | retrospective | unavailable (never X)
+      ├──► ComparisonView (dcmp_): common coverage in EVERY comparison layer under each observation's own checkpoint
+      ▼
+DatasetView (dview_) = observation set [+ comparison] + RepresentationSpec (drep_) + weighting + ordering [+ dnorm_]
+      │
+      │  bind_source: fresh CopyVerificationRecord ── store ── manifest digest ── storage record (D-272, D-288)
+      ▼
+ActivationRetriever (strict | diagnostic; byte-bounded LRU block cache; logical vs physical vs decoded counters)
+      ▼
+ActivationStream (logical order; identity digest; checkpoint/resume; failed != partial != complete)
+      ├──► WeightTable (1 / n_t over the complete view) ── ObjectiveAccumulator (global denominator T)
+      ├──► NormalizationArtifact (dnorm_; training views only; float64 mergeable moments; scale floor)
+      ├──► ContrastivePopulation (dcpop_) ── ContrastiveDirection (dcdir_) ── BalanceDiagnostics (dbal_)
+      ├──► LinearScore (dscore_; w_x = D^-1 w_z) ── InterventionDisplacement (ddisp_; delta_x = D delta_z)
+      ├──► EvaluationSpec (devspec_; frozen before results) ── MetricReport (final-evaluation kinds refused)
+      └──► Measured counters (measured | estimated | unknown | not_applicable)
+Temporal windows (prospective only) ── CoverageReport (dcov_; read-only; ledger digest unchanged)
+SaeDatasetView (dsae_): core OR reservoir, raw values, recorded order; mixtures refused
+Intervention provenance: activation_state, check_execution_order, causal_feasibility, check_comparison
+```
+
+Modules: `downstream/{readiness,representation,ordering,observations,weighting,retrieval,streaming,
+normalization,coordinates,contrastive,temporal,sae,intervention,instrumentation,_ids}.py`;
+`contracts/cost_entry.py` (leaf holding `CostEntry` and `Quantity`, re-exported by `annotation.costs` and
+`contracts.compute`: the circular import is gone); fixtures `testing/m7_fixtures.py`. Changes to existing modules
+are additive: `ActivationReader.index` (public read-only accessor of the resolved index) and new id prefixes in
+`storage/ids.py`.
+
+Coordinates: observations use generated-only `p` and record `P` and `P + p` explicitly; retrieval reads stored
+full-sequence position `P + p` and refuses `p` at or beyond the processed count. The activation at `P + p`
+processed generated token `p` and predicts token `p + 1`. The last captured layer is the decoder-block output
+before the final norm.
+
+Combined layers: an ordered stack declares its order and feature offsets; `split_concatenated` returns the
+layer slices. Coordinate conversions refuse combined-layer artifacts as single-layer intervention vectors.
+
+### M7.1 review corrections (2026-12-21; D-304..D-314; refined D-302 owner-approved)
+
+The M7 layer keeps its shape; the corrections tighten what each boundary accepts:
+
+| Boundary | M7.1 rule (decision) |
+|---|---|
+| Identity | observation-set and dataset-view ids cover population kind, purpose, task, horizon, research roles and complete observation content; purpose must equal the kind's purpose; consumers re-validate received records (D-304) |
+| Evaluation | `evaluate` requires exactly the frozen view membership and content and finite scores; final scientific evaluation stays refused (D-304) |
+| Statistics | weight tables are recomputed from the view's policy and membership; one pass per stream object; normalization and contrastive fits need a fresh stream, consume it themselves and check counts and weight sums (D-305) |
+| Compatibility | normalization applies only to its representation, task and horizon; a contrastive direction accepts only a fresh stream of its own view and transformation artifact, without loss weights (D-306) |
+| Diagnostics | readable `subtype:<field>` covariates, multi-valued categories, raw and weighted frequencies; diagnostics are recomputed and compared by `check_reviewable(pop, diagnostics, obs_set)` (D-307) |
+| Payload | native, computation, delivered and workspace tensor bytes are distinct; `max_batch_payload_bytes` bounds the delivered tensor before any read (D-308) |
+| Delivery | every planned (row, layer) slot is delivered exactly once by a verified block or the batch is refused; `ActivationReader.index` returns a deep copy (D-309) |
+| SAE | references are recomputed from the authoritative M6 core or reservoir at view and stream time; keys name their coordinate; retained subsets are read through their source-linked original record identity (D-310) |
+| Coverage | a checkpoint counts only when it is evidence about exactly the record (trace, capture, storage record, content, representation, subset linkage, mapping key) (D-311) |
+| Steering math | displacements have exactly the layer's hidden size; controls keep the reference's representation, model and layer (D-312) |
+| Intervention order | every (position, layer) point is checked; interleaved schedules are refused (D-313) |
+| Instrumentation | purpose-based categories with `unresolved`; `overhead` enforces categories and workload identity; currency, price source and other evidence preserved; no cross-currency or non-additive sums; outcome bounds and pairing evidence (D-302, D-314) |
+
+The only change outside `selfcorr.downstream` and the M7 fixtures is `ActivationReader.index` returning a deep copy
+(read-only; the published index is unchanged). `testing.m7_fixtures.scripted_task_world` adds the M6 scripted P1-P5
+chain for observation-set and diagnostic coverage (synthetic availability; never retrieval).
+
+### M7.2 review corrections (2026-12-21; D-315..D-319)
+
+Four narrow corrections to boundaries M7.1 already defined; no new component:
+
+| Boundary | M7.2 rule (decision) |
+|---|---|
+| Matched normalization | `fit_normalization(..., comparison=)` validates a matched layer-comparison view through `view_observations`; each layer fits its own statistics over the common membership with recomputed trace-balanced weights; a missing, different or foreign comparison is refused (D-315) |
+| SAE requirements | `requirement_from_core` / `requirement_from_reservoir` are built from the re-validated M6 membership; `sae.member_record` binds every supplied record to its member (trace, capture, original record id, prompt offset); a foreign or shorter record is refused (D-316) |
+| Coverage authority | a `CoverageSource` carries its storage record and checkpoint and is re-derived at `plan_coverage`; only a streaming checkpoint gives `verified`; synthetic checkpoints stay unverified and are counted separately; items must agree with their source's trace and prompt offset (D-317) |
+| Payload lifetimes | the stream and the internal statistical consumers drop their batch references before the next fetch; the pipeline bound is the maximum over the sequential phases of one batch plus the declared cache (D-318) |
+| Computational comparisons | `overhead` checks role quantities, measurement-level configuration, hardware and timing evidence; cost effectiveness needs the same expenditure quantity and an explicit `population_total` cost basis (D-319) |
+
+### M7.3 review corrections (2026-12-21; D-320, D-321)
+
+| Boundary | M7.3 rule (decision) |
+|---|---|
+| Overhead comparisons | latency and generated-token values need the same explicit `aggregation_basis`; missing or different bases are refused, free text is never parsed and nothing is converted (D-320) |
+| Payload inside one fetch | a decoded block is released before the next is read; a diagnostic result is assembled directly in the computation dtype next to its native row copies; the retriever peak includes the uncached block and the cache, the pipeline bound states that it excludes that block (D-321) |
+
+### M8 integrated offline validation and trusted authorization (2026-12-21; D-322..D-345)
+
+M8 adds two small packages and connects existing components. It changes no methodology and stores no scientific data.
+
+```
+owner-signed ExecutionPlan ──verify──► production trust (fixed system directory; not enrolled)
+      │ one execution, cumulative limits
+      ▼
+ExecutionLedger ◄─reserve / settle─ run_authorized_round ──► RoundController ──► collection store (M3-M6)
+evaluate_operation: requirements (may it run?) ≠ results (did it pass?) ──► dependents need both
+assess_freshness ── why evidence is stale, in words      offline_acceptance ── twelve areas; authorizes nothing
+audit_lineage, audit_isolation, storage/memory/compute preflight ── read-only over existing records
+```
+
+* `selfcorr.authorization` (`trust`, `verify`, `ledger`) and `contracts.execution_plan`: signed plans, signed evidence
+  decisions, cumulative accounting. It only verifies; signing exists in test support alone.
+* `selfcorr.validation` (`freshness`, `lineage`, `leakage`, `preflight`, `acceptance`): read-only audits and estimates.
+* `research.authorized_rounds`: rounds inside one authorization.
+* `contracts.operation_readiness`: results separated from requirements, conflicts independent of order, transitive
+  identities, component dependencies, and `authorized_for_execution` only from a verified production approval.
+* `scripts/release_inventory.py`: compares a published commit with the reviewed tree.
+
+Scientific entry points of M2-M7 still refuse every scientific operation. Enrolling an owner identity is therefore
+necessary but not sufficient: enabling a scientific operation is a separate, reviewed change after M8.
+
+M8.1 corrections (D-346..D-353):
+
+| Concern | Rule |
+|---|---|
+| Accounting | `TrustConfiguration.accounting_root` registers one ledger directory per execution; it is no argument of any caller |
+| Sessions | an OS lock around each change, the newest session only; a work lock while a round runs; `accounting_only` sessions settle finished work after expiry or revocation |
+| Evidence | `contracts.evidence_support` is the only definition of an intact report; readiness and freshness share it and need the artifact location |
+| Storage | `validation.preflight.question_storage` is the only definition of durable bytes per question (encoded blocks, metadata, copies) |
+| Collection approval | `collection_policies` puts frame, order, tasks, adequacy, stopping and bounds into the signed plan |
+| Membership | `audit_lineage` derives expected observations and lists what remains unestablished |
+
+M8.2 correction (D-354): `run_authorized_round` measures free space before a new reservation and again before a resumed
+one admits or generates anything. `remaining_storage` is what the resumed work may still write; with the staging space it
+must fit, otherwise the call returns `insufficient_storage` with the reservation and admission unchanged. Settling
+finished work has no space requirement.
+
+### Technical validation preparation (TV-I1)
+
+`selfcorr.validation.technical` holds the frozen technical prompts (`fixture`), the case plan with coverage and resource
+reconciliation (`plan`), comparison metrics and provisional zones (`numerics`), an oracle that shares no code with
+production capture, alignment or storage (`reference`), and offline summaries (`evidence`). It is no runner and no gate:
+it calls the existing engine, capture and storage interfaces, and the M8 gates still decide readiness. Since TV-I1.1
+`reference.CheckpointPolicy` both selects checkpoints and bounds their cost in the plan, and `evidence.qualification`
+takes the expected checks from the verified plan, never from the report. Since TV-I1.2 a plan may instead use
+`reference.HybridReferencePolicy`, an unqualified candidate for long natural cases that qualifies nothing. Since TV-I1.3
+`reference.HybridCoverage` is judged from the obligations of the realized sequence whenever it is built or loaded,
+`supplement` holds the separate proposal of a controlled long-decode calibration, and `accounting` keeps regular work,
+ceilings, scenarios and open admission items apart. Its ceilings admit nothing; the runner of TV-I2.2 enforces their reuse rules.
+
+### Execution purpose and technical isolation (TV-I2.1)
+
+`contracts.purpose.ExecutionIdentity` states purpose and input origin on the collection assignment and is part of its id;
+attempt, trace, capture and storage derive their ids from it. `lineage_problems` checks such a chain from content, and
+`require_population_scope` guards every population consumer. Scientific eligibility is derived by
+`authorization.eligibility.scientific_blockers` and stated nowhere. Real validation runs use the namespace `technical`;
+an activation store holds one namespace. `validation.technical` gained plans for pretrained executions (`execution`),
+allocations and retry units (`budget`) and incidents bound to evidence (`records`): contracts and pure rules, no runner,
+no ledger, no gate. Details: `docs/TV_I2_1_EXECUTION_CONTRACTS_AND_ISOLATION_REPORT.md`; conditions: `docs/TV_TRACEABILITY.md`.
+
+Corrected by `docs/TV_I2_1_1_CONTRACT_CORRECTIONS_REPORT.md`: `work` finds every logical unit as a slot of the frozen plan, so
+retries survive restarts, renaming and plan revisions; generation attempts and questions are derived from it. Evidence of a
+sequence is consumed as success only through `SequenceEvidence.require_successful`. A signed candidate frame verifies inputs;
+no scientific consumer opens before the link from execution to output is verified too.
+
+### Bounded technical execution (TV-I2.2, corrected in TV-I2.2.1)
+
+One runner executes a real pretrained model or an offline fixture; what differs is the authority. It drives the Stage 6
+engine, capture and store and adds only what they do not have.
+
+| Module of `validation.technical` | Responsibility |
+|---|---|
+| `preflight`, `generation.authority` | local files, tokenizer, device and commit as observed; a model that was loaded under a current technical approval, and nothing else, may run |
+| `campaign`, `campaign_ledger`, `monitor` | approved limits as a versioned successor; durable reservation, settlement, recovery and one retry over all signed executions of a campaign; the guard before every forward |
+| `calibration` | RP11 as identified work beside the frozen plan |
+| `assignments` | planned slots become technical collection assignments with their inputs: natural, controlled, long decode, reference |
+| `bounded`, `compare` | reference forwards and the validator of the original run, layer by layer, without retained tensors; metrics by the frozen limits |
+| `results`, `runner` | durable results, reference reuse by complete identity, the operations of the plan |
+| `outputs` | consumption by kind, separate timings, incidents for the evidence layer |
+| `inspection` | the TV-1 smoke as a view with its derived blockers |
+
+Order of an operation: permission and dependencies, complete bound, durable reservation, guarded work, verification from
+the store, the guard once more, exact result bytes staged, commitment to them in the owner's ledger, publication, settlement.
+A process may end anywhere in between; what was committed is completed, otherwise the whole reservation stays charged. The
+directory of results is not trusted: a result, a reference or a realized sequence counts only through its record in the ledger.
+A retry needs a notice of the provider that names the allocation and the session and falls into the approved time of the
+operation, never a category that a caller names.
+
+Under the production identity the runner refuses today: no owner identity is enrolled, no source of a bill, an external
+shutdown or interruption notices exists, and no pretrained file was observed. `scripts/tv_bounded_execution.py` shows the
+first stage and runs the synthetic demonstrations. Details: `docs/TV_I2_2_BOUNDED_EXECUTION_AND_REFERENCE_REPORT.md`,
+`docs/TV_I2_2_1_EXECUTION_INTEGRITY_CORRECTIONS_REPORT.md`.
+
+### Qualification and reconciliation of technical evidence (TV-I2.3)
+
+A verdict is a function of committed evidence and of verified decisions. Nothing stores one as authority.
+
+| Module | Responsibility |
+|---|---|
+| `validation.technical.reader` | what a campaign holds: settled and committed results, established sequences, references, twin comparisons. The runner is a reader that also executes; an evaluation is one that never does |
+| `validation.technical.qualification` | criteria, configuration identity, observations, checks, the verdict, its readiness gate |
+| `validation.technical.reconciliation` | incidents of a campaign and its predecessors, affected scope, routes of resolution, incident report, decision history, retention plan, storage account |
+| `validation.technical.proposal` | the TV-1 proposal; NOT ADMITTED is a constant |
+| `contracts.operation_readiness`, `validation.freshness` | the numerical component in two versions. `scalar/1` is historical; `multi-metric/2` depends on policy identities and on live evidence |
+| `contracts.execution_plan`, `authorization.verify` | technical decisions with an exact subject, in the existing record, signature, trust and revocation |
+
+```text
+ledger + committed results + store + signed documents -> observations -> checks ┐
+the same records -> incidents -> scope from plan dependencies ─────────────────┼-> judge -> full | restricted | none
+signed decisions -> verified -> compared with what the evidence supports now ──┘
+```
+
+- *One rule each.* Thresholds: `numerics.LIMITS`. Verdict: `evidence.judge`. Signatures: `authorization.verify`. Failures: D-328.
+- *Order.* The signed plan of every execution names the approval of the criteria; an execution with independent cases also names the owner's
+  review of the calibration. The runner refuses without it, and the evaluation checks it again.
+- *Scope.* A finding concerns everything unless its category is confined to its own execution and the plan shows that only batch
+  cells contain it, depend on it or are compared with it.
+- *Decisions add no evidence.* A signature selects a route. Whether the route is supported is derived at every evaluation, so a changed
+  policy, a missing file or a revocation reopens the incident. The incident itself is never removed.
+- *Limits.* Synthetic evidence never satisfies the gate. `scientific_execution` is the constant NO-GO. A campaign in another accounting directory
+  cannot be discovered; it has to be declared as a predecessor. The runner executes no TV-5 case, so a real verdict stays `none` until that exists.
+
+Details: `docs/TV_I2_3_QUALIFICATION_RECONCILIATION_AND_READINESS_REPORT.md`, `docs/TV_1_OFFLINE_READINESS_PROPOSAL.md`.
+
+### Transitional architecture (M1-M8)
+
+| State | Components |
+|---|---|
+| Operational (legacy) | everything in the legacy table above; Stage 2 adapters; Stage 5 annotation workflow (unchanged methodology) |
+| Operational and preserved into the target | tokenizer loader and parity checks, prompt rendering, `HFTransformersBackend` semantics, alignment, labels, human workflow, judge protocol, lifecycle, contracts v1/v2 |
+| Historical compatibility paths | `GenerationTrace` v1/v2 (readable unchanged) and `reasoning_trace.from_legacy_generation_trace` (unknown provenance stays unknown); `ActivationRecord` v1 (placeholder, never produced) |
+| Contract-only (incomplete) | all target contracts above, including the M1.1 lifecycle, derived-population, historical-claim and readiness corrections; cross-record validators exist but no runtime path calls them yet |
+| Offline fixture implementation (M4) | original activation capture hooks, bounded in-process sink, capture manifests v2 (tiny CPU fixtures only) |
+| Offline fixture implementation (M5) | transactional activation storage, local reference backend (synthetic and tiny-model data only) |
+| Offline fixture implementation (M6) | indexed authoritative collection store, revised-trace annotation history and selection, human workflow planning, prefix-only causal boundary detector, task eligibility, research populations, natural SAE reservoir, rounds and adequacy, bounded scheduler, unresolved review, retention obligations, streaming copy verification, verified subsets, storage inventory, dry-run release planning, missingness and readiness (see "M6 annotation, collection and retention" below) |
+| Offline fixture implementation (M7) | downstream observation, representation and dataset-view identities; verified retrieval; deterministic streaming with resume; matched layer coverage; trace-balanced weights and evaluation aggregation; training-only normalization; contrastive populations and balance diagnostics; score and displacement coordinate mathematics; temporal windows and read-only coverage planning; SAE membership consumption; intervention provenance and causal feasibility; computational instrumentation semantics (see "M7 downstream compatibility and instrumentation" above) |
+| Offline fixture implementation (M8) | integrated workflows, lineage and isolation audits, evidence freshness, signed owner plans with cumulative accounting (disposable test identities only), authorized rounds, resource preflight, release inventory (see "M8 integrated offline validation and trusted authorization" above) |
+| Not implemented | classifier and SAE training, steering and final scientific evaluation (post-M8, separately authorized); enrolment of the owner identity; release execution (never in M6-M8) |
+| Scientifically blocked | every scientific operation (`contracts/operation_readiness.py`): no operation-specific evidence or authorization exists |
+
+The atomic changes planned in M0 §17.9 (slot and quota removal, `ReasoningTrace` writer, profile backend switch, readiness
+gate replacement) were completed in M2, M3 and M6.
+
 ## Principles
 
 1. **One implementation, configured per experiment.** All seven discovery experiments run the same code; they differ
@@ -112,6 +790,7 @@ hash (problem, model revision, template, sampling, seed, sample index). Run ids 
 $SELFCORR_ARTIFACT_ROOT/
   test/<experiment key>/runs/<run id>/{manifests,problems,traces,annotations,activations,probes,...}
   scientific/<experiment key>/runs/<run id>/...
+  technical/<experiment key>/runs/<run id>/...      (TV-I2.1; never a source of research material)
 ```
 
 The experiment key is the slot id, or `unassigned_<dataset>` for test runs before ownership is decided. Paths in

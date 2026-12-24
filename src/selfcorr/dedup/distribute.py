@@ -1,4 +1,11 @@
-"""Publish cleaned datasets to shared storage or a Hugging Face dataset repo, and fetch one without re-running dedup.
+"""HISTORICAL (slot-era): publish per-dataset cleaned exports to shared storage or a Hugging Face dataset repo, and
+fetch one without re-running dedup.
+
+M2: the master-pool engine no longer produces per-dataset cleaned exports (no ownership, no allocation, no split), so
+these commands only distribute historical cleaned runs for inspection and the legacy test-mode generation path. A
+historical ``final`` label is not a :class:`~selfcorr.contracts.pool.DedupReleaseManifest` and never satisfies the
+revised release requirements (D-158). Distribution of master-pool releases is not implemented in M2 (scientific
+publication needs authorization).
 
 Layout (identical in a shared directory and in the Hub repo)::
 
@@ -155,16 +162,11 @@ def publish_hub(registry: "Registry", run_path: Path, repo_id: str, *, authorize
     return {"repo_id": repo_id, "run_id": run_id, "published": chosen, "refused": refused, "private": private}
 
 
-def resolve_dataset(registry: "Registry", dataset: Optional[str], slot: Optional[str]) -> str:
-    if slot:
-        exp = registry.experiments.get(slot)
-        if exp is None:
-            raise ConfigError(f"unknown experiment slot {slot!r}")
-        if exp.dataset is None:
-            raise ConfigError(f"{slot}: dataset ownership is still OPEN (D-001); pass --dataset explicitly")
-        return exp.dataset
+def resolve_dataset(registry: "Registry", dataset: Optional[str]) -> str:
+    """Historical cleaned datasets are fetched by dataset id (the ``--slot`` selector was retired with the slot
+    architecture in M2, D-133)."""
     if not dataset:
-        raise ConfigError("pass --dataset or --slot")
+        raise ConfigError("pass --dataset")
     return registry.dataset(dataset).id
 
 

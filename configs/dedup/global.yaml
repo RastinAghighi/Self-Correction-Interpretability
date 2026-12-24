@@ -1,15 +1,20 @@
-schema_version: 2
-# Global deduplication (Stage 3). Thresholds and the cross-experiment allocation policy are PROVISIONAL
-# (docs/RESEARCH_DECISIONS.md D-008 OPEN, D-068). The protected-precedence rule (D-013) is LOCKED and not configurable.
+schema_version: 3
+# Global deduplication of the shared master discovery pool (M2; D-133, D-135, D-068 retrieval clauses). Retrieval
+# thresholds are PROVISIONAL (D-008 OPEN). Protected precedence (D-013) is LOCKED and not configurable.
+# Schema 3 (M2): the slot-era allocation clauses of schema 2 (within_dataset keep_one, cross-experiment
+# allocation_priority, 80/10/10 split_salt), the unverified-pair policy and retrieval auto-accept were retired: every
+# source membership is preserved, unresolved pairs fail closed and only verified relationships merge or group.
+# Which sources are collected comes from the master-pool inventory (configs/pool/master_pool.yaml).
 # Any change to this file gives a new run id (all cached results of other runs are left untouched).
 status: provisional
-include_backup_discovery: true          # OpenMathReasoning is deduplicated too; it never counts towards completeness
-normalization:                          # exact-match key only
+normalization:                          # exact-match CANDIDATE key only (M2): NFKC + lowercase can merge x^2/x2 or
+                                        # x/X, so only byte-identical text is accepted without verification
   unicode: NFKC
   lowercase: true
   collapse_whitespace: true
 exact:
   enabled: true
+  insert_batch_size: 10000              # M2.1: bounded streaming of collision-group candidate pairs (no truncation)
 minhash:                                # candidate retrieval only: every candidate goes to the judge
   enabled: true
   backend: datatrove                    # datatrove (official, pinned 0.10.1) | native (kept for comparison)
@@ -62,28 +67,21 @@ semantic:                               # candidate retrieval only: every candid
     tokenizer.json: {size: 17098108, sha256: 21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08}
     sentencepiece.bpe.model: {size: 5069051, sha256: cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865}
     pytorch_model.bin: {size: 2271145830, sha256: b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38}
-verification:
-  # null = every MinHash/semantic candidate is decided by the equivalence judge (required for a final release).
-  minhash_auto_accept: null
-  semantic_auto_accept: null
-  # Infrastructure runs only (no judge, or an unparseable verdict): protected pairs count as duplicates.
-  unverified_policy:
-    protected_pair: duplicate
-    discovery_pair: distinct
-# Within one discovery dataset: keep_one keeps a single representative per duplicate cluster (lowest problem id);
-# group keeps every member under one duplicate_group_id (same research split).
-within_dataset: keep_one
-# Cross-experiment allocation: a cluster spanning several discovery datasets is kept only by the first dataset in
-# this list. Datasets still blocked (Big-Math, Reasoning Gym) and the backup come last, so adding them later never
-# removes problems from datasets that were already cleaned.
-allocation_priority:
-  - s1_full59k
-  - deepscaler_difficulty
-  - deepmath_103k
-  - numinamath_1_5
-  - mathscaleqa_2m
-  - big_math_rl_verified
-  - reasoning_gym
-  - openmathreasoning
-split_salt: selfcorr-split-v1
+relationship_verification:              # two-dimensional verdicts: equivalence AND leakage relevance (D-135)
+  definition_version: leakage-relevance-v1
+  # Protected-protected candidate pairs are recorded but their verification is not required (both sides are protected
+  # evaluation data and never discovery-eligible). PROVISIONAL engineering choice.
+  verify_protected_internal_pairs: false
+  batch_size: 256                       # bounded verification batches (each batch is committed: safe interruption)
+grouping:                               # PROVISIONAL candidates, not approved scientific policies (D-135, D-160)
+  method_id: verified-edge-connected-components-v1
+  representative_policy: lowest-source-record-id-v1
+  exclude_protected_group_members: true # approved (D5, D-181): distinct protected-group members never train
+diagnostics:                            # report-only thresholds; groups are never truncated or split
+  large_equivalence_cluster: 20
+  large_leakage_group: 50
+  many_sources: 4
+  high_degree_record: 50
+knn:
+  block_rows: 4096                      # CPU search: memory-mapped fp16 parts, blockwise exact top-k merge
 shard_size: 5000

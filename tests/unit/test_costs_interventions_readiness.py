@@ -131,7 +131,7 @@ def test_production_is_blocked_and_implementation_is_not_validation():
         assert not s[level]["ready"], level
     assert s["human_calibration"]["implemented"] and not s["human_calibration"]["empirically_validated"]
     assert s["judge_development"]["implemented"] and not s["judge_development"]["decided"]
-    for blocker in ("D-001", "D-069", "D-019", "D-101", "D-104", "D-011/D-105", "D-021/D-023/D-102", "D-055/D-125"):
+    for blocker in ("D-138/D-160", "D-069", "D-019", "D-101", "D-104", "D-011/D-105", "D-021/D-023/D-102", "D-055/D-125"):
         assert blocker in rep["blocking_decisions"], blocker
     with pytest.raises(ProductionBlocked):
         require_production_ready(offline_suite={"passed": 10, "failed": 0})
@@ -184,4 +184,5 @@ def test_claims_without_evidence_are_unsupported(tmp_path, repo_root):
             v[k].update(status="passed", date="2026-12-01", reference="docs/GPU_REPORT.md")
     rep = readiness_report(config_dir=_config_copy(tmp_path / "c", repo_root, cite_existing))
     assert rep["summary"]["gpu_deployment"]["ready"]                      # an evidenced claim does count ...
-    assert not rep["production_annotation_allowed"] and "D-001" in rep["blocking_decisions"]  # ... decisions still block
+    assert not rep["production_annotation_allowed"] and "D-138/D-160" in rep["blocking_decisions"]  # ... decisions still block
+    assert "D-001" not in rep["blocking_decisions"]            # M2: the ownership check is retired with the slots

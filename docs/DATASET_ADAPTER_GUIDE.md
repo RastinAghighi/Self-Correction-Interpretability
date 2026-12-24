@@ -33,7 +33,14 @@ not_cleared` until the Stage 3 global deduplication gate; protected records are 
    * `exclusions`: `status: required` rules quarantine rows (e.g. protected-source tags); `proposed` rules only flag.
    * `eligibility_flags`: flags attached to every record (e.g. `model_generated_reference`).
    * `role`, `protected`, `protected_splits`, license and size facts. A protected dataset must also be added to
-     `protected_evaluation_datasets` in `configs/experiments/collection_targets.yaml` (locked list).
+     `protected_evaluation_datasets` in `configs/pool/protected_evaluation.yaml` (locked list; moved there from the
+     retired slot-era `collection_targets.yaml` in M2). A new discovery dataset is only a master-pool *candidate* until
+     an approved `configs/pool/master_pool.yaml` admits it (D-133, D-175).
+   * **Task-defining context (M2.1, D-177):** if the task depends on information outside the question string (a
+     passage, options, tests, a task family), keep it in `retained_metadata` and register the field in
+     `selfcorr.dedup.task_context.CONTEXT_FIELDS` for the adapter; otherwise identical question strings are only
+     verification candidates. A new adapter that is not registered there is `unknown` and never merges
+     automatically. Never reconstruct diagrams or images.
 2. Use `adapter: hf_qa` if the columns map directly. Otherwise reuse a specialised adapter or write one.
 3. `selfcorr validate` checks the file, adapter name, roles and the locked protected list.
 4. Run `selfcorr dataset inspect <id> --online` (schema, file sizes, row-group byte costs) and then

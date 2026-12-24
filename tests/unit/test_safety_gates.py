@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import os
 
 import pytest
@@ -31,7 +30,8 @@ def test_test_mode_plan_passes_with_tiny_model(registry, repo_root):
     assert plan.subject_model.id == "tiny_llama_4l" and plan.annotator_model is None
     assert plan.question_budget == 8
     assert plan.layout.namespace == "test"
-    assert _status(plan, "experiment_assignment") == "warn"
+    assert _status(plan, "shared_pool_prerequisites") == "warn"   # M2: replaces the retired experiment gate
+    assert not any(g.name == "experiment_assignment" for g in plan.gates)
     assert _status(plan, "network") == "pass"
 
 
@@ -50,13 +50,17 @@ def test_scientific_profiles_refuse_test_model_substitution(registry):
 def test_pilot_is_refused_without_every_explicit_precondition(registry, repo_root):
     plan = _plan(registry, repo_root, dataset="deepmath", mode="pilot")
     assert plan.refused
-    assert _failed(plan) >= {"authorization", "experiment_assignment", "persistent_storage", "resource_budget"}
+    assert _failed(plan) >= {"authorization", "shared_pool_prerequisites", "persistent_storage", "resource_budget"}
 
 
-def test_pilot_authorization_alone_is_not_enough_while_ownership_is_open(registry, repo_root, tmp_path):
+def test_pilot_authorization_alone_is_not_enough_without_the_shared_pool(registry, repo_root, tmp_path):
+    # M2: the legacy per-dataset pilot path is refused by the shared-pool prerequisites (D-133/D-137/D-158), not by
+    # the retired dataset-ownership gate.
     plan = _plan(registry, repo_root, dataset="deepmath", mode="pilot", authorize_pilot=True,
                  artifact_root=str(tmp_path))
-    assert _failed(plan) == {"experiment_assignment", "resource_budget", "annotation_context"}
+    assert _failed(plan) == {"shared_pool_prerequisites", "resource_budget", "annotation_context"}
+    detail = next(g.detail for g in plan.gates if g.name == "shared_pool_prerequisites")
+    assert "master-pool release" in detail and "D-133" in detail
 
 
 def test_full_execution_cannot_be_accidental(registry, repo_root):
@@ -67,39 +71,40 @@ def test_full_execution_cannot_be_accidental(registry, repo_root):
 
 
 @pytest.fixture
-def assigned_registry(config_copy, mutate_yaml) -> Registry:
-    """Hypothetical configuration with slot_01 owning DeepMath, explicit full-run budgets, and an annotation
-    overhead small enough for the judge's 40,960-token limit (4096 + 32768 + 4096). Test-only: it isolates the
-    authorization/storage gates from the open long-context decision (D-055)."""
-    mutate_yaml(config_copy / "experiments" / "slot_01.yaml",
-                lambda d: d.update(dataset="deepmath_103k", assignment_status="locked"))
+def budgeted_registry(config_copy, mutate_yaml) -> Registry:
+    """Hypothetical configuration with explicit full-run budgets and an annotation overhead small enough for the
+    judge's 40,960-token limit (4096 + 32768 + 4096). Test-only: it isolates the authorization/storage gates from the
+    open long-context decision (D-055). (M2: no experiment slot is assigned any more.)"""
     mutate_yaml(config_copy / "profiles" / "full.yaml",
                 lambda d: d["resource_limits"].update(max_wall_clock_hours=10, max_gpu_hours=10, max_storage_gb=100,
                                                       annotation_overhead_tokens=4096))
     return Registry.load(config_copy)
 
 
-def test_full_authorization_must_name_the_assigned_experiment(assigned_registry, repo_root, tmp_path):
-    wrong = _plan(assigned_registry, repo_root, dataset="deepmath", mode="full", authorize_full="slot_02",
+def test_full_authorization_is_explicit_and_never_enough_without_the_shared_pool(budgeted_registry, repo_root, tmp_path):
+    # M2: --authorize-full names a scope, not an experiment slot (D-049); an empty scope is still refused.
+    missing = _plan(budgeted_registry, repo_root, dataset="deepmath", mode="full", authorize_full="  ",
+                    artifact_root=str(tmp_path))
+    assert _failed(missing) == {"authorization", "shared_pool_prerequisites"}
+    given = _plan(budgeted_registry, repo_root, dataset="deepmath", mode="full", authorize_full="round-1",
                   artifact_root=str(tmp_path))
-    assert _failed(wrong) == {"authorization"}
-    right = _plan(assigned_registry, repo_root, dataset="deepmath", mode="full", authorize_full="slot_01",
-                  artifact_root=str(tmp_path))
-    assert not right.refused
-    # Even a fully authorized plan cannot pretend to execute: the first research stage fails explicitly.
-    with pytest.raises(StageNotImplementedError, match="load_problems"):
-        execute(right)
+    # Every other precondition passes, yet the legacy per-dataset full path stays refused (no master-pool release,
+    # no role assignment, no revised generation/capture pipeline): no accidental production run is possible.
+    assert _failed(given) == {"shared_pool_prerequisites"} and given.refused
+    with pytest.raises(SafetyGateError, match="shared_pool_prerequisites"):
+        execute(given)
 
 
-def test_full_requires_explicit_persistent_storage_outside_the_checkout(assigned_registry, repo_root):
-    default_root = _plan(assigned_registry, repo_root, dataset="deepmath", mode="full", authorize_full="slot_01")
-    assert _failed(default_root) == {"persistent_storage"}
-    inside = _plan(assigned_registry, repo_root, dataset="deepmath", mode="full", authorize_full="slot_01",
+def test_full_requires_explicit_persistent_storage_outside_the_checkout(budgeted_registry, repo_root):
+    pool = {"shared_pool_prerequisites"}
+    default_root = _plan(budgeted_registry, repo_root, dataset="deepmath", mode="full", authorize_full="round-1")
+    assert _failed(default_root) - pool == {"persistent_storage"}
+    inside = _plan(budgeted_registry, repo_root, dataset="deepmath", mode="full", authorize_full="round-1",
                    artifact_root=str(repo_root / "artifacts"))
-    assert _failed(inside) == {"persistent_storage"}
-    from_env = build_plan(assigned_registry, RunRequest(dataset="deepmath", mode="full", authorize_full="slot_01"),
+    assert _failed(inside) - pool == {"persistent_storage"}
+    from_env = build_plan(budgeted_registry, RunRequest(dataset="deepmath", mode="full", authorize_full="round-1"),
                           repo_root=repo_root, env={"SELFCORR_ARTIFACT_ROOT": str(repo_root.parent / "volume")})
-    assert from_env.artifact_root_source == "environment" and not from_env.refused
+    assert from_env.artifact_root_source == "environment" and _failed(from_env) == pool
 
 
 @pytest.mark.parametrize("mode", ["test", "pilot", "full"])
@@ -129,13 +134,12 @@ def test_gated_dataset_is_flagged(registry, repo_root):
     assert _status(_plan(registry, repo_root, dataset="bigmath", mode="test"), "dataset_access") == "warn"
 
 
-def test_small_pool_is_flagged_for_full_runs(assigned_registry, repo_root):
-    # DeepScaleR (40,308 rows) is below the 50,000-question pool; under the reduced 5,000 pool it is not flagged.
-    plan = _plan(assigned_registry, repo_root, dataset="deepscaler", mode="full")
-    assert _status(plan, "candidate_pool") == "warn"
-    collection = assigned_registry.collection.model_copy(update={"initial_candidate_pool": 5000})
-    plan = _plan(dataclasses.replace(assigned_registry, collection=collection), repo_root, dataset="deepscaler", mode="full")
-    assert _status(plan, "candidate_pool") == "pass"
+def test_per_experiment_pool_size_is_no_longer_a_gate(budgeted_registry, repo_root):
+    # M2: the 50,000-question per-experiment pool (D-004) was superseded by the shared pool (D-139); DeepScaleR's
+    # 40,308 rows are no longer flagged against it. Procedural availability is still gated (above).
+    plan = _plan(budgeted_registry, repo_root, dataset="deepscaler", mode="full")
+    assert _status(plan, "candidate_pool") == "pass" and "40308" in next(
+        g.detail for g in plan.gates if g.name == "candidate_pool")
 
 
 def test_test_mode_execution_stops_explicitly(registry, repo_root, tmp_path):

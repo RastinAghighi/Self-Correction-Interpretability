@@ -29,7 +29,9 @@ def test_planned_manifest_captures_configuration_and_provenance(test_plan, regis
     assert manifest.config_files == dict(registry.file_digests)
     assert manifest.subject_model.id == "tiny_llama_4l" and manifest.annotator_model is None
     assert [s.status for s in manifest.stages][:2] == ["pending", "not_implemented"]
-    assert manifest.collection_targets["class_targets"]["successful_correction"] == 10000
+    # M2: no per-experiment targets are recorded; the manifest names the pooled architecture (D-139).
+    assert manifest.collection_targets["architecture"] == "shared_master_pool"
+    assert manifest.collection_targets["per_experiment_targets"] is None and manifest.experiment_id is None
     assert manifest.environment["packages"]["pydantic"]  # installed in every supported environment
     assert isinstance(manifest.git.available, bool)
 

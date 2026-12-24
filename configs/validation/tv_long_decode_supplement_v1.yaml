@@ -1,0 +1,61 @@
+# Long-decode calibration supplement, version 1 (TV-I1.3, LC1-LC8). A PROPOSAL for owner review, separate from the frozen
+# 32-prompt fixture, which it leaves unchanged. Nothing here was executed and nothing here permits an execution.
+#
+# One controlled calibration sequence is fed through 32,768 assigned positions; the shorter regimes are its beginnings.
+# Of `cap` assigned positions the last is never processed. The text is new and written for this file. It becomes token
+# ids only with the verified tokenizer; until then ids, lengths and feasibility stay unresolved. A stream that turns out
+# too short is refused and needs a new version.
+schema_version: 1
+supplement_id: tv_long_decode_calibration
+supplement_version: "1"
+status: proposal for owner review
+purpose: technical_validation_only
+scientific_eligibility: never
+partition: calibration
+execution: controlled feed, never natural generation
+fixture_sha256: "0744c30ce35dbed6f0a11ebf48d26c8a57effff2b75cd25a6c12ad8ddec25ea6"
+numerical_policy_sha256: "33e27efa6dea58e57a214a57529a58e31d396f699ac0189e9a8625e2d20ec71d"
+checkpoint_policy_sha256: "4ddc5deb8365c97759cf48af3ce88222747e3b65736fa6e1d69b4e63333c562e"
+hybrid_policy_sha256: "88182476684ab16040a0a08fe6313fedad5dab344ef79c5e0a5a65375e639be4"
+hybrid_scope: exercises the selection on a controlled feed; the policy population stays natural
+sequence_id: tv1-long-decode-1
+checkpoint_seed: 20261222
+material:
+  kind: numbered_lines/1
+  intro: "Keep a running total. Start from zero and check every step.\n"
+  line: "Step {i}: add {v} to the total, then say whether the new total is even or odd.\n"
+  count: 6000
+  multiplier: 577
+  offset: 41
+  modulus: 997
+  question: "What is the total after the last step?"
+changed_suffix_material:
+  kind: numbered_lines/1
+  intro: "A clerk sorts parcels into bins by weight.\n"
+  line: "Parcel {i} weighs {v} grams; compare it with the parcel before it and note the difference.\n"
+  count: 6000
+  multiplier: 613
+  offset: 29
+  modulus: 991
+  question: "Which parcel is the heaviest?"
+construction: BOS and the ids of the expanded text; first the starting context, then the fed ids
+starting_context_tokens: 4096
+assigned_caps: [8192, 16384, 32768]
+dtype: bfloat16
+batch: 1
+block_rows: 32
+capture: dense, every layer, synchronous, stored once
+comparisons: [A-B, A-C, B-C]
+suffix_control: one complete forward of equal length per regime; ids after the middle processed index come from the other text
+warmups: 0
+repetitions: 1
+reference_repetitions: 1
+unresolved:
+  token_ids: unverified
+  tokenizer_files: unverified
+  model_files: unverified
+  attention_implementation: unverified
+  standard_boundary: not configured
+  retry_allowance: not specified
+outcomes: absent
+supplement_sha256: "70126130602cbd66c8f7fca932699aa5296e60864ba127778fac1a913e5a242a"

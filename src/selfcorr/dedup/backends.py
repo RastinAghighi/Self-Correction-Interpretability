@@ -366,6 +366,55 @@ def knn_pairs(emb: np.ndarray, top_k: int, threshold: float, block: int = 1024,
     return [(i, j, s) for (i, j), s in sorted(out.items())]
 
 
+def knn_pairs_blocked(parts: Sequence[Path], top_k: int, threshold: float, *, block_rows: int = 4096,
+                      stats: Optional[dict] = None) -> list[tuple[int, int, float]]:
+    """Exact top-k cosine search over memory-mapped embedding parts without materializing the full matrix (M2).
+
+    Same candidate semantics as :func:`knn_pairs` on CPU (float32 dot products of the stored rows, top ``top_k``
+    neighbours per row including ties broken by ``argpartition``, ``cosine >= threshold``, symmetric pairs kept once
+    with their maximum score). Peak memory is ``O(block_rows^2 + block_rows * top_k)`` floats plus one key block,
+    instead of the ``N x d`` float32 copy (and its duplicate) of the full-matrix path. Values are computed per block
+    in float32 from the stored float16 rows, exactly as the full-matrix path casts them; summation order inside a
+    BLAS block can differ in the last float32 bit, so a score exactly at the threshold or a tie at the k-th neighbour
+    could resolve differently. Nothing is converted to a lower precision."""
+    mats = [np.load(p, mmap_mode="r") for p in parts]
+    offsets, n = [], 0
+    for m in mats:
+        offsets.append(n)
+        n += m.shape[0]
+    k = min(top_k + 1, n)
+    out: dict[tuple[int, int], float] = {}
+    peak = 0
+
+    def rows(lo: int, hi: int) -> np.ndarray:
+        chunks = []
+        for m, off in zip(mats, offsets):
+            a, b = max(lo, off), min(hi, off + m.shape[0])
+            if a < b:
+                chunks.append(np.asarray(m[a - off:b - off], dtype=np.float32))
+        return np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
+
+    for qs in range(0, n, block_rows):
+        q = rows(qs, min(qs + block_rows, n))
+        best_v = np.full((q.shape[0], 0), -np.inf, dtype=np.float32)
+        best_i = np.zeros((q.shape[0], 0), dtype=np.int64)
+        for ks in range(0, n, block_rows):
+            key = rows(ks, min(ks + block_rows, n))
+            sims = q @ key.T
+            peak = max(peak, q.nbytes + key.nbytes + sims.nbytes + best_v.nbytes * 2)
+            cand_v = np.concatenate([best_v, sims], axis=1)
+            cand_i = np.concatenate([best_i, np.broadcast_to(np.arange(ks, ks + key.shape[0]), sims.shape)], axis=1)
+            kk = min(k, cand_v.shape[1])
+            sel = np.argpartition(-cand_v, kk - 1, axis=1)[:, :kk]
+            best_v = np.take_along_axis(cand_v, sel, axis=1)
+            best_i = np.take_along_axis(cand_i, sel, axis=1)
+        _collect(out, qs, best_v, best_i, threshold)
+    if stats is not None:
+        stats.update({"rows": n, "block_rows": block_rows, "peak_block_bytes": int(peak),
+                      "full_matrix_float32_bytes": int(n * (mats[0].shape[1] if mats else 0) * 4)})
+    return [(i, j, s) for (i, j), s in sorted(out.items())]
+
+
 def _collect(out: dict, start: int, vals: np.ndarray, idx: np.ndarray, threshold: float) -> None:
     rows, cols = np.nonzero(vals >= threshold)  # vectorized filter: only candidates reach the Python loop
     for r, c in zip(rows.tolist(), cols.tolist()):

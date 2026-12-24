@@ -17,7 +17,6 @@ level has no check of that type), and ``ready`` only when none of them is ``Fals
 
 from __future__ import annotations
 
-import glob
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -160,13 +159,18 @@ def readiness_report(*, config_dir: Optional[Path] = None, offline_suite: Option
         emp("judge_deployment", "gpu_judge_deployment", "D-105"),
     ]
     # 7. production release
-    slots = sorted(glob.glob(str(cdir / "experiments" / "slot_*.yaml")))
-    unassigned = [Path(s).stem for s in slots if _yaml(Path(s)).get("dataset") is None]
+    # M2: the D-001 dataset-ownership check is retired with the slot architecture (D-133). Its place is taken by the
+    # research-role allocation decision (D-138/D-160): production annotation of the primary corpus presupposes an
+    # approved, outcome-blind role assignment over a validated master-pool release.
+    roles_cfg = _yaml(cdir / "pool" / "research_roles.yaml")
+    roles_approved = roles_cfg.get("config_status") == "approved" and roles_cfg.get("runtime_status") == "active"
     ld = annotation_cfg.get("label_derivation", {})
     pilot_unset = [k for k, v in (("anchors", ld.get("anchors")), ("include_incomplete_traces", ld.get("include_incomplete_traces")))
                    if v is None] + [f"{t['task']} horizons" for t in ld.get("tasks", []) if "horizons_tokens" in t and t["horizons_tokens"] is None]
     levels["production_release"] = [
-        dec("dataset_ownership", not unassigned or None, f"unassigned slots {unassigned}", "D-001"),
+        dec("research_role_allocation", roles_approved or None,
+            f"research-role allocation is not approved (configs/pool/research_roles.yaml is "
+            f"{roles_cfg.get('config_status')!r})", "D-138/D-160"),
         emp("global_dedup_final_release", "global_dedup_final_release", "D-069"),
         dec("long_context_strategy", prod.get("strategy"), "unset", "D-055/D-125"),
         emp("long_context_validated_against_humans", "long_context_strategy_vs_human", "D-125"),

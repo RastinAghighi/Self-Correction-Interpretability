@@ -17,6 +17,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
@@ -59,9 +61,16 @@ class RawResponseStore:
         path = self.root / rel
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
+            # M6 (D-261): a unique temporary name per writer - concurrent annotation workers may store the same
+            # content-addressed reply at once; a shared "<sha>.tmp" raced (PermissionError on Windows)
+            tmp = path.with_name(f"{sha}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp")
             tmp.write_text(text, encoding="utf-8", newline="")
-            os.replace(tmp, path)
+            try:
+                os.replace(tmp, path)
+            except PermissionError:
+                if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+                    raise
+                tmp.unlink()                     # an identical reply was published concurrently: keep that one
         return {"relpath": rel, "sha256": sha}
 
     def get(self, ref: dict) -> str:
@@ -252,6 +261,9 @@ def _base_record(trace, ctx, config, segments, amap, provenance, digest) -> dict
                   "prompt_template_sha256": template_sha256(config.prompt_template_id), "strategy": config.strategy,
                   "config_digest": digest},
         "provenance": provenance.model_dump(mode="json"),
+        # M6 (D-259): a revised ReasoningTrace subject binds its exact accepted-trace identity
+        **({"revised_subject": trace.revised_subject.model_dump(mode="json")}
+           if getattr(trace, "revised_subject", None) is not None else {}),
     }
 
 
