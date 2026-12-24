@@ -102,6 +102,9 @@ class ExecutionLedger:
     """Open with :meth:`open`; use as a context manager. ``fault`` is a test seam (``after_reserve``,
     ``before_settle``)."""
 
+    #: The purpose this ledger executes under the production identity (:func:`.verify.verify_approval`).
+    production_purpose = "scientific"
+
     def __init__(self, root: Path, approval: SignedApproval, trust: Optional[TrustConfiguration],
                  context: OperationContext, *, clock: Optional[Callable[[], datetime]] = None,
                  fault: Optional[Callable[[str], None]] = None, accounting_only: bool = False):
@@ -114,7 +117,8 @@ class ExecutionLedger:
     # -- approval
     def _verify(self) -> ExecutionPlan:
         plan = verify_approval(self.approval, self.trust, now=self._clock() if self._clock else None,
-                               completed_work_only=self.accounting_only)
+                               completed_work_only=self.accounting_only,
+                               production_purpose=self.production_purpose)
         diff = context_problems(plan, self.context)
         if diff:
             raise AuthorizationRefused([f"the approved plan does not cover this execution: {x}" for x in diff])
@@ -357,7 +361,7 @@ class ExecutionLedger:
         with self._changing():
             return self._reserve(key, amounts)
 
-    def _reserve(self, key: str, amounts: Mapping[str, int]) -> bool:
+    def _reserve(self, key: str, amounts: Mapping[str, int], detail: Optional[dict] = None) -> bool:
         want = _amounts(amounts, key)
         if self.accounting_only:
             raise AuthorizationRefused(self.authorization_problems())
@@ -375,7 +379,8 @@ class ExecutionLedger:
                                       k)
         n = len(reserved)
         self._publish(f"reserve-{n:06d}.json", {"plan_id": self.plan.plan_id, "number": n, "key": key,
-                                                "session": self._session, "amounts": want})
+                                                "session": self._session, "amounts": want,
+                                                **({} if detail is None else {"detail": detail})})
         for i in range(n + 1):                     # also repairs the mark of a launch interrupted right here
             (self.registry / f"reserve-{i:06d}").touch()
         if self._fault:
@@ -389,7 +394,7 @@ class ExecutionLedger:
         with self._changing():
             self._settle(key, actual, evidence)
 
-    def _settle(self, key: str, actual: Mapping[str, int], evidence: str) -> None:
+    def _settle(self, key: str, actual: Mapping[str, int], evidence: str, detail: Optional[dict] = None) -> None:
         if not evidence:
             raise LedgerRefused(f"{key}: a settlement names the evidence for the amounts")
         got = _amounts(actual, key)
@@ -400,11 +405,14 @@ class ExecutionLedger:
         if n in settled:
             if _amounts(settled[n]["amounts"], key) != got:
                 raise LedgerRefused(f"{key}: already settled with other amounts; accounting is never rewritten")
+            if detail is not None and settled[n].get("detail") != detail:
+                raise LedgerRefused(f"{key}: already settled with another outcome; accounting is never rewritten")
             return
         if self._fault:
             self._fault("before_settle")
         self._publish(f"settle-{n:06d}.json", {"plan_id": self.plan.plan_id, "number": n, "key": key,
-                                               "session": self._session, "amounts": got, "evidence": evidence})
+                                               "session": self._session, "amounts": got, "evidence": evidence,
+                                               **({} if detail is None else {"detail": detail})})
 
     def baseline(self, name: str, value: int) -> int:
         """The value of a measured quantity before this execution consumed any of it: fixed before the first

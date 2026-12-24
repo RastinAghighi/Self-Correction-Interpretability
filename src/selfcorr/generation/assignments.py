@@ -20,13 +20,14 @@ import hashlib
 import random
 from typing import Iterable, Literal, Optional, Sequence
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from ..contracts.base import ContractModel
 from ..contracts.collection import (CandidateOrdering, CollectionAssignment, CollectionRound, GenerationPolicyRef,
                                     check_protocol_release_binding, check_single_accepted_generation,
                                     collection_assignment_id)
 from ..contracts.common import RecordProvenance
+from ..contracts.purpose import POPULATION_ORIGINS, ExecutionIdentity, omit_unset_execution
 from ..contracts.roles import RESEARCH_ROLES, roles_compatible
 from ..errors import SchemaError
 from ..storage.ids import content_digest
@@ -57,6 +58,9 @@ class CollectionProtocol(ContractModel):
     # the protocol's acceptance and attempt history cannot be silently redirected. Required to execute; part of the
     # protocol digest.
     storage_authority_id: Optional[str] = Field(default=None, pattern=r"^cauth_[0-9a-f]{32}$")
+    execution: Optional[ExecutionIdentity] = None       # TV-I2.1: purpose and input origin of every assignment
+
+    _omit = model_serializer(mode="wrap")(omit_unset_execution)
 
     @model_validator(mode="after")
     def _check(self) -> "CollectionProtocol":
@@ -128,6 +132,10 @@ def build_assignments(pool, protocol: CollectionProtocol, provenance: RecordProv
         raise SchemaError(f"protocol declares a {protocol.release_kind} release; the pool is {pool.release_kind}")
     if pool.release_kind == "infrastructure_test" and provenance.namespace != "test":
         raise SchemaError("an infrastructure-test release only yields test-namespace assignments")
+    if provenance.namespace != "test" and protocol.execution is None:
+        raise SchemaError("a protocol outside the test namespace states its execution purpose and input origin")
+    if protocol.execution is not None and protocol.execution.input_origin not in POPULATION_ORIGINS:
+        raise SchemaError(f"natural collection does not read {protocol.execution.input_origin} input")
     wanted = set(question_ids) if question_ids is not None else None
     candidates: dict[str, tuple[str, ...]] = {}
     for role in protocol.roles:
@@ -158,7 +166,7 @@ def build_assignments(pool, protocol: CollectionProtocol, provenance: RecordProv
         q = pool.question(cq)
         aid = collection_assignment_id(protocol.protocol_id, cq, pool.manifest_id, round_.round_id,
                                        research_role=role, generation_policy=protocol.generation_policy,
-                                       covered_roles=cov)
+                                       covered_roles=cov, execution=protocol.execution)
         a = CollectionAssignment(
             assignment_id=aid, protocol_id=protocol.protocol_id, canonical_question_id=cq,
             leakage_group_id=q.leakage_group_id, research_role=role, dedup_release_id=pool.release_id,
@@ -167,7 +175,7 @@ def build_assignments(pool, protocol: CollectionProtocol, provenance: RecordProv
                                        policy_version=protocol.ordering_policy_version, seed=protocol.ordering_seed,
                                        ordering_sha256=order_sha, position=position),
             generation_policy=protocol.generation_policy, technical_retry_limit=protocol.technical_retry_limit,
-            covered_roles=cov, provenance=provenance)
+            covered_roles=cov, execution=protocol.execution, provenance=provenance)
         check_assignment_against_pool(a, pool)
         out.append(a)
     validate_assignments(out, pool)

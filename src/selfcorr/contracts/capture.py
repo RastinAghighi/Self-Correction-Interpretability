@@ -374,7 +374,7 @@ class CaptureManifest(Record):
                 raise ValueError("intervention captures name their context and operation")
         elif self.intervention_context_id is not None or self.capture_application_index is not None:
             raise ValueError("only pre/post-intervention captures reference an intervention operation")
-        if o == "replay" and self.replay_validation_ref is None and self.provenance.namespace == "scientific":
+        if o == "replay" and self.replay_validation_ref is None and self.provenance.namespace != "test":
             raise ValueError("scientific replay-derived activations cite their separate validation")
 
     def _check_plan(self) -> None:
@@ -847,7 +847,7 @@ def check_manifest_against_trace(manifest: CaptureManifest, trace) -> None:
             raise SchemaError("capture attempt differs from the trace's attempt")
         if manifest.capture_manifest_id not in trace.capture_manifest_ids:
             raise SchemaError("the trace does not list this capture manifest")
-        if manifest.capture_point == "natural" and trace.generation_kind != "natural":
+        if manifest.capture_point == "natural" and trace.generation_kind not in ("natural", "controlled"):
             raise SchemaError("an intervention-generated trace has no natural-capture activations")
         # v2 (D-210; v1 traces are upgraded on load and never claimed a non-complete capture as captured)
         if trace.activation_capture != TRACE_CAPTURE_STATE[manifest.capture_status]:

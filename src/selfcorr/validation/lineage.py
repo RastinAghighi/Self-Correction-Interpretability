@@ -31,6 +31,7 @@ from ..contracts.capture import check_manifest_against_attempt, check_manifest_a
 from ..contracts.collection import (check_assignment_against_manifest, check_attempt_history,
                                     check_single_accepted_generation)
 from ..contracts.positions import PositionSet
+from ..contracts.purpose import ORIGIN_KINDS, scope_of
 from ..contracts.roles import check_manifest_against_release, partition_digest
 from ..errors import ConfigError
 from ..research.populations import USAGE_ROLE
@@ -270,10 +271,21 @@ class _Audit:
                 self.same("traces", t.trace_id, "the attempt's trace", att.trace_id, t.trace_id)
             a = self.ref("traces", t.trace_id, "assignment", "assignments", bd.collection_assignment_id)
             if a is not None:
+                self.same("traces", t.trace_id, "the namespace of its assignment", scope_of(t), scope_of(a),
+                          "wrong_ownership")
+                if a.execution is not None and t.generation_kind not in ORIGIN_KINDS[a.execution.input_origin]:
+                    self.add("incompatible", "traces", t.trace_id, f"a {t.generation_kind} generation from "
+                             f"{a.execution.input_origin} input")
                 for f in ("canonical_question_id", "leakage_group_id", "research_role", "role_manifest_id",
                           "dedup_release_id"):
                     self.same("traces", t.trace_id, f, getattr(bd, f), getattr(a, f),
                               "cross_release" if f == "dedup_release_id" else "wrong_ownership")
+        # TV-I2.1: one audited corpus has one purpose; a mixture is reported on every assignment that differs
+        first = next(iter(asg.values()), None)
+        for a in asg.values():
+            if (a.execution, scope_of(a)) != (first.execution, scope_of(first)):
+                self.add("incompatible", "assignments", a.assignment_id, "its purpose or input origin differs from "
+                         f"that of {first.assignment_id}")
         for m in self.idx.get("captures", {}).values():
             t = self.ref("captures", m.capture_manifest_id, "trace", "traces", m.trace_id)
             if t is not None:
@@ -297,6 +309,7 @@ class _Audit:
             if m is not None:
                 self.same("storage", rid, "trace", r.trace_id, m.trace_id, "wrong_ownership")
                 self.same("storage", rid, "attempt", r.attempt_id, m.attempt_id, "wrong_ownership")
+                self.same("storage", rid, "namespace", scope_of(r), scope_of(m), "wrong_ownership")
                 self.same("storage", rid, "hidden size", r.hidden_size, m.hidden_size, "incompatible")
                 for f in ("prompt_token_count", "processed_generated_tokens"):
                     if getattr(r, f) is not None:
@@ -384,6 +397,10 @@ class _Audit:
                 if t.binding is not None:
                     for f in ("leakage_group_id", "canonical_question_id", "research_role"):
                         self.same("eligibilities", eid, f, getattr(e, f), getattr(t.binding, f), "wrong_ownership")
+                    a = self.idx.get("assignments", {}).get(t.binding.collection_assignment_id)
+                    if a is not None:                  # a missing one is already reported on its trace
+                        self.same("eligibilities", eid, "purpose and input origin", e.execution, a.execution,
+                                  "wrong_ownership")
             v = self.ref("eligibilities", eid, "annotation version", "annotations", e.annotation_version_id)
             if v is not None:
                 self.same("eligibilities", eid, "trace of the annotation", v.trace_id, e.trace_id, "wrong_ownership")

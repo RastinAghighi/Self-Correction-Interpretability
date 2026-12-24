@@ -49,9 +49,11 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Mapping, Optional, Sequence
 
 from ..contracts.common import RecordProvenance
+from ..contracts.purpose import require_population_scope
 from ..contracts.research import (CELL_STATES, AdequacyCell, CollectionRoundRecord, PolicyRef,
                                   TaskEligibilityRecord)
 from ..contracts.roles import TRAINING_COLLECTION_ROLES
@@ -60,6 +62,7 @@ from ..storage.ids import artifact_id
 from .scheduler import ResourceLedger
 
 
+_OFFLINE = SimpleNamespace(namespace="test", synthetic=True)   # adequacy is measured in the offline scope only
 ADEQUACY_METRICS = ("traces_with_positive", "traces_with_negative", "positive_positions", "negative_positions",
                     "leakage_groups_with_positive", "leakage_groups_with_negative", "questions_with_positive",
                     "questions_with_negative", "positive_events", "available_positions")
@@ -117,6 +120,7 @@ def measure_adequacy(eligibilities: Sequence[TaskEligibilityRecord], tasks: Sequ
     if bad:
         raise SafetyGateError(f"adaptive adequacy never reads evaluation roles {bad} (final evaluation outcomes "
                               "never influence collection, stopping or targets)")
+    require_population_scope(eligibilities, _OFFLINE, what="eligibility")
     ths = validate_thresholds(thresholds, tasks)
     els, _dup = _distinct(eligibilities)
     out = []
@@ -511,6 +515,7 @@ class RoundController:
                              pretrained=bool(env.executor.model_revision or env.executor.tokenizer_revision))
         if not isinstance(batch, int) or isinstance(batch, bool) or batch < 1:
             raise ConfigError("the round batch size is an explicit positive integer")
+        require_population_scope(candidates, env.provenance, what="assignment")
         ordered, iid = self._bind_identity(candidates)
         st = self._state = self._load()
         self.storage = StorageReservation(self.bound, self.estimate, committed_bytes=st["committed_bytes"])

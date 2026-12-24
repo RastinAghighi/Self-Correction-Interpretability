@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Literal, Optional, Sequence
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, model_serializer, model_validator
 
 from ..errors import SchemaError
 from ..storage.ids import artifact_id
@@ -30,6 +30,7 @@ from .base import ContractModel, Record, register_record
 from .common import (NonNegStrictInt, PosStrictInt, RecordProvenance, SamplingParams, Sha256Hex,
                      ensure_scientific_model_pins)
 from .pool import CQ_PATTERN, DREL_PATTERN, LG_PATTERN
+from .purpose import ExecutionIdentity, check_execution_scope, omit_unset_execution, scope_of
 from .roles import (ROLE_MF_PATTERN, TRAINING_COLLECTION_ROLES, ResearchRole, RoleAssignmentManifest,
                     roles_compatible)
 from .trace import Termination
@@ -113,14 +114,18 @@ def _policy_identity(policy: "GenerationPolicyRef") -> dict:
 
 def collection_assignment_id(protocol_id: str, canonical_question_id: str, role_manifest_id: str,
                              round_id: str, *, research_role: str, generation_policy: "GenerationPolicyRef",
-                             covered_roles: Sequence[str] = ()) -> str:
+                             covered_roles: Sequence[str] = (),
+                             execution: Optional[ExecutionIdentity] = None) -> str:
     """M1.1: also binds the research role and the complete generation policy (model and tokenizer revisions,
     sampling, boundary, backend, capture policy), so neither can change under an unchanged identifier.
-    M3: also binds the compatible roles one natural generation serves (``covered_roles``), when declared."""
+    M3: also binds the compatible roles one natural generation serves (``covered_roles``), when declared.
+    TV-I2.1: also binds the execution purpose and the input origin, when declared (earlier ids are unchanged)."""
     payload = {"protocol": protocol_id, "question": canonical_question_id, "role_manifest": role_manifest_id,
                "round": round_id, "role": research_role, "generation_policy": _policy_identity(generation_policy)}
     if covered_roles:
         payload["covered_roles"] = sorted(covered_roles)
+    if execution is not None:
+        payload["execution"] = execution.model_dump(mode="json")
     return artifact_id("collection_assignment", payload)
 
 
@@ -144,10 +149,18 @@ class CollectionAssignment(Record):
     # M3 (D-138 compatible overlap): every research role of the manifest that this ONE natural generation serves
     # (e.g. training + natural_training_reservoir). Empty = only ``research_role`` (M1 records).
     covered_roles: list[ResearchRole] = []
+    # TV-I2.1 (P1, P2): what this execution is for and where its input comes from. ``None``: recorded before it existed.
+    execution: Optional[ExecutionIdentity] = None
     provenance: RecordProvenance
+
+    _omit = model_serializer(mode="wrap")(omit_unset_execution)
 
     @model_validator(mode="after")
     def _check(self) -> "CollectionAssignment":
+        check_execution_scope(self.execution, self.provenance)
+        technical = self.execution is not None and self.execution.purpose == "technical_validation"
+        if technical and (self.research_role != "excluded" or self.covered_roles):
+            raise ValueError("a technical validation serves no research role (research_role 'excluded')")
         if self.covered_roles:
             if self.covered_roles != sorted(set(self.covered_roles)) or self.research_role not in self.covered_roles:
                 raise ValueError("covered_roles is a sorted set that includes research_role")
@@ -157,10 +170,10 @@ class CollectionAssignment(Record):
         expected = collection_assignment_id(self.protocol_id, self.canonical_question_id, self.role_manifest_id,
                                             self.round.round_id, research_role=self.research_role,
                                             generation_policy=self.generation_policy,
-                                            covered_roles=self.covered_roles)
+                                            covered_roles=self.covered_roles, execution=self.execution)
         if self.assignment_id != expected:
             raise ValueError(f"assignment_id must be derived from protocol, question, manifest and round ({expected})")
-        if self.research_role in ("excluded", "protected_external_evaluation"):
+        if self.research_role == "protected_external_evaluation" or (self.research_role == "excluded" and not technical):
             raise ValueError(f"no natural collection is assigned for role {self.research_role!r}")
         if self.round.kind == "adaptive" and self.research_role not in TRAINING_COLLECTION_ROLES:
             raise ValueError("adaptive collection rounds may only add training-eligible assignments")
@@ -303,6 +316,8 @@ def check_attempt_history(assignment: CollectionAssignment, attempts: Sequence[G
         raise SchemaError("attempts of another assignment were supplied")
     if any(a.canonical_question_id != assignment.canonical_question_id for a in own):
         raise SchemaError("attempt and assignment name different canonical questions")
+    if assignment.execution is not None and any(scope_of(a) != scope_of(assignment) for a in own):
+        raise SchemaError("an attempt belongs to another namespace than its assignment (a retry keeps the purpose)")
     numbers = [a.attempt_number for a in own]
     if numbers != list(range(1, len(own) + 1)):
         raise SchemaError(f"attempt history must be complete and contiguous from 1, got {numbers} "

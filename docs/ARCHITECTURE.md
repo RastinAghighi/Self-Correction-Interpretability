@@ -572,6 +572,93 @@ one admits or generates anything. `remaining_storage` is what the resumed work m
 must fit, otherwise the call returns `insufficient_storage` with the reservation and admission unchanged. Settling
 finished work has no space requirement.
 
+### Technical validation preparation (TV-I1)
+
+`selfcorr.validation.technical` holds the frozen technical prompts (`fixture`), the case plan with coverage and resource
+reconciliation (`plan`), comparison metrics and provisional zones (`numerics`), an oracle that shares no code with
+production capture, alignment or storage (`reference`), and offline summaries (`evidence`). It is no runner and no gate:
+it calls the existing engine, capture and storage interfaces, and the M8 gates still decide readiness. Since TV-I1.1
+`reference.CheckpointPolicy` both selects checkpoints and bounds their cost in the plan, and `evidence.qualification`
+takes the expected checks from the verified plan, never from the report. Since TV-I1.2 a plan may instead use
+`reference.HybridReferencePolicy`, an unqualified candidate for long natural cases that qualifies nothing. Since TV-I1.3
+`reference.HybridCoverage` is judged from the obligations of the realized sequence whenever it is built or loaded,
+`supplement` holds the separate proposal of a controlled long-decode calibration, and `accounting` keeps regular work,
+ceilings, scenarios and open admission items apart. Its ceilings admit nothing; the runner of TV-I2.2 enforces their reuse rules.
+
+### Execution purpose and technical isolation (TV-I2.1)
+
+`contracts.purpose.ExecutionIdentity` states purpose and input origin on the collection assignment and is part of its id;
+attempt, trace, capture and storage derive their ids from it. `lineage_problems` checks such a chain from content, and
+`require_population_scope` guards every population consumer. Scientific eligibility is derived by
+`authorization.eligibility.scientific_blockers` and stated nowhere. Real validation runs use the namespace `technical`;
+an activation store holds one namespace. `validation.technical` gained plans for pretrained executions (`execution`),
+allocations and retry units (`budget`) and incidents bound to evidence (`records`): contracts and pure rules, no runner,
+no ledger, no gate. Details: `docs/TV_I2_1_EXECUTION_CONTRACTS_AND_ISOLATION_REPORT.md`; conditions: `docs/TV_TRACEABILITY.md`.
+
+Corrected by `docs/TV_I2_1_1_CONTRACT_CORRECTIONS_REPORT.md`: `work` finds every logical unit as a slot of the frozen plan, so
+retries survive restarts, renaming and plan revisions; generation attempts and questions are derived from it. Evidence of a
+sequence is consumed as success only through `SequenceEvidence.require_successful`. A signed candidate frame verifies inputs;
+no scientific consumer opens before the link from execution to output is verified too.
+
+### Bounded technical execution (TV-I2.2, corrected in TV-I2.2.1)
+
+One runner executes a real pretrained model or an offline fixture; what differs is the authority. It drives the Stage 6
+engine, capture and store and adds only what they do not have.
+
+| Module of `validation.technical` | Responsibility |
+|---|---|
+| `preflight`, `generation.authority` | local files, tokenizer, device and commit as observed; a model that was loaded under a current technical approval, and nothing else, may run |
+| `campaign`, `campaign_ledger`, `monitor` | approved limits as a versioned successor; durable reservation, settlement, recovery and one retry over all signed executions of a campaign; the guard before every forward |
+| `calibration` | RP11 as identified work beside the frozen plan |
+| `assignments` | planned slots become technical collection assignments with their inputs: natural, controlled, long decode, reference |
+| `bounded`, `compare` | reference forwards and the validator of the original run, layer by layer, without retained tensors; metrics by the frozen limits |
+| `results`, `runner` | durable results, reference reuse by complete identity, the operations of the plan |
+| `outputs` | consumption by kind, separate timings, incidents for the evidence layer |
+| `inspection` | the TV-1 smoke as a view with its derived blockers |
+
+Order of an operation: permission and dependencies, complete bound, durable reservation, guarded work, verification from
+the store, the guard once more, exact result bytes staged, commitment to them in the owner's ledger, publication, settlement.
+A process may end anywhere in between; what was committed is completed, otherwise the whole reservation stays charged. The
+directory of results is not trusted: a result, a reference or a realized sequence counts only through its record in the ledger.
+A retry needs a notice of the provider that names the allocation and the session and falls into the approved time of the
+operation, never a category that a caller names.
+
+Under the production identity the runner refuses today: no owner identity is enrolled, no source of a bill, an external
+shutdown or interruption notices exists, and no pretrained file was observed. `scripts/tv_bounded_execution.py` shows the
+first stage and runs the synthetic demonstrations. Details: `docs/TV_I2_2_BOUNDED_EXECUTION_AND_REFERENCE_REPORT.md`,
+`docs/TV_I2_2_1_EXECUTION_INTEGRITY_CORRECTIONS_REPORT.md`.
+
+### Qualification and reconciliation of technical evidence (TV-I2.3)
+
+A verdict is a function of committed evidence and of verified decisions. Nothing stores one as authority.
+
+| Module | Responsibility |
+|---|---|
+| `validation.technical.reader` | what a campaign holds: settled and committed results, established sequences, references, twin comparisons. The runner is a reader that also executes; an evaluation is one that never does |
+| `validation.technical.qualification` | criteria, configuration identity, observations, checks, the verdict, its readiness gate |
+| `validation.technical.reconciliation` | incidents of a campaign and its predecessors, affected scope, routes of resolution, incident report, decision history, retention plan, storage account |
+| `validation.technical.proposal` | the TV-1 proposal; NOT ADMITTED is a constant |
+| `contracts.operation_readiness`, `validation.freshness` | the numerical component in two versions. `scalar/1` is historical; `multi-metric/2` depends on policy identities and on live evidence |
+| `contracts.execution_plan`, `authorization.verify` | technical decisions with an exact subject, in the existing record, signature, trust and revocation |
+
+```text
+ledger + committed results + store + signed documents -> observations -> checks ┐
+the same records -> incidents -> scope from plan dependencies ─────────────────┼-> judge -> full | restricted | none
+signed decisions -> verified -> compared with what the evidence supports now ──┘
+```
+
+- *One rule each.* Thresholds: `numerics.LIMITS`. Verdict: `evidence.judge`. Signatures: `authorization.verify`. Failures: D-328.
+- *Order.* The signed plan of every execution names the approval of the criteria; an execution with independent cases also names the owner's
+  review of the calibration. The runner refuses without it, and the evaluation checks it again.
+- *Scope.* A finding concerns everything unless its category is confined to its own execution and the plan shows that only batch
+  cells contain it, depend on it or are compared with it.
+- *Decisions add no evidence.* A signature selects a route. Whether the route is supported is derived at every evaluation, so a changed
+  policy, a missing file or a revocation reopens the incident. The incident itself is never removed.
+- *Limits.* Synthetic evidence never satisfies the gate. `scientific_execution` is the constant NO-GO. A campaign in another accounting directory
+  cannot be discovered; it has to be declared as a predecessor. The runner executes no TV-5 case, so a real verdict stays `none` until that exists.
+
+Details: `docs/TV_I2_3_QUALIFICATION_RECONCILIATION_AND_READINESS_REPORT.md`, `docs/TV_1_OFFLINE_READINESS_PROPOSAL.md`.
+
 ### Transitional architecture (M1-M8)
 
 | State | Components |
@@ -703,6 +790,7 @@ hash (problem, model revision, template, sampling, seed, sample index). Run ids 
 $SELFCORR_ARTIFACT_ROOT/
   test/<experiment key>/runs/<run id>/{manifests,problems,traces,annotations,activations,probes,...}
   scientific/<experiment key>/runs/<run id>/...
+  technical/<experiment key>/runs/<run id>/...      (TV-I2.1; never a source of research material)
 ```
 
 The experiment key is the slot id, or `unassigned_<dataset>` for test runs before ownership is decided. Paths in

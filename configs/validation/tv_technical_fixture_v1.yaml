@@ -1,0 +1,109 @@
+# Technical-validation fixture, version 1 (TV-D3, TV-D4). 32 synthetic mathematics prompts written for this file.
+#
+# TECHNICAL ONLY: these prompts, their traces, activations and reference activations never enter a scientific
+# population (pilot, training, development, calibration of judges, evaluation, SAE, steering).
+#
+# `text` is RAW question text. It is not the rendered prompt: rendering with the pinned tokenizer and the approved
+# template happens later. Everything that needs the pinned files stays `unverified` until it is observed.
+# `target_prompt_tokens` is an intention, not a measurement.
+#
+# The content is frozen by `manifest_sha256` (selfcorr.validation.technical.fixture.manifest_digest). A change needs a
+# new version and a new digest; the loader refuses a file whose content does not match.
+schema_version: 1
+fixture_id: tv_technical_fixture
+fixture_version: "1"
+purpose: technical_validation_only
+scientific_eligibility: never
+subject_model: deepseek_r1_distill_llama_8b
+prompt_template: deepseek_r1_math_v1
+max_prompt_tokens: 4096
+max_total_context: 36864
+checkpoint_seed: 20261222
+seed_policy: {policy_id: tv_technical, policy_version: "1", retry_mode: reuse_assignment_seed, status: provisional}
+sampling: {temperature: 0.6, top_p: 0.95, top_k: 0}
+manifest_sha256: "0744c30ce35dbed6f0a11ebf48d26c8a57effff2b75cd25a6c12ad8ddec25ea6"
+unverified:
+  prompt_token_lengths: unverified
+  rendered_prompt_ids: unverified
+  model_file_sha256: unverified
+prompts:
+  # -- arithmetic
+  - {id: tv1-ari-1, category: arithmetic, partition: calibration, cap: 32, length: short,
+     text: "A baker fills 14 trays with 23 rolls each and then sells 187 rolls. How many rolls are left?"}
+  - {id: tv1-ari-2, category: arithmetic, partition: qualification, cap: 128, length: short,
+     text: "Compute 48 * 37 - 1296 / 16 + 5."}
+  - {id: tv1-ari-3, category: arithmetic, partition: qualification, cap: 512, length: short,
+     text: "A tank holds 960 litres. One pipe adds 35 litres per minute while a leak removes 11 litres per minute. The tank starts with 120 litres. After how many minutes is it full?"}
+  - {id: tv1-ari-4, category: arithmetic, partition: qualification, cap: 2048, length: short,
+     text: "Write 1/7 + 2/11 + 3/13 as a single fraction in lowest terms, and then give its value rounded to six decimal places."}
+  # -- algebra
+  - {id: tv1-alg-1, category: algebra, partition: calibration, cap: 32, length: short,
+     text: "Solve 7x - 19 = 4x + 26 for x."}
+  - {id: tv1-alg-2, category: algebra, partition: qualification, cap: 128, length: short,
+     text: "The sum of two numbers is 41 and the sum of their squares is 901. Find the larger number."}
+  - {id: tv1-alg-3, category: algebra, partition: qualification, cap: 512, length: short,
+     text: "Let f(x) = x^3 - 6x^2 + 3x + 10. Find all real roots of f and the sum of the cubes of the roots."}
+  - {id: tv1-alg-4, category: algebra, partition: qualification, cap: 8192, length: short,
+     text: "Find every real triple (x, y, z) with x + y + z = 6, xy + yz + zx = 11 and x^3 + y^3 + z^3 = 36. Prove that your list is complete, checking each case."}
+  # -- number theory
+  - {id: tv1-num-1, category: number_theory, partition: calibration, cap: 32, length: short,
+     text: "What is the greatest common divisor of 1071 and 462?"}
+  - {id: tv1-num-2, category: number_theory, partition: qualification, cap: 128, length: short,
+     text: "Find the remainder when 3^202 is divided by 13."}
+  - {id: tv1-num-3, category: number_theory, partition: qualification, cap: 2048, length: short,
+     text: "How many positive integers n below 5000 satisfy both n = 4 (mod 9) and n = 7 (mod 25), and what is the sum of all of them?"}
+  - {id: tv1-num-4, category: number_theory, partition: qualification, cap: 8192, length: short,
+     text: "Determine all pairs of positive integers (a, b) with a <= b <= 60 such that ab divides a^2 + b^2 + 1. List them and justify that no other pair exists in this range."}
+  # -- combinatorics
+  - {id: tv1-com-1, category: combinatorics, partition: calibration, cap: 128, length: short,
+     text: "In how many ways can 5 different books be placed on a shelf if two particular books must stand next to each other?"}
+  - {id: tv1-com-2, category: combinatorics, partition: qualification, cap: 512, length: short,
+     text: "How many 6-letter strings over the alphabet {A, B, C} contain each letter at least once?"}
+  - {id: tv1-com-3, category: combinatorics, partition: qualification, cap: 2048, length: short,
+     text: "A 3 x 8 board is tiled with 1 x 2 dominoes. Derive a recurrence for the number of tilings of a 3 x 2n board and evaluate it for the 3 x 8 board."}
+  - {id: tv1-com-4, category: combinatorics, partition: qualification, cap: 8192, length: short,
+     text: "Seven people sit around a circular table. Three of them, P, Q and R, refuse to sit next to one another in any pair. Count the seatings up to rotation in two independent ways and compare the two results."}
+  # -- geometry
+  - {id: tv1-geo-1, category: geometry, partition: calibration, cap: 128, length: short,
+     text: "A right triangle has legs 9 and 40. Find the radius of its inscribed circle."}
+  - {id: tv1-geo-2, category: geometry, partition: qualification, cap: 128, length: short,
+     text: "A rectangle has perimeter 46 and diagonal 17. What is its area?"}
+  - {id: tv1-geo-3, category: geometry, partition: qualification, cap: 512, length: short,
+     text: "Points A(1, 2), B(7, 4) and C(3, 9) form a triangle. Find its area and the length of the altitude from C to AB."}
+  - {id: tv1-geo-4, category: geometry, partition: qualification, cap: 2048, length: short,
+     text: "Two circles with radii 5 and 12 have centres 13 apart. Find the length of their common chord and the area of the region inside both circles, first exactly and then to four decimal places."}
+  # -- probability
+  - {id: tv1-pro-1, category: probability, partition: calibration, cap: 512, length: short,
+     text: "Two fair dice are rolled until the sum is 7 or 11. What is the probability that the first such sum is 11?"}
+  - {id: tv1-pro-2, category: probability, partition: qualification, cap: 128, length: short,
+     text: "A bag holds 4 red and 6 blue marbles. Three are drawn without replacement. Find the probability that exactly two are red."}
+  - {id: tv1-pro-3, category: probability, partition: qualification, cap: 512, length: short,
+     text: "A test detects a fault with probability 0.96 and gives a false alarm with probability 0.03. One part in 250 is faulty. Given an alarm, how likely is a fault?"}
+  - {id: tv1-pro-4, category: probability, partition: qualification, cap: 8192, length: short,
+     text: "A fair coin is tossed until the pattern HTHT appears for the first time. Compute the expected number of tosses with a system of state equations, then verify the value with a second method."}
+  # -- tokenizer and formatting stress (Unicode, LaTeX, repeated text, whitespace)
+  - {id: tv1-tok-1, category: tokenizer_formatting, partition: calibration, cap: 32, length: short,
+     text: "Évaluez : ３ × ４ − 5 ÷ ½, где × means multiplication and ÷ означает division. 答えは？ 🧮"}
+  - {id: tv1-tok-2, category: tokenizer_formatting, partition: qualification, cap: 128, length: short,
+     text: "Simplify $\\displaystyle \\frac{\\sqrt{50}+\\sqrt{18}}{\\sqrt{2}} \\cdot \\left(\\sum_{k=1}^{4} k\\right)^{-1}$ and state whether the value lies in $\\mathbb{Z}$."}
+  - {id: tv1-tok-3, category: tokenizer_formatting, partition: qualification, cap: 512, length: short,
+     text: "add add add add add add add add two two two two two two two two: the word \"add\" is written 8 times and the word \"two\" 8 times. If every \"two\" counts 2 and every \"add\" counts 0, what is the total?"}
+  - {id: tv1-tok-4, category: tokenizer_formatting, partition: qualification, cap: 2048, length: short,
+     text: "  Solve the system\n\n\t\t2a   +  3b  =  12\n\t\t a   -   b  =   1\n\n\n(spaces,\ttabs and blank lines above are intentional)   \n  and give a and b as fractions.  "}
+  # -- long-context inputs (compact, repeatable construction; expanded text is part of the digest)
+  - {id: tv1-lng-1, category: long_context, partition: calibration, cap: 2048, length: long, target_prompt_tokens: 1024,
+     construction: {kind: numbered_lines/1, intro: "A cashier writes down the following deposits.\n",
+                    line: "Entry {i}: deposit {v} units.\n", count: 100, multiplier: 37, offset: 11, modulus: 90,
+                    question: "What is the sum of the deposits in entries 10 to 19?"}}
+  - {id: tv1-lng-2, category: long_context, partition: qualification, cap: 512, length: long, target_prompt_tokens: 3072,
+     construction: {kind: numbered_lines/1, intro: "A gauge is read once per hour.\n",
+                    line: "Reading {i}: level {v} mm.\n", count: 330, multiplier: 53, offset: 7, modulus: 400,
+                    question: "Which of the readings 301 to 310 is the highest?"}}
+  - {id: tv1-lng-3, category: long_context, partition: qualification, cap: 16384, length: long, target_prompt_tokens: 2048,
+     construction: {kind: numbered_lines/1, intro: "A warehouse lists its crates.\n",
+                    line: "Crate {i}: weight {v} kg.\n", count: 215, multiplier: 71, offset: 23, modulus: 250,
+                    question: "Add the weights of all crates whose number is a multiple of 5, showing a running total."}}
+  - {id: tv1-lng-4, category: long_context, partition: qualification, cap: 32768, length: long, target_prompt_tokens: 3968,
+     construction: {kind: numbered_lines/1, intro: "A surveyor records distances along a road.\n",
+                    line: "Segment {i}: length {v} metres.\n", count: 425, multiplier: 89, offset: 5, modulus: 700,
+                    question: "Add the lengths of all segments in order, showing a running total after every segment, and then report the mean length as a fraction."}}

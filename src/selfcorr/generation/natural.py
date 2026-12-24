@@ -769,6 +769,8 @@ def build_trace(env: CollectionEnvironment, a: CollectionAssignment, att: Genera
                 outcome: SequenceOutcome, prompt_text: str,
                 capture: Optional[CaptureManifest] = None, capture_unknown: bool = False) -> ReasoningTrace:
     pol, ex = a.generation_policy, env.executor
+    if outcome.generation_kind != "natural":
+        raise SchemaError(f"{att.attempt_id}: a {outcome.generation_kind} execution is no natural generation")
     q = env.pool.question(a.canonical_question_id)
     n, processed = outcome.emitted_generated_tokens, outcome.processed_generated_tokens
     terminal = ("no_generated_tokens" if n == 0 else "processed_in_active_trajectory" if processed == n
@@ -839,6 +841,7 @@ def check_generation_acceptance(store: NaturalCollectionStore, a: CollectionAssi
     need(a.generation_policy == pol, "assignment generation policy differs from the protocol")
     need((a.dedup_release_id, a.role_manifest_id) == (proto.dedup_release_id, proto.role_manifest_id),
          "assignment release/manifest differs from the protocol binding (D-183)")
+    need(a.execution == proto.execution, "assignment purpose or input origin differs from the protocol (TV-I2.1)")
     need(a.research_role in proto.roles, f"role {a.research_role} is not collected by the protocol")
     need(a.technical_retry_limit == proto.technical_retry_limit, "assignment retry limit differs from the protocol")
     try:
@@ -1416,8 +1419,8 @@ def run_collection(store: NaturalCollectionStore, env: CollectionEnvironment,
     ex.authorize()                                   # controlled fixture construction (C2), before any record
     validate_assignments(assignments, env.pool)
     if any(a.protocol_id != env.protocol.protocol_id or a.generation_policy != env.protocol.generation_policy
-           for a in assignments):
-        raise SafetyGateError("assignments belong to another protocol or generation policy")
+           or a.execution != env.protocol.execution for a in assignments):
+        raise SafetyGateError("assignments belong to another protocol, generation policy or execution purpose")
     run_id = run_id or _new_run_id()
     store.acquire(break_lock=break_lock)
     try:

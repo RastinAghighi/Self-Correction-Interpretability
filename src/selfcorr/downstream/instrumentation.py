@@ -632,6 +632,8 @@ def generation_counters(trace, measurements: Sequence = ()) -> list[Measured]:
     """Generation counters for ONE accepted trace from its own accounting plus the existing D-157 measurements
     (shared batch timings stay batch-scoped; per-sequence timings are explicitly unknown)."""
     t = trace.trace if hasattr(trace, "trace") else trace
+    if getattr(t, "generation_kind", "natural") == "controlled":
+        raise InstrumentationRefused("controlled feeds are not counted as natural generation (TV-I2.1)")
     k = t.trace_id
     P = len(t.prompt_token_ids)
     n, e = t.processed_generated_tokens, t.generation_length

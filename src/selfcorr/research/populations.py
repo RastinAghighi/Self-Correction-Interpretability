@@ -41,6 +41,7 @@ from datetime import datetime, timezone
 from typing import Mapping, Optional, Sequence
 
 from ..contracts.common import RecordProvenance
+from ..contracts.purpose import require_population_scope
 from ..contracts.research import (POPULATION_ROLE, PolicyRef, PopulationMember, ResearchPopulationRecord,
                                   TaskEligibilityRecord, population_digest)
 from ..contracts.annotation_lifecycle import DEVELOPMENT_ROLES
@@ -251,6 +252,7 @@ def natural_population(kind: str, eligibilities: Sequence[TaskEligibilityRecord]
         raise ConfigError(f"natural_population builds natural kinds, not {kind!r}")
     if kind == "oversampled_training":
         raise ConfigError("oversampled training needs an explicit owner-approved oversampling policy (none exists)")
+    require_population_scope(eligibilities, provenance, what="eligibility")
     _check_roles(kind, eligibilities)
     _check_unique(eligibilities)
     check_membership(eligibilities, lifecycle_exposure if isinstance(lifecycle_exposure, LifecycleExposure)
@@ -360,6 +362,7 @@ def balanced_final_evaluation(policy_stage: DerivedEvaluationPopulation, parent_
     members = [by_id[m.eligibility_id] for m in parent_population.members if m.eligibility_id in by_id]
     if len(members) != len(parent_population.members):
         raise PopulationRefused("eligibility records of the parent population are missing")
+    require_population_scope(members, provenance, what="eligibility")
     if any(e.annotation_selection_id != parent_population.annotation_selection_id for e in members):
         raise PopulationRefused("a member's eligibility uses another annotation selection than the parent")
     check_membership(members, lifecycle_exposure, role_manifest_id=parent_population.role_manifest_id,

@@ -316,14 +316,22 @@ def load_research_tokenizer(model_cfg: "ModelConfig", *, local_files_only: bool 
     as-is together with ``tokenizer_config.json`` (special tokens, chat template). Loading fails unless the file
     hashes (when pinned), every pipeline component, the chat template and the special-token ids match.
     """
+    if not model_cfg.hf_repo or not model_cfg.tokenizer_revision:
+        raise ConfigError(f"{model_cfg.id}: no pinned tokenizer")
+    return load_serialized_tokenizer(model_cfg, tokenizer_snapshot(model_cfg, local_dir=local_dir,
+                                                                   local_files_only=local_files_only))
+
+
+def load_serialized_tokenizer(model_cfg: "ModelConfig", path):
+    """The local part of :func:`load_research_tokenizer`: the files at ``path`` and every check of them."""
     import json
 
     _torch()
     from transformers import PreTrainedTokenizerFast
 
-    if not model_cfg.hf_repo or not model_cfg.tokenizer_revision:
-        raise ConfigError(f"{model_cfg.id}: no pinned tokenizer")
-    path = tokenizer_snapshot(model_cfg, local_dir=local_dir, local_files_only=local_files_only)
+    missing = [f for f in TOKENIZER_FILES if not (path / f).is_file()]
+    if missing:
+        raise ConfigError(f"{model_cfg.id}: tokenizer files {missing} missing in {path}")
     hashes = tokenizer_file_hashes(path)
     expected = model_cfg.tokenizer_files_sha256 or {}
     wrong = {f: hashes.get(f) for f, h in expected.items() if hashes.get(f) != h}

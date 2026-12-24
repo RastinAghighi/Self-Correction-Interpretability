@@ -59,6 +59,40 @@ def answer_verifier():
     verifier.close()
 
 
+def _miniature(tmp_path_factory, name: str, defect: float = 0.0):
+    from selfcorr.testing import tv_qualification_world as M
+
+    w = M.MiniatureCampaign(tmp_path_factory.mktemp(name) / "w")
+    return w.complete(**({"defect": M.numerical_defect(defect)} if defect else {}))
+
+
+@pytest.fixture(scope="session")
+def qualified_world(tmp_path_factory):
+    """A complete synthetic miniature campaign without a finding. Shared and expensive: tests restore what they change."""
+    return _miniature(tmp_path_factory, "qualified")
+
+
+@pytest.fixture(scope="session")
+def drifted_world(tmp_path_factory):
+    """The same with a small numerical error in the batch of two: open investigations."""
+    return _miniature(tmp_path_factory, "drifted", 0.01)
+
+
+@pytest.fixture(scope="session")
+def failed_world(tmp_path_factory):
+    """The same with a larger one: numerical failures."""
+    return _miniature(tmp_path_factory, "failed", 0.05)
+
+
+@pytest.fixture
+def derivable_qualification(monkeypatch):
+    """TEST STAND-IN (TV-I2.3) for tests about OTHER readiness rules: every multi-metric record is taken as derivable from
+    live evidence. The rule itself has no switch in the source; tests/unit/test_tv_i23_gate.py exercises it."""
+    from selfcorr.validation.technical import qualification
+
+    monkeypatch.setattr(qualification, "gate_problems", lambda *a, **k: [])
+
+
 @pytest.fixture
 def needs_pyarrow():
     pytest.importorskip("pyarrow", reason="Parquet fixtures need the 'data' extra")

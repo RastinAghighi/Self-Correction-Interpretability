@@ -19,10 +19,13 @@ from tests.unit.test_m8_readiness import BOUND, contexts, everything, record, re
 # M8.1 (D-348): readiness now requires each record's supporting report to exist and be intact. These tests are about
 # other rules, so every record gets an intact report; missing and modified reports: test_m81_evidence_integrity.py.
 assess_freshness = tb.with_intact_reports(assess_freshness)
-RUN, RID = "execution_configuration_validation", "batching_numerics"
+RUN, RID = "execution_configuration_validation", "multi_metric_numerics"
+pytestmark = pytest.mark.usefixtures("derivable_qualification")     # TV-I2.3: see test_m8_readiness.py
 DEPS = {"model": BOUND["model_id"], "prompt_template": "tmpl-1", "capture_implementation": "hooks-1",
         "precision": "FP16", "backend": "transformers", "storage_backend": "local-1", "judge_config": "judge-1",
-        "annotation_policy": "pol-1", "label_derivation": "v2", "population": "pop-1", "training_membership": "mem-1"}
+        "annotation_policy": "pol-1", "label_derivation": "v2", "population": "pop-1", "training_membership": "mem-1",
+        "numerical_policy": "limits-1", "reference_policy": "isolated-1", "measurement_procedure": "procedure-1",
+        "execution_environment": "env-1", "qualified_scope": "512x1"}
 
 
 def deps_for(rid, deps):
@@ -49,8 +52,8 @@ def test_a_precision_change_is_explained_without_hashes():
     f = r.finding(RID, RUN)
     assert f.status == "STALE" and f.reasons == ["Execution precision changed from FP16 to BF16"]
     assert {"pilot_2k", "bulk_natural_generation"} <= set(f.affected) and f.required.startswith("Repeat:")
-    assert "Source inventory validation" in r.unaffected and f.title == "Batching validation"
-    entry = r.text().split("Batching validation\n", 1)[1].split("\n\n")[0]
+    assert "Source inventory validation" in r.unaffected and f.title == "Multi-metric qualification"
+    entry = r.text().split("Multi-metric qualification\n", 1)[1].split("\n\n")[0]
     for line in ("Status:     STALE", "Reason:     Execution precision changed from FP16 to BF16", "Why:", "Affected:",
                  "pilot generation", "bulk collection", "Required:", "Unaffected:"):
         assert line in entry

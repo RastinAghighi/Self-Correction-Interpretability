@@ -24,6 +24,7 @@ from typing import Optional, Sequence
 from ...contracts.activation_storage import StorageRepresentation
 from ...contracts.common import RecordProvenance
 from ...contracts.positions import PositionSet
+from ...contracts.purpose import require_same_scope
 from ...contracts.retention_obligations import ActivationSubsetRecord, LayerScope, scope_digest
 from ...storage.ids import artifact_id
 from .artifact import build_and_publish, load_block, row_sha256s
@@ -42,6 +43,7 @@ def subset_copy(src: LocalActivationStore, dst: LocalActivationStore, capture_ma
     if dst.role != "retention_subset":
         raise CopyRefused(f"destination role {dst.role!r}: subsets go to a store declared 'retention_subset'")
     rec, idx = ActivationReader(src, strict=True)._resolve(capture_manifest_id)
+    require_same_scope(rec, provenance, f"copying a subset of {capture_manifest_id}")
     if rec.representation.kind == "verified_subset":
         raise CopyRefused("a subset is taken from a full original-activation record, not from another subset")
     layers = {x.layer: x for x in rec.layers}

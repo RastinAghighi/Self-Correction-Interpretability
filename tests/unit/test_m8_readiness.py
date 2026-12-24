@@ -18,7 +18,10 @@ evaluate_operation = tb.with_intact_reports(evaluate_operation)
 BOUND = {**tb.READINESS_BOUND, "inventory_sha256": "1" * 64, "verifier_config_sha256": "2" * 64}
 OTHER = {**BOUND, "model_id": "another_model", "model_revision": "1" * 40}
 OFFLINE = ("implementation", "offline_regression")
-RUNS = {"execution_configuration_validation": ("batching_numerics", "pilot_2k"),
+# TV-I2.3: a multi-metric record additionally counts only while its verdict can be derived again from live evidence. That
+# rule has its own tests (test_tv_i23_gate.py); here it is replaced, visibly, by a stand-in.
+pytestmark = pytest.mark.usefixtures("derivable_qualification")
+RUNS = {"execution_configuration_validation": ("multi_metric_numerics", "pilot_2k"),
         "human_annotation_calibration": ("calibration_round", "judge_development"),
         "judge_development": ("development_benchmark", "independent_judge_acceptance"),
         "independent_judge_acceptance": ("acceptance_run", "supervised_corpus_release"),
@@ -105,7 +108,7 @@ def test_a_failure_of_another_context_is_not_a_conflict():
 
 
 def test_a_conflict_in_a_prerequisite_result_blocks_the_dependent():
-    op, rid = "execution_configuration_validation", "batching_numerics"
+    op, rid = "execution_configuration_validation", "multi_metric_numerics"
     c = contexts()
     ev = [*everything(), record(op, req_of(op, rid), status="failed")]
     assert evaluate_operation(c[op], ev, (), c).result_state == "conflicting"

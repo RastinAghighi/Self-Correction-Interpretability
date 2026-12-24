@@ -46,6 +46,7 @@ from ...contracts.activation_storage import (GROUP_FILE_PREFIX, SHARD_ID_PATTERN
                                              parse_provider_ref)
 from ...contracts.capture import ActivationIndex
 from ...errors import ConfigError, SafetyGateError, SchemaError
+from ...storage.paths import NAMESPACES
 
 _SHARD = re.compile(SHARD_ID_PATTERN)
 _CHUNK = 1 << 20
@@ -224,7 +225,8 @@ class LocalActivationStore:
               "after OS failure or power loss, network/object storage and multi-host concurrency are NOT established")
 
     def __init__(self, root: Path, *, create: bool = False, role: str = "primary",
-                 failure_domain: Optional[str] = None, faults: Optional[FaultPoints] = None):
+                 failure_domain: Optional[str] = None, faults: Optional[FaultPoints] = None,
+                 namespace: Optional[str] = None):
         self.root = Path(root)
         self.faults = faults or FaultPoints()
         path = self.root / "store.json"
@@ -233,13 +235,16 @@ class LocalActivationStore:
                 raise ConfigError(f"{self.root} is not an activation store (no store.json)")
             if role not in ("primary", "working_copy", "backup", "cache", "retention_subset"):
                 raise ConfigError(f"unknown store role {role!r}")
+            if namespace is not None and namespace not in NAMESPACES:
+                raise ConfigError(f"unknown namespace {namespace!r}")
             self.root.mkdir(parents=True, exist_ok=True)
             from ...generation.natural import probe_publication
 
             probe_publication(self.root)             # fail closed before any write without exclusive publication
             create_exclusive(path, {"kind": "activation_store", "version": 1, "format": STORE_FORMAT,
                                     "store_id": "astore_" + uuid.uuid4().hex, "role": role,
-                                    "failure_domain": failure_domain, "created_at": _now()})
+                                    "failure_domain": failure_domain, "created_at": _now(),
+                                    **({"namespace": namespace} if namespace is not None else {})})
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             ok = (data.get("kind") == "activation_store" and data.get("format") == STORE_FORMAT and
@@ -251,6 +256,16 @@ class LocalActivationStore:
         self.store_id: str = data["store_id"]
         self.role: str = data["role"]
         self.failure_domain: Optional[str] = data.get("failure_domain")   # declared, never inferred from a path
+        # TV-I2.1 (P7): one store holds one namespace. A store that declares none predates this and holds test records.
+        self.namespace: str = data.get("namespace") or "test"
+        if namespace is not None and namespace != self.namespace:
+            raise ActivationStoreError(f"{self.root}: a {self.namespace} store was opened as {namespace}")
+
+    def require_namespace(self, record) -> None:
+        """Called before every index and record publication, whoever publishes: capture, copy, subset or recovery."""
+        if record.provenance.namespace != self.namespace:
+            raise ActivationStoreError(f"{self.store_id} holds {self.namespace} activations; a record of the "
+                                       f"{record.provenance.namespace!r} namespace is refused")
 
     # -- layout (store-relative keys only) -------------------------------------------------------------------------
     def _p(self, *parts: str) -> Path:
@@ -442,6 +457,7 @@ class LocalActivationStore:
     # -- indexes and trace-level records ------------------------------------------------------------------------------
     def publish_index(self, index: ActivationIndex) -> str:
         """Publish the index; returns the SHA-256 of exactly the bytes published (serialized once, O4)."""
+        self.require_namespace(index)
         payload, digest = serialized(index.to_dict())
         create_exclusive_bytes(self.index_path(index.index_id), payload)
         return digest
@@ -462,6 +478,7 @@ class LocalActivationStore:
 
     def publish_record(self, record: ActivationStorageRecord) -> str:
         """Publish the trace-level record; returns the SHA-256 of exactly the bytes published (serialized once)."""
+        self.require_namespace(record)
         payload, digest = serialized(record.to_dict())
         create_exclusive_bytes(self.record_path(record.capture_manifest_id), payload)
         return digest

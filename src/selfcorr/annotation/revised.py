@@ -31,6 +31,8 @@ from ..contracts.annotation_history import (AnnotationRequestRecord, AnnotationS
                                             annotation_request_id, annotation_version_id, selection_digest,
                                             selection_record_id)
 from ..contracts.common import RecordProvenance
+from ..contracts.collection import CollectionAssignment
+from ..contracts.purpose import UNSTATED, ExecutionIdentity, lineage_problems, require_population_scope
 from ..contracts.reasoning_trace import ReasoningTrace
 from ..contracts.trace_annotation import RevisedAnnotationSubject, TraceAnnotation
 from ..errors import ConfigError, SafetyGateError, SchemaError
@@ -63,6 +65,16 @@ class RevisedTraceSubject:
     trace: ReasoningTrace = field(repr=False, compare=False)
     revised_subject: RevisedAnnotationSubject
     problem_text: str
+    assignment: Optional[CollectionAssignment] = field(default=None, repr=False, compare=False)   # it was accepted for
+
+    @property
+    def execution(self) -> Optional[ExecutionIdentity]:
+        """The purpose, only through the assignment the trace is bound to (TV-I2.1); a subject without it, or with
+        another one, is refused. ``None``: that assignment predates the purpose."""
+        problems = [p for p in lineage_problems(self.assignment, trace=self.trace) if p != UNSTATED]
+        if problems:
+            raise NotAccepted(f"{self.trace_id}: {'; '.join(problems)}")
+        return self.assignment.execution
 
     # attributes the existing pipeline reads
     @property
@@ -110,6 +122,7 @@ def accepted_subject(store, assignment, pool, *, render=None) -> RevisedTraceSub
     """Subject of the ONE accepted generation of ``assignment`` (unified validator; raises :class:`NotAccepted`)."""
     from ..generation.natural import AcceptanceError, check_generation_acceptance, text_sha256
 
+    require_population_scope([assignment], assignment.provenance, what="annotation subject")
     marker = store.read_marker(assignment.protocol_id, assignment.canonical_question_id)
     if marker is None:
         raise NotAccepted(f"{assignment.assignment_id}: no accepted natural generation (pending, failed, deferred or "
@@ -130,7 +143,7 @@ def accepted_subject(store, assignment, pool, *, render=None) -> RevisedTraceSub
         research_role=b.research_role, dedup_release_id=b.dedup_release_id, role_manifest_id=b.role_manifest_id,
         trace_sha256=ev.trace_sha256, question_wording_sha256=text_sha256(q.wording_text), model_id=t.model_id,
         model_revision=t.model_revision, tokenizer_revision=t.tokenizer_revision)
-    return RevisedTraceSubject(t, subj, q.wording_text)
+    return RevisedTraceSubject(t, subj, q.wording_text, assignment)
 
 
 # ------------------------------------------------------------------------------------------------ history store
@@ -404,6 +417,7 @@ def annotate_accepted(history: AnnotationHistoryStore, items: Sequence[Annotatio
                          pretrained=getattr(backend, "kind", None) == "local_inference",
                          paid_service=getattr(backend, "paid_service", False) is True
                          or getattr(backend, "kind", None) in ("hosted_inference", "hosted_api"))
+    require_population_scope([it.subject for it in items], provenance, what="annotation subject")
     sched = scheduler or BoundedScheduler()
     rep = AnnotationRunReport()
     todo = []

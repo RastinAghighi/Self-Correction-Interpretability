@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from ..contracts.execution_plan import (DECISION_NAMESPACE, PLAN_NAMESPACE, EvidenceDecision, ExecutionPlan,
-                                        SignedApproval, SignedReconciliation, signing_text)
+                                        TECHNICAL_DECISIONS, SignedApproval, SignedReconciliation, signing_text)
 from ..contracts.operation_readiness import BINDING_FIELDS, OperationContext
 from ..errors import SafetyGateError
 from .trust import TrustConfiguration
@@ -55,8 +55,9 @@ def signature_valid(text: str, signature: str, *, namespace: str, trust: TrustCo
     return r.returncode == 0
 
 
-def _purpose_problem(document: str, purpose: str, trust: TrustConfiguration) -> Optional[str]:
-    want = "scientific" if trust.purpose == "production" else "synthetic_test"
+def _purpose_problem(document: str, purpose: str, trust: TrustConfiguration, production: str = "scientific"
+                     ) -> Optional[str]:
+    want = production if trust.purpose == "production" else "synthetic_test"
     if purpose != want:
         return f"a {purpose} {document} cannot be verified with a {trust.purpose} trust configuration"
     return None
@@ -67,12 +68,31 @@ def _clock(trust: TrustConfiguration, now: Optional[datetime]) -> datetime:
     return datetime.now(timezone.utc) if now is None or trust.purpose == "production" else now
 
 
+def validity_problems(plan: ExecutionPlan, trust: TrustConfiguration, *, now: Optional[datetime] = None,
+                      completed_work_only: bool = False) -> list[str]:
+    """Why an authentic approval is not in force at this moment: too early, expired or revoked."""
+    problems, at = [], _clock(trust, now)
+    if at < plan.valid_from:
+        problems.append(f"the approval is not valid before {plan.valid_from.isoformat()}")
+    if at >= plan.expires_at and not completed_work_only:
+        problems.append(f"the approval expired at {plan.expires_at.isoformat()}")
+    rev = trust.revocations()
+    if (plan.plan_id in rev["plans"] or plan.execution_id in rev["executions"]) and not completed_work_only:
+        problems.append("the approval was revoked")
+    return problems
+
+
 def verify_approval(approval: SignedApproval, trust: Optional[TrustConfiguration], *,
-                    now: Optional[datetime] = None, completed_work_only: bool = False) -> ExecutionPlan:
+                    now: Optional[datetime] = None, completed_work_only: bool = False,
+                    production_purpose: str = "scientific") -> ExecutionPlan:
     """The approved plan, if the approval itself is authentic and currently valid. Raises otherwise.
 
     ``completed_work_only`` (M8.1, D-347) ignores expiry and revocation: the result identifies the execution whose
-    finished work is still to be accounted for and permits nothing else."""
+    finished work is still to be accounted for and permits nothing else.
+
+    ``production_purpose`` (TV-I2.2) is the one purpose a caller executes under the production identity. Every
+    scientific consumer keeps the default; only the technical campaign asks for ``technical_validation``. Neither
+    accepts the other's plan, and synthetic trust verifies ``synthetic_test`` plans in both cases."""
     if not isinstance(approval, SignedApproval):
         raise AuthorizationRefused([f"{type(approval).__name__} is not a signed owner approval (structural records "
                                     "and dictionaries are not consent)"])
@@ -84,19 +104,12 @@ def verify_approval(approval: SignedApproval, trust: Optional[TrustConfiguration
     except ValueError as exc:
         raise AuthorizationRefused([f"the plan is not valid: {exc}"]) from None
     problems = []
-    p = _purpose_problem("plan", plan.purpose, trust)
+    p = _purpose_problem("plan", plan.purpose, trust, production_purpose)
     if p:
         problems.append(p)
     if not signature_valid(signing_text(plan), approval.signature, namespace=PLAN_NAMESPACE, trust=trust):
         problems.append("the signature is not the trusted owner's signature of this exact plan")
-    at = _clock(trust, now)
-    if at < plan.valid_from:
-        problems.append(f"the approval is not valid before {plan.valid_from.isoformat()}")
-    if at >= plan.expires_at and not completed_work_only:
-        problems.append(f"the approval expired at {plan.expires_at.isoformat()}")
-    rev = trust.revocations()
-    if (plan.plan_id in rev["plans"] or plan.execution_id in rev["executions"]) and not completed_work_only:
-        problems.append("the approval was revoked")
+    problems += validity_problems(plan, trust, now=now, completed_work_only=completed_work_only)
     if problems:
         raise AuthorizationRefused(problems)
     return plan
@@ -145,6 +158,44 @@ def verify_for_context(approvals: Sequence[Any], trust: Optional[TrustConfigurat
     return False, False, problems
 
 
+def _authentic(item: SignedReconciliation, trust: Optional[TrustConfiguration], now: Optional[datetime],
+               production: str = "scientific") -> tuple[Optional[EvidenceDecision], Optional[str]]:
+    """``(decision, why it has no effect)`` from the signature, the identity, revocation and time alone."""
+    if not isinstance(trust, TrustConfiguration):
+        return None, "missing trust configuration (an unverified supersession has no effect)"
+    try:
+        d = EvidenceDecision.model_validate(item.decision.model_dump(mode="json"))
+    except ValueError:
+        return None, "the decision was modified after it was created"
+    why = _purpose_problem("decision", d.purpose, trust, production)
+    if why is None and not signature_valid(signing_text(d), item.signature, namespace=DECISION_NAMESPACE, trust=trust):
+        why = "not signed by the trusted owner (unauthorized supersession)"
+    if why is None and d.reconciliation_id in trust.revocations()["decisions"]:
+        why = "the decision was revoked"
+    if why is None and d.decided_at > _clock(trust, now):
+        why = "the decision is dated in the future"
+    return d, why
+
+
+def verified_decisions(items: Sequence[Any], trust: Optional[TrustConfiguration], *, now: Optional[datetime] = None
+                       ) -> tuple[dict[str, EvidenceDecision], list[str]]:
+    """``(id -> technical decision, refusals)`` (TV-I2.3). Authentic is all they are: whether a decision fits the
+    evidence it names is derived where that evidence is read. The same decision supplied twice is one decision."""
+    found: dict[str, EvidenceDecision] = {}
+    refused: list[str] = []
+    for item in items:
+        if not isinstance(item, SignedReconciliation):
+            raise TypeError("decisions must be SignedReconciliation records")
+        if item.decision.kind not in TECHNICAL_DECISIONS:
+            continue
+        d, why = _authentic(item, trust, now, "technical_validation")
+        if why is not None or d is None:
+            refused.append(f"{item.decision.reconciliation_id}: {why}")
+        else:
+            found[d.reconciliation_id] = d
+    return found, refused
+
+
 def verified_reconciliations(items: Sequence[Any], trust: Optional[TrustConfiguration], evidence: Sequence[Any], *,
                              now: Optional[datetime] = None) -> tuple[dict[str, EvidenceDecision],
                                                                      list[EvidenceDecision], list[str]]:
@@ -157,23 +208,13 @@ def verified_reconciliations(items: Sequence[Any], trust: Optional[TrustConfigur
     for item in items:
         if not isinstance(item, SignedReconciliation):
             raise TypeError("reconciliations must be SignedReconciliation records")
+        if item.decision.kind in TECHNICAL_DECISIONS:  # settles no gate evidence (:func:`verified_decisions`)
+            continue
         rid = item.decision.reconciliation_id
-        if not isinstance(trust, TrustConfiguration):
-            refused.append(f"{rid}: missing trust configuration (an unverified supersession has no effect)")
+        d, why = _authentic(item, trust, now)
+        if d is None:
+            refused.append(f"{rid}: {why}")
             continue
-        try:
-            d = EvidenceDecision.model_validate(item.decision.model_dump(mode="json"))
-        except ValueError:
-            refused.append(f"{rid}: the decision was modified after it was created")
-            continue
-        why = _purpose_problem("decision", d.purpose, trust)
-        if why is None and not signature_valid(signing_text(d), item.signature, namespace=DECISION_NAMESPACE,
-                                               trust=trust):
-            why = "not signed by the trusted owner (unauthorized supersession)"
-        if why is None and d.reconciliation_id in trust.revocations()["decisions"]:
-            why = "the decision was revoked"
-        if why is None and d.decided_at > _clock(trust, now):
-            why = "the decision is dated in the future"
         if why is None and d.kind == "resolve_failure":
             failed, relied = by_id.get(d.failed_evidence_id), by_id.get(d.relied_on_evidence_id)
             if failed is None or relied is None:
@@ -183,7 +224,7 @@ def verified_reconciliations(items: Sequence[Any], trust: Optional[TrustConfigur
             elif len({(e.operation, e.requirement_id) for e in (failed, relied)} | {
                     (d.operation, failed.requirement_id)}) != 1:
                 why = "the failed and the relied-on evidence are not about the same operation and requirement"
-            elif trust.purpose != "production" and any(e.provenance.namespace == "scientific"
+            elif trust.purpose != "production" and any(e.provenance.namespace != "test"
                                                        for e in (failed, relied)):
                 why = "synthetic test trust cannot settle scientific evidence"
         if why is not None:

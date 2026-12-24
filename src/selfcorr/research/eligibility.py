@@ -62,6 +62,7 @@ from ..annotation.labels import AnchorPolicy, LabelDerivationConfig, derive_labe
 from ..contracts.causal_positions import AnchorSetRecord
 from ..contracts.common import RecordProvenance
 from ..contracts.positions import PositionSet
+from ..contracts.purpose import require_population_scope
 from ..contracts.research import (CELL_STATES, ELIGIBILITY_INPUTS, PolicyRef, PositionEvidence, TaskCell,
                                   TaskEligibilityRecord, task_eligibility_id)
 from ..contracts.trace_annotation import TraceAnnotation
@@ -214,6 +215,9 @@ def task_eligibility(*, subject, anchor_set: AnchorSetRecord, label_config: Labe
     if known is None or known != termination_convention:
         raise ConfigError(f"unknown natural-termination convention {termination_convention.key}; implemented: "
                           f"{sorted(c.key for c in CONVENTIONS.values())} (another convention is an owner decision)")
+    execution = subject.execution                     # refuses a subject whose assignment is missing or another's
+    for record in (subject.trace, subject):
+        require_population_scope([record], provenance, what="trace")
     full_horizon = termination_convention == TERMINATION_FULL_HORIZON_ONLY
     if not required_layers:
         raise ConfigError("required_layers must be given explicitly (no default layer set)")
@@ -268,7 +272,7 @@ def task_eligibility(*, subject, anchor_set: AnchorSetRecord, label_config: Labe
                 capture_status=getattr(cap_ev, "capture_status", None),
                 logical_content_sha256=getattr(store_src, "logical_content_sha256", None),
                 availability_basis=basis, provenance=provenance,
-                verified_at=getattr(verification, "verified_at", None), annotation_state=ann_state,
+                verified_at=getattr(verification, "verified_at", None), annotation_state=ann_state, execution=execution,
                 annotation_evidence_sha256=content_digest(ev_ids) if ev_ids else None,
                 annotation_acceptance_basis=getattr(annotation_selection, "acceptance_basis", None)
                 if annotation is not None else None)

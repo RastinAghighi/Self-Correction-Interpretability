@@ -477,6 +477,83 @@ pauses; restored space compared with an uninterrupted run (tokens and vectors); 
 exhausted authorization; a second copy; stored bytes beyond the reservation; damaged completion evidence. No existing
 test changed.
 
+## TV-I1 offline technical validation tests (2026-12-22; owner decisions TV-D1..TV-D8)
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_fixture_plan.py` | frozen 32-prompt fixture, partitions, exact counts, plan binding, coverage, resource reconciliation |
+| `tests/unit/test_tv_numerics.py` | every provisional limit at and on both sides, degenerate inputs, divergence, summaries |
+| `tests/unit/test_tv_reference.py` | hand-computed oracle, checkpoint rule, raw last block, nucleus |
+| `tests/unit/test_tv_offline_run.py` | CPU run with storage read-back, injected errors, entry point, isolation, scientific gates refuse synthetic evidence, 148-condition table |
+| `tests/unit/test_tv_corrections.py` | TV-I1.1 (2026-12-22): qualification membership, coordinate inventories, reference-work bound, sealed outcomes, generation cap, cache observations, cross-trace sources, prompt and prefix accounting, parameter domains, reference RMS floor |
+| `tests/unit/test_tv_hybrid.py` | TV-I1.2 (2026-12-22): empty and repeated claims, unverified reconciliation references, hybrid reference candidate (selection, bounds, coverage, plan identity), three-path equivalence, suffix invariance |
+| `tests/unit/test_tv_coverage.py` | TV-I1.3 (2026-12-22): hybrid coverage against authoritative obligations, invalid and repeated evidence, status precedence, contradictory records |
+| `tests/unit/test_tv_admission.py` | TV-I1.3 (2026-12-22): work ceilings against brute force, reuse identity, multiplicity, stale figures, open items per stage, long-decode supplement and its miniature |
+
+Reports: `docs/TV_I1_TECHNICAL_VALIDATION_REPORT.md`, corrected by `docs/TV_I1_1_CORRECTIVE_REVIEW_REPORT.md`
+and extended by `docs/TV_I1_2_HYBRID_REFERENCE_REPORT.md` and `docs/TV_I1_3_COVERAGE_AND_RESOURCE_REPORT.md`. Offline and synthetic; no level above 1 is established.
+
+## TV-I2.1 execution contracts and technical isolation (2026-12-23)
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_i2_corrections.py` | F1 exact BOS on both streams, F2 empty against missing boundaries, realized selection |
+| `tests/unit/test_tv_i2_isolation.py` | purpose and origin on complete stored chains, every link attacked, derived eligibility with a disposable key, stores, copies, recovery, retries, legacy ids, lineage audit |
+| `tests/unit/test_tv_i2_contracts.py` | pretrained execution plan, envelope and offline limits, allocations, retry units, phase limits, retry-aware estimate, incidents and signed decisions, sequence evidence |
+| `tests/unit/test_tv_i2_integration.py` | one process from protocol to populations with a stated purpose; forged records at each consumer |
+
+One existing test changed: `test_tv_admission.py::test_the_token_stream_is_never_forced_past_an_end_of_sequence` names the
+BOS id, and a short second stream is now reported by its length instead of as an unchanged suffix.
+
+Correction TV-I2.1.1 (2026-12-23), also in `test_tv_i2_contracts.py`: failure fields and history order, slots of the frozen
+plan (prefix coordinates, regimes, repetitions, plan revisions, replays), blockers of extra failed evidence, derived attempt
+and question counts. Changed assertions: `docs/TV_I2_1_1_CONTRACT_CORRECTIONS_REPORT.md`, section H.
+
+## TV-I2.2 bounded execution and references (2026-12-23)
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_i22_bounded.py` | bounded forwards against the full-retention oracle in FP32 and BF16; tensor lifetimes, retained views, cleanup |
+| `tests/unit/test_tv_i22_loading.py` | files, tokenizer, device stand-in, authority, expiry, revocation, monitoring and guard |
+| `tests/unit/test_tv_i22_campaign_ledger.py` | admission, limits, phases, manipulated histories, recovery, retry, two processes |
+| `tests/unit/test_tv_i22_runner.py` | the complete smoke in planned order, controlled feeds, twins, long decode, RP11, eager attention, real child-process crash, failures, damaged evidence, accounting, incidents |
+| `tests/unit/test_tv_i22_adversarial.py` | attempts to obtain work, retries, reuse or evidence that nobody approved |
+| `tests/unit/test_tv_i22_inspection.py` | TV-1 as a view, the command line |
+
+The runner under test is the production class. Simulated are the weights, the tokenizer, the provider (clock, bill, free
+memory, notices, shutdown), the signing key and the owner directory (`testing/tv_execution_world.py`). A green run therefore
+says nothing about a real provider, device memory, throughput or the numerics of the subject model. BF16 comparisons on
+the tiny model reach the investigation zone; those tests assert that the finding blocks.
+
+Corrections TV-I2.2.1 (2026-12-23):
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_i221_safeguards.py` | safeguards lost while work runs, time limits before, at and after the last forward |
+| `tests/unit/test_tv_i221_ledger.py` | commitments, realized facts, reference completions, attribution of notices, repeated recovery |
+| `tests/unit/test_tv_i221_recovery.py` | fabricated, altered and missing results with real operations, a crash between any two steps, bytes counted on disk, combined scenarios |
+
+The final regression runs in sequential groups on a frozen tree without any other test process. Focused runs during
+development may be parallel; they are no evidence for the final state.
+
+## TV-I2.3 qualification and reconciliation (2026-12-23)
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_i23_guard.py` | R7: the time a poll takes, at the deadline, before a forward and after the last one, through the real forward hook |
+| `tests/unit/test_tv_i23_qualification.py` | full, restricted and none; claims; missing, changed and foreign evidence; criteria and their time; hybrid reference |
+| `tests/unit/test_tv_i23_reconciliation.py` | identity and scope of incidents, decisions with and without effect, D-328, predecessors, retention |
+| `tests/unit/test_tv_i23_gate.py` | the Stage 6 gate: both versions, freshness, scope of dependents, provenance |
+| `tests/unit/test_tv_i23_integration.py` | interruption, crash points, resource and storage failures, amendment, chains of campaigns, repetition instead of correction |
+| `tests/unit/test_tv_i23_adversarial.py` | zones and worst values recomputed with plain NumPy from the stored states; identities changed one at a time; checks removed, repeated, reordered |
+| `tests/unit/test_tv_i23_proposal.py` | the TV-1 proposal: scope, order of open items, no circular condition, no permission |
+
+The campaigns are real executions of a labelled miniature plan with 17 cases (`testing/tv_qualification_world.py`). Three of them
+are shared by the session (`tests/conftest.py`): complete, with investigations, with failures. A test that adds decisions restores them.
+
+The gate rejects synthetic evidence. Readiness tests that need a satisfied validation therefore use the fixture
+`derivable_qualification`, which replaces `gate_problems` in the test alone. No switch for that exists in the source.
+
 ## Network policy: what is actually enforced
 
 * Default pytest suite: `tests/conftest.py` blocks `socket.connect`, `connect_ex`, `create_connection` and

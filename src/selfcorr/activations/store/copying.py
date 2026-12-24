@@ -34,6 +34,7 @@ from ...contracts.activation_storage import (ActivationStorageRecord, BlockCommi
 from ...contracts.capture import ActivationBlock, forward_index_of_position
 from ...contracts.common import RecordProvenance
 from ...contracts.positions import PositionSet
+from ...contracts.purpose import require_same_scope
 from ...contracts.retention import BackupEvidence
 from .artifact import LayerDigest, build_and_publish, load_block, row_sha256s
 from .backend import ActivationStoreError, CorruptActivationData, LocalActivationStore
@@ -54,6 +55,7 @@ def verified_copy(src: LocalActivationStore, dst: LocalActivationStore, capture_
     if src.store_id == dst.store_id:
         raise CopyRefused("source and destination are the same store (a copy needs a distinct store)")
     rec, idx = ActivationReader(src, strict=True)._resolve(capture_manifest_id)
+    require_same_scope(rec, provenance, f"copying {capture_manifest_id}")
     existing = dst.read_record(capture_manifest_id)
     if existing is not None:
         if existing[0].logical_content_sha256 != rec.logical_content_sha256:

@@ -655,6 +655,13 @@ def _contexts(*ops, **over):
     return {op: tb.readiness_context(op, **over) for op in ops}
 
 
+def _scalar_context(tolerance):
+    """The validation context of the historical scalar component: since TV-I2.3 it is one that names no policy identity."""
+    c = tb.readiness_context("execution_configuration_validation", activation_tolerance=tolerance)
+    return c.model_copy(update={"dependencies": {k: v for k, v in c.dependencies.items() if k not in (
+        "numerical_policy", "reference_policy", "measurement_procedure")}})
+
+
 def test_threshold_evidence_must_match_the_current_threshold():
     ev = [*_offline(), *_pretrained_evidence(),
           # M3: the bounded run's capture-parity result is now required by the dependent operation
@@ -665,13 +672,11 @@ def test_threshold_evidence_must_match_the_current_threshold():
           _ev("execution_configuration_validation", "batching_numerics", "empirical_execution",
               measurements={"max_abs_activation_difference": 0.5}, thresholds_applied={"activation_tolerance": 0.80})]
     ctxs = _contexts("offline_infrastructure_tests", "bounded_pretrained_validation")
-    ok = evaluate_operation(tb.readiness_context("execution_configuration_validation", activation_tolerance=0.80),
-                            ev, [], ctxs)
+    ok = evaluate_operation(_scalar_context(0.80), ev, [], ctxs)
     # M8 (D-334): batching_numerics is the RESULT of this validation run, not a condition of running it; the threshold
     # safeguard is unchanged and applies to the result, which every dependent operation requires.
     assert ok.ready and ok.result_state == "passed"
-    stricter = evaluate_operation(tb.readiness_context("execution_configuration_validation",
-                                                       activation_tolerance=0.95), ev, [], ctxs)
+    stricter = evaluate_operation(_scalar_context(0.95), ev, [], ctxs)
     assert stricter.result_state == "not_established" and not stricter.results[0]["passed"]
     assert any("evaluated against activation_tolerance=0.8" in x for x in stricter.results[0]["reasons"])
     with pytest.raises(ValidationError, match="records max_abs_activation_difference"):

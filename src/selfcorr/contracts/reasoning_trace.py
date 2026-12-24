@@ -124,7 +124,8 @@ class ReasoningTrace(Record):
     binding: Optional[TraceBinding] = None
     legacy_context: Optional[LegacyTraceContext] = None
     problem_id: ProblemId                           # source record whose original wording was rendered
-    generation_kind: Literal["natural", "intervention", "unknown"]
+    # "controlled" (TV-I2.1): fed or prefilled ids of a technical or synthetic execution, never a natural generation
+    generation_kind: Literal["natural", "intervention", "controlled", "unknown"]
     intervention_context_ids: list[str] = []        # contracts/intervention.py (residual) contexts
     token_intervention_source_ref: Optional[str] = None   # ReasoningSource / InterventionProvenance (token-level)
     # -- model, prompt and execution provenance (as GenerationTrace v2) -------------------------------------------
@@ -212,8 +213,10 @@ class ReasoningTrace(Record):
                 raise ValueError("an extended view continues the standard boundary; it cannot end before it")
         if (self.activation_capture in CAPTURE_ATTEMPTED) != bool(self.capture_manifest_ids):
             raise ValueError("capture manifests are listed exactly when an original capture was attempted")
-        if self.provenance.namespace == "scientific":
-            ensure_scientific_model_pins("scientific", model_revision=self.model_revision,
+        if self.generation_kind == "controlled" and self.provenance.namespace == "scientific":
+            raise ValueError("a controlled feed is technical input; it never becomes a scientific trace")
+        if self.provenance.namespace != "test":
+            ensure_scientific_model_pins(self.provenance.namespace, model_revision=self.model_revision,
                                          tokenizer_revision=self.tokenizer_revision)
             if revised and self.generation_kind == "natural" and self.activation_capture not in CAPTURE_ATTEMPTED:
                 raise ValueError("scientific natural generation captures original activations simultaneously "
@@ -288,7 +291,8 @@ def from_legacy_generation_trace(trace: GenerationTrace) -> ReasoningTrace:
 
 def primary_corpus_blockers(trace: ReasoningTrace) -> list[str]:
     """Contract-level reasons a trace cannot enter the primary classifier corpus. Empty is necessary, not
-    sufficient: annotation, alignment, capture completeness and acceptance are evaluated later (M6)."""
+    sufficient: annotation, alignment, capture completeness and acceptance are evaluated later (M6), and the purpose,
+    which a trace alone cannot show, by :func:`selfcorr.authorization.eligibility.scientific_blockers`."""
     out = []
     if trace.trace_origin != "revised_pipeline":
         out.append("historical trace: canonical question, assignment and attempt provenance are unknown")

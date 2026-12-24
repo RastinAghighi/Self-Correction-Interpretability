@@ -545,13 +545,14 @@ class OriginalActivationCapture:
     # -- lifecycle -------------------------------------------------------------------------------------------------
 
     def attach(self, model: Any, session_id: str) -> None:
-        """Authorize the model (controlled offline fixtures only) and register one read-only hook per expected
+        """Authorize the model (an offline fixture, or one from verified files under its authority) and register one read-only hook per expected
         decoder layer. Called by the session before its first forward."""
-        from ..generation.models import authorize_offline_model, decoder_layers
+        from ..generation.authority import authorize_model
+        from ..generation.models import decoder_layers
 
         if self._handles or self._closed:
             raise SinkStateError("a capture observer attaches to exactly one session")
-        authorize_offline_model(model)            # never hooks an unauthorized (e.g. pretrained) model
+        authorize_model(model)                    # never hooks an unauthorized (e.g. unverified pretrained) model
         import transformers
 
         cfg = model.config

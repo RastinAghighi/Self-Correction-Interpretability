@@ -35,6 +35,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from ..contracts.base import Record, register_record
 from ..contracts.common import NonNegStrictInt, RecordProvenance, Sha256Hex
+from ..contracts.purpose import require_same_scope
 from ..errors import SafetyGateError
 from ..storage.ids import artifact_id, content_digest
 from .readiness import M7_AUTHORIZATION, Authorization, require_m7_operation
@@ -225,6 +226,7 @@ def reservoir_references(res, records_by_trace: Optional[Mapping[str, object]] =
 
 def sae_view(source, refs: Sequence[SaeReference], representation, *, provenance: RecordProvenance) -> SaeDatasetView:
     require_m7_operation("offline_sae_consumption", provenance=provenance)
+    require_same_scope(source, provenance, "an SAE view")
     core = getattr(source, "core_id", None)
     Ls = _layers(representation.layers, source.layers)
     if representation.computation_dtype not in ("native", "float32", "float64"):

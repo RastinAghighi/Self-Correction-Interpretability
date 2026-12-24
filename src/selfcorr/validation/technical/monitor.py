@@ -1,0 +1,255 @@
+"""What an execution knows about its own resources while it runs, and when it has to stop (TV-I2.2; RCX11-RCX17;
+corrected in TV-I2.2.1, R1 and R4, and in TV-I2.3, R7).
+
+:class:`HostMonitor` reads what the operating system really offers: a monotonic clock, free storage and free memory.
+Everything that needs the provider of the machine is ``None``: allocated time, billed money, an armed external shutdown
+and interruption notices. No adapter for a provider exists, so :func:`missing_safeguards` blocks every execution under
+the production identity. Offline tests use a simulated provider from the test support, which only a synthetic
+identity accepts.
+
+:class:`OperationGuard` decides on host clocks and never waits for the device. It cannot interrupt a running kernel: it
+refuses a forward that may not finish in time, stops between two forwards, and is asked once more before the work of an
+operation counts as finished. Whatever admission requires of the provider is required again at every poll."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Literal, NamedTuple, Optional
+
+from pydantic import Field
+
+from ...contracts.base import ContractModel
+from ...errors import SafetyGateError
+
+
+class InfrastructureEvent(ContractModel):
+    """A notice of the provider or the machine that something outside the work interrupted it. The category alone is a
+    word; this says which event, when, who reported it, and WHAT it interrupted: the rented allocation, and the sessions
+    (:func:`session_name`) whose process it hit. One event may name several. A notice without them stays readable, but
+    it can be attributed to nothing."""
+
+    kind: Literal["hardware_fault", "process_interrupted", "infrastructure_timeout"]
+    event_id: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    at: datetime
+    detail: str = Field(min_length=1)
+    allocation_id: Optional[str] = Field(default=None, min_length=1)
+    affected: tuple[str, ...] = ()
+
+
+def session_name(execution_id: str, session: int) -> str:
+    """How a notice names the process of one session of one signed execution."""
+    return f"{execution_id}/{session:06d}"
+
+
+class Readings(NamedTuple):
+    """``None``: nobody measures it here. It is never read as zero."""
+
+    allocated_seconds: Optional[int]                   # of the rented machine, idle time included
+    billed_minor_units: Optional[int]
+    storage_free_bytes: Optional[int]
+    host_memory_free_bytes: Optional[int]
+    device_memory_free_bytes: Optional[int]
+    external_shutdown_armed: Optional[bool]            # the machine ends without this process at a known time
+    seconds_until_shutdown: Optional[int]
+
+
+REQUIRED = ("allocated_seconds", "billed_minor_units", "storage_free_bytes", "host_memory_free_bytes",
+            "device_memory_free_bytes", "external_shutdown_armed", "seconds_until_shutdown")
+
+
+class HostMonitor:
+    """The readings this machine gives without any provider."""
+
+    simulated = False
+
+    def __init__(self, storage: Path):
+        self.storage = Path(storage)
+
+    def clock(self) -> float:
+        return time.monotonic()
+
+    def now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
+    def read(self) -> Readings:
+        return Readings(None, None, shutil.disk_usage(self.storage).free, _free_host_memory(), None, None, None)
+
+    def allocation(self) -> Optional[str]:
+        return None                                    # nobody identifies the rented machine
+
+    def events(self) -> Optional[list[InfrastructureEvent]]:
+        return None                                    # no source of interruption notices exists
+
+
+def _free_host_memory() -> Optional[int]:
+    if os.name == "nt":
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), *[
+                (n, ctypes.c_ulonglong) for n in ("total", "avail", "ptotal", "pavail", "vtotal", "vavail", "ext")]]
+
+        s = Status(length=ctypes.sizeof(Status))
+        return int(s.avail) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)) else None
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return None
+
+
+def reading_problems(r: Readings, events, allocation: Optional[str]) -> list[str]:
+    """What is absent, invalid or not armed in one reading. Admission and every poll of a running operation ask this."""
+    out = [f"no source for {k}" for k in REQUIRED if getattr(r, k) is None]
+    out += [f"invalid {k}: {v!r}" for k, v in r._asdict().items() if k != "external_shutdown_armed" and v is not None and (
+        type(v) is not int or v < 0)]
+    if r.external_shutdown_armed is not None and r.external_shutdown_armed is not True:
+        out.append("the external shutdown is not armed")
+    if events is None:
+        out.append("no source of interruption notices")
+    if not allocation:
+        out.append("no source for the identity of the allocation")
+    return out
+
+
+def missing_safeguards(monitor, *, synthetic: bool) -> list[str]:
+    """What stands against an execution with this monitor. Under the production identity only :class:`HostMonitor`
+    itself is believed: a class of somebody else could report anything."""
+    if not synthetic and type(monitor) is not HostMonitor:
+        return ["only the reviewed monitor reports resources under the production identity"]
+    return reading_problems(monitor.read(), monitor.events(), monitor.allocation())
+
+
+StopReason = Literal["owner_stop", "authorization_ended", "resource_ceiling", "execution_time_limit"]
+
+
+class ExecutionStopped(SafetyGateError):
+    """Stopped on purpose. ``failure`` is a class that no automatic retry accepts."""
+
+    def __init__(self, failure: StopReason, message: str):
+        super().__init__(message)
+        self.failure = failure
+
+
+class OperationBound(NamedTuple):
+    """The most one operation may take. The time is a limit that is enforced, not an estimate of throughput."""
+
+    seconds: int
+    storage_bytes: int
+    host_memory_bytes: int
+    device_memory_bytes: int
+
+
+SHUTDOWN_MARGIN_SECONDS = 120                          # to publish and settle after the last forward
+
+
+class OperationGuard:
+    """``permitted`` returns why no work may go on (an expired approval, an owner stop). It, the readings and the
+    external shutdown are asked at both ends and every ``every_seconds`` in between; the time limit before every forward.
+    A guard that stopped once stays stopped, whatever a later reading says."""
+
+    def __init__(self, monitor, bound: OperationBound, permitted: Callable[[], Optional[tuple[StopReason, str]]], *,
+                 every_seconds: float = 5.0):
+        self.monitor, self.bound, self._permitted, self.every = monitor, bound, permitted, every_seconds
+        self.started: Optional[float] = None
+        self.stopped: Optional[ExecutionStopped] = None
+        self.checked_at: Optional[datetime] = None     # the last poll that found nothing
+        self._allocation: Optional[str] = None
+        self._asked = 0.0
+        self.checks = 0
+
+    def _stop(self, failure: StopReason, message: str) -> None:
+        exc = ExecutionStopped(failure, message)
+        if self.stopped is None:                       # the first reason stays the reason
+            self.stopped = exc
+        raise exc
+
+    def _ask(self, outstanding: float) -> None:
+        """``outstanding``: seconds of work that may still follow."""
+        self.checks += 1
+        now, why = self.monitor.now(), self._permitted()
+        if why is not None:
+            self._stop(*why)
+        b = self.bound
+        try:
+            r = self.monitor.read()
+            allocation = self.monitor.allocation()
+            missing = reading_problems(r, self.monitor.events(), allocation)
+        except Exception as exc:  # noqa: BLE001 - a source that fails is a source that is absent
+            self._stop("resource_ceiling", f"the monitor cannot be read: {type(exc).__name__}: {exc}")
+        if missing:
+            self._stop("resource_ceiling", "a required safeguard is gone: " + "; ".join(missing))
+        if self._allocation not in (None, allocation):
+            self._stop("resource_ceiling", f"the allocation is now {allocation}, the work began on {self._allocation}")
+        self._allocation = allocation
+        assert r.seconds_until_shutdown is not None
+        if r.seconds_until_shutdown < outstanding + SHUTDOWN_MARGIN_SECONDS:
+            self._stop("resource_ceiling", f"{r.seconds_until_shutdown} s until the external shutdown, up to {outstanding:.0f} s "
+                                           f"of work and {SHUTDOWN_MARGIN_SECONDS} s to publish")
+        if self.started is None:
+            for name, have, need in (("storage", r.storage_free_bytes, b.storage_bytes),
+                                     ("host memory", r.host_memory_free_bytes, b.host_memory_bytes),
+                                     ("device memory", r.device_memory_free_bytes, b.device_memory_bytes)):
+                if have is None or have < need:
+                    self._stop("resource_ceiling", f"{name}: {have} bytes free, up to {need} needed")
+        self.checked_at = now
+
+    def before(self) -> None:
+        """Nothing starts that may not finish."""
+        if self.started is not None or self.stopped is not None:
+            raise SafetyGateError("a guard watches one operation")
+        self._ask(self.bound.seconds)
+        self.started = self._asked = self.monitor.clock()
+
+    def during(self, need_seconds: float = 0.0) -> None:
+        """Before a forward that takes at most ``need_seconds`` at the approved floor of speed. Usually one comparison of
+        host clocks. A forward cannot be interrupted, so it starts only if it fits into what is left."""
+        now = self._fits(need_seconds)
+        if self.stopped is not None:
+            raise self.stopped
+        assert self.started is not None
+        if now - self._asked >= self.every:
+            self._asked = now
+            self._ask(self.bound.seconds - (now - self.started))
+            self._fits(need_seconds)                   # the poll itself took time (TV-I2.3, R7)
+
+    def _fits(self, need_seconds: float) -> float:
+        """The clock, read now. Stops where a forward of ``need_seconds`` may not start any more."""
+        assert self.started is not None
+        now = self.monitor.clock()
+        spent = now - self.started
+        if spent >= self.bound.seconds or spent + need_seconds > self.bound.seconds:
+            self._stop("execution_time_limit", f"{spent:.1f} s used and up to {need_seconds:.1f} s for the next forward, at most "
+                                               f"{self.bound.seconds} were approved for this operation")
+        return now
+
+    def complete(self) -> Optional[ExecutionStopped]:
+        """Whether the work that just ended counts: the time limit, and every safeguard whatever the last poll said.
+        ``None``, or why the operation was stopped. Evidence may be published either way, no forward may follow."""
+        if self.stopped is None and self.started is not None:
+            try:
+                self._ended("the work")
+                self._ask(0)
+                self._ended("the last check")          # its time is charged to the operation like all other (R7)
+            except ExecutionStopped:
+                pass
+        return self.stopped
+
+    def _ended(self, what: str) -> None:
+        assert self.started is not None
+        spent = self.monitor.clock() - self.started
+        if spent > self.bound.seconds:
+            self._stop("execution_time_limit", f"{what} ended after {spent:.1f} s, at most {self.bound.seconds} were approved for "
+                                               "this operation")
+
+    @property
+    def seconds(self) -> int:
+        """Whole seconds used, rounded up: a started second is charged."""
+        return 0 if self.started is None else int(-(-(self.monitor.clock() - self.started) // 1))

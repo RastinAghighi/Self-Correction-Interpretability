@@ -47,6 +47,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from ..contracts.base import ContractModel, Record, register_record
 from ..contracts.common import NonNegStrictInt, PosStrictInt, RecordProvenance, Sha256Hex
+from ..contracts.purpose import require_population_scope
 from ..contracts.research import POPULATION_ROLE, PolicyRef
 from ..errors import ConfigError, SafetyGateError
 from ..storage.ids import artifact_id, content_digest
@@ -303,6 +304,8 @@ def build_observation_set(population, eligibilities, *, anchor_sets: Mapping[str
         raise ObservationRefused("downstream observations are task-specific: the population names no task")
     purpose_of(population.kind)
     by_id = {e.eligibility_id: e for e in eligibilities}
+    require_population_scope([by_id[m.eligibility_id] for m in population.members if m.eligibility_id in by_id],
+                             provenance, what="eligibility")
     scopes = tuple(population.policy.params.get("scopes", ("primary",)))
     obs, meta, excl = [], [], {}
     for m in population.members:

@@ -57,6 +57,15 @@ M8.1 (D-348, D-349):
   difference shows that a failure is about something else.
 * **Criteria come first.** A run that is judged against a threshold may be started only after that threshold is set
   and approved (:class:`OperationGateSpec` refuses a result criterion no requirement establishes).
+
+TV-I2.3 (G1; Q1-Q24): the numerical component of ``execution_configuration_validation`` has two versions.
+
+* :data:`SCALAR` (one maximum difference against one tolerance) is historical. Its records and contexts are read and
+  evaluated as before, and it never satisfies an operation that depends on the validation.
+* :data:`MULTI_METRIC` is judged against IDENTITIES (numerical policy, reference policy, measurement procedure) instead
+  of numbers, so no threshold is copied here. Its passing record is a claim like every other one: it counts only while
+  :mod:`selfcorr.validation.technical.qualification` derives the same verdict again from the supplied live evidence
+  (``qualifications``), and never from the record, a stored report or a caller's word.
 """
 
 from __future__ import annotations
@@ -106,11 +115,18 @@ VALIDATION_LEVELS = {1: "offline engineering tests", 2: "pinned pretrained-model
 # M8 (D-335): component identities evidence can depend on, beyond the mandatory bindings. ``config_sha256`` already
 # covers them as a whole; stating them individually explains WHICH component changed and which evidence it affects.
 DEPENDENCY_FIELDS = ("prompt_template", "capture_implementation", "precision", "backend", "storage_backend",
-                     "judge_config", "annotation_policy", "label_derivation", "population", "training_membership")
+                     "judge_config", "annotation_policy", "label_derivation", "population", "training_membership",
+                     "numerical_policy", "reference_policy", "measurement_procedure", "execution_environment",
+                     "qualified_scope")
+SCALAR, MULTI_METRIC = "scalar/1", "multi-metric/2"     # versions of the numerical component (TV-I2.3)
+POLICY_IDENTITIES = ("numerical_policy", "reference_policy", "measurement_procedure")
 _GENERATION = ("prompt_template", "precision", "backend")
 REQUIREMENT_DEPENDENCIES: dict[str, tuple[str, ...]] = {
     "pretrained_capture_parity": ("capture_implementation", "precision", "backend"),
     "batching_numerics": ("capture_implementation", "precision", "backend"),
+    "multi_metric_criteria": POLICY_IDENTITIES,
+    "multi_metric_numerics": ("capture_implementation", "precision", "backend", *POLICY_IDENTITIES,
+                              "execution_environment", "qualified_scope"),
     "storage_round_trip": ("storage_backend",),
     "pilot_review": (*_GENERATION, "capture_implementation", "storage_backend", "annotation_policy"),
     "calibration_round": ("annotation_policy",),
@@ -139,6 +155,7 @@ class RequirementSpec(ContractModel):
     comparisons: tuple[ThresholdComparison, ...] = ()
     validation_level: Optional[ValidationLevel] = None
     decisions: tuple[str, ...] = ()
+    component: Optional[str] = None                    # version of the numerical component it belongs to; None: always
 
     @model_validator(mode="after")
     def _check(self) -> "RequirementSpec":
@@ -168,6 +185,10 @@ class OperationGateSpec(ContractModel):
             {k for r in self.requirements for k in r.threshold_keys}
         if open_criteria:
             raise ValueError(f"result criteria {sorted(open_criteria)} are not established by any requirement")
+        named = [{f for r in rs for f in REQUIREMENT_DEPENDENCIES.get(r.requirement_id, ()) if f in POLICY_IDENTITIES}
+                 for rs in (self.results, self.requirements)]
+        if named[0] - named[1]:                        # the same rule for criteria that are identities (TV-I2.3)
+            raise ValueError(f"result policies {sorted(named[0] - named[1])} are not established by any requirement")
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate requirement id")
         if self.scientific and not any(r.kind == "authorization" for r in self.requirements):
@@ -178,9 +199,10 @@ class OperationGateSpec(ContractModel):
 
 
 def _r(rid: str, kind: str, desc: str, *, thresholds: tuple[str, ...] = (), level: Optional[int] = None,
-       decisions: tuple[str, ...] = (), comparisons: tuple[ThresholdComparison, ...] = ()) -> RequirementSpec:
+       decisions: tuple[str, ...] = (), comparisons: tuple[ThresholdComparison, ...] = (),
+       component: Optional[str] = None) -> RequirementSpec:
     return RequirementSpec(requirement_id=rid, kind=kind, description=desc, threshold_keys=thresholds,
-                           validation_level=level, decisions=decisions, comparisons=comparisons)
+                           validation_level=level, decisions=decisions, comparisons=comparisons, component=component)
 
 
 _AUTH = _r("authorization", "authorization", "explicit resource and execution authorization by the project owner")
@@ -291,7 +313,11 @@ OPERATION_GATES: dict[str, OperationGateSpec] = {g.operation: g for g in (
                       requirements=(_PARITY,
                                     _r("numerical_tolerance", "methodological_approval",
                                        "comparison procedure and numerical tolerance approved before the validation",
-                                       thresholds=("activation_tolerance",)),
+                                       thresholds=("activation_tolerance",), component=SCALAR),
+                                    _r("multi_metric_criteria", "methodological_approval",
+                                       "numerical policy, reference policy and measurement procedure approved by a "
+                                       "verified owner decision before the observations they judge",
+                                       component=MULTI_METRIC),
                                     _AUTH),
                       results=(_r("batching_numerics", "empirical_execution",
                                   "batched vs unbatched numerics within frozen tolerances",
@@ -299,7 +325,10 @@ OPERATION_GATES: dict[str, OperationGateSpec] = {g.operation: g for g in (
                                   comparisons=(ThresholdComparison(
                                       threshold_key="activation_tolerance",
                                       measurement_key="max_abs_activation_difference",
-                                      rule="measurement_at_most_threshold"),)),)),
+                                      rule="measurement_at_most_threshold"),), component=SCALAR),
+                               _r("multi_metric_numerics", "empirical_execution",
+                                  "every applicable metric, exact check and obligation of the approved scope, derived "
+                                  "again from committed evidence", level=3, component=MULTI_METRIC))),
     OperationGateSpec(operation="human_annotation_calibration", family="annotation_judge", scientific=True,
                       implementation_checkpoint="Stage 5", prerequisites=("offline_infrastructure_tests",),
                       required_bindings=("config_sha256",),
@@ -611,6 +640,34 @@ def _scientific(record) -> bool:
     return record.provenance.namespace == "scientific" and not record.provenance.synthetic
 
 
+def _admissible(req: RequirementSpec, ev: GateEvidence) -> bool:
+    """Real evidence of the kind the requirement asks for. The multi-metric result is produced by technical validation
+    itself, so its records are technical and never scientific (P1-P14); a synthetic or test record is neither."""
+    if req.component == MULTI_METRIC and req.kind == "empirical_execution":
+        return ev.provenance.namespace == "technical" and not ev.provenance.synthetic
+    return _scientific(ev)
+
+
+def numerical_component(context: OperationContext) -> Optional[str]:
+    """Which version of the numerical component a context of the validation is about: the historical one only if it
+    states that one's tolerance and no policy identity. Other operations have none."""
+    if not any(r.component for r in OPERATION_GATES[context.operation].requirements):
+        return None
+    old = context.thresholds.get("activation_tolerance") is not None and "numerical_policy" not in context.dependencies
+    return SCALAR if old else MULTI_METRIC
+
+
+def scope_problems(claimed: Mapping[str, str], qualified: Mapping[str, str]) -> list[str]:
+    """Why a dependent operation would leave what was qualified (Q18): nothing is extrapolated to another environment
+    or to a cell that is not in the supported scope."""
+    cells, have = (set(filter(None, x.get("qualified_scope", "").split(","))) for x in (claimed, qualified))
+    out = [] if cells else ["it states no batch and context cells"]
+    if cells - have:
+        out.append(f"cells {sorted(cells - have)} are not in the qualified scope")
+    a, b = claimed.get("execution_environment"), qualified.get("execution_environment")
+    return out + ([] if a is not None and a == b else [f"execution environment {a!r}, qualified {b!r}"])
+
+
 def _binding_problems(spec: OperationGateSpec, context: OperationContext, bound: EvidenceBinding) -> list[str]:
     out = []
     for field in BINDING_FIELDS:
@@ -673,7 +730,7 @@ def evidence_problems(req: RequirementSpec, spec: OperationGateSpec, context: Op
     if ev.infrastructure_track != context.infrastructure_track:
         add("infrastructure_track", ev.infrastructure_track, context.infrastructure_track,
             f"evidence from {ev.infrastructure_track}")
-    if req.kind not in OFFLINE_KINDS and not _scientific(ev):
+    if req.kind not in OFFLINE_KINDS and not _admissible(req, ev):
         add("provenance", "test-namespace or synthetic", "scientific",
             "test-namespace or synthetic evidence cannot satisfy a scientific requirement")
     if req.kind in IMPLEMENTATION_BOUND_KINDS and ev.implementation_version != context.implementation_version:
@@ -768,8 +825,8 @@ def evaluate_operation(context: OperationContext, evidence: Sequence[GateEvidenc
                        authorizations: Sequence[ExecutionAuthorization] = (),
                        prerequisite_contexts: Optional[Mapping[str, OperationContext]] = None, *,
                        approvals: Sequence[Any] = (), reconciliations: Sequence[Any] = (), trust: Any = None,
-                       now: Optional[datetime] = None, artifact_root: Optional[Path] = None
-                       ) -> OperationReadinessReport:
+                       now: Optional[datetime] = None, artifact_root: Optional[Path] = None,
+                       qualifications: Sequence[Any] = ()) -> OperationReadinessReport:
     """Readiness of one operation from its own requirements and its declared prerequisites, which are re-evaluated
     from the same evidence under their own contexts.
 
@@ -779,7 +836,10 @@ def evaluate_operation(context: OperationContext, evidence: Sequence[GateEvidenc
     configuration neither has any effect: the caller's word that something was verified is never accepted.
 
     ``artifact_root`` (M8.1) is where the reports the evidence refers to are kept. Every report is read here; without
-    it no evidence is verified and only ``structurally_ready`` can be true."""
+    it no evidence is verified and only ``structurally_ready`` can be true.
+
+    ``qualifications`` (TV-I2.3) are live :class:`~selfcorr.validation.technical.qualification.QualificationSource`
+    objects. A multi-metric record counts only if one of them derives its verdict again HERE."""
     if not isinstance(context, OperationContext):
         raise TypeError("context must be an OperationContext")
     for e in evidence:
@@ -803,9 +863,23 @@ def evaluate_operation(context: OperationContext, evidence: Sequence[GateEvidenc
         from ..authorization.verify import verified_reconciliations
 
         settled, equivalences, refused = verified_reconciliations(reconciliations, trust, evidence, now=now)
-    support = {e.evidence_id: support_problems(e, artifact_root) for e in evidence if e.status == "passed"}
+    support = {e.evidence_id: record_problems(e, artifact_root, qualifications=qualifications,
+                                              decisions=reconciliations, trust=trust, now=now)
+               for e in evidence if e.status == "passed"}
     return _evaluate(context, evidence, authorizations, contexts, settled, equivalences, support, approvals, trust,
                      now, refused)
+
+
+def record_problems(ev: GateEvidence, artifact_root: Optional[Path], *, qualifications: Sequence[Any] = (),
+                    decisions: Sequence[Any] = (), trust: Any = None, now: Optional[datetime] = None) -> list[str]:
+    """What is wrong with the support of a passing record: its report and, for the multi-metric component, the decision
+    and the live evidence behind it. The one definition for readiness and freshness."""
+    out = support_problems(ev, artifact_root)
+    if ev.requirement_id in ("multi_metric_criteria", "multi_metric_numerics"):
+        from ..validation.technical.qualification import gate_problems
+
+        out = [*out, *gate_problems(ev, qualifications, decisions, trust, now=now)]
+    return out
 
 
 def _evaluate(context, evidence, authorizations, contexts, settled, equivalences, support, approvals=(), trust=None,
@@ -818,9 +892,11 @@ def _evaluate(context, evidence, authorizations, contexts, settled, equivalences
         blockers.append(f"required operation bindings unset: {missing_bindings}")
     if context.implementation_version is None:
         blockers.append("implementation version unset")
+    version = numerical_component(context)
     checks = [_check_requirement(r, spec, context, evidence, settled, support) for r in spec.requirements
-              if r.kind != "authorization"]
-    results = [_check_requirement(r, spec, context, evidence, settled, support) for r in spec.results]
+              if r.kind != "authorization" and r.component in (None, version)]
+    results = [_check_requirement(r, spec, context, evidence, settled, support) for r in spec.results
+               if r.component in (None, version)]
     missing_prereqs = []
     unmet_structurally = []                            # prerequisites that not even the records alone satisfy
     for p in spec.prerequisites:
@@ -848,6 +924,15 @@ def _evaluate(context, evidence, authorizations, contexts, settled, equivalences
             blockers.append(f"prerequisite {p} was established with implementation {pctx.implementation_version!r}, "
                             f"current {context.implementation_version!r}: evidence is not transferred without a "
                             "verified equivalence decision")
+            continue
+        component = numerical_component(pctx)
+        beyond = scope_problems(context.dependencies, pctx.dependencies) if component == MULTI_METRIC else [
+            "it was judged by one maximum difference; such a historical outcome keeps its meaning and establishes no "
+            "multi-metric qualification"] if component == SCALAR else []
+        if beyond:
+            missing_prereqs.append(p)
+            unmet_structurally.append(p)
+            blockers.append(f"prerequisite {p}: {'; '.join(beyond)}")
             continue
         rep = _evaluate(pctx, evidence, authorizations, contexts, settled, equivalences, support, top=False)
         if not rep.structurally_ready or rep.structural_result_state not in ("not_applicable", "passed"):

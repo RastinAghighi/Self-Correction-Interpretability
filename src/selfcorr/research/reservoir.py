@@ -72,6 +72,7 @@ from typing import Iterable, Mapping, Optional, Sequence
 
 from ..contracts.common import RecordProvenance
 from ..contracts.positions import PositionSet
+from ..contracts.purpose import ExecutionIdentity, require_population_scope
 from ..contracts.research import PolicyRef, ReservoirEntry, SaeReservoirRecord
 from ..errors import ConfigError
 from ..storage.ids import artifact_id, content_digest
@@ -184,11 +185,16 @@ class FrameItem:
     admission_frame_sha256: str = ""
     # M6.3 (D-286): prompt-coordinate offset of the trace (stored coordinate = prompt_token_count + generated position)
     prompt_token_count: Optional[int] = None
+    # TV-I2.1: purpose and origin of the trace's assignment, and the namespace of the trace; unset items keep their digest
+    execution: Optional[ExecutionIdentity] = None
 
     @property
     def digest(self) -> str:
-        return content_digest({k: (list(v.ranges) if isinstance(v, PositionSet) else list(v) if isinstance(v, tuple)
-                                   else v) for k, v in self.__dict__.items()})
+        data = {k: (list(v.ranges) if isinstance(v, PositionSet) else list(v) if isinstance(v, tuple) else v)
+                for k, v in self.__dict__.items() if k != "execution"}
+        if self.execution is not None:
+            data["execution"] = self.execution.model_dump(mode="json")
+        return content_digest(data)
 
 
 def frame_item(subject, source, layers: Sequence[int], *, assignment=None, admission=None) -> FrameItem:
@@ -207,6 +213,9 @@ def frame_item(subject, source, layers: Sequence[int], *, assignment=None, admis
         raise ConfigError(f"{subject.trace_id}: the assignment is not the one the trace was generated for")
     if source is not None and getattr(source, "trace_id", subject.trace_id) != subject.trace_id:
         raise ConfigError(f"{subject.trace_id}: the storage evidence belongs to another trace")
+    execution = subject.execution                     # refuses a subject whose assignment is missing or another's
+    if assignment is not None and assignment.execution != execution:
+        raise ConfigError(f"{subject.trace_id}: the assignment states another purpose or input origin")
     n = subject.processed_generated_tokens or 0
     verified = isinstance(source, CopyVerificationRecord)
     avail = available_generated_positions(source, len(subject.prompt_token_ids), layers).intersection(
@@ -230,7 +239,8 @@ def frame_item(subject, source, layers: Sequence[int], *, assignment=None, admis
                      capture_manifest_id=getattr(source, "capture_manifest_id", "") or "",
                      storage_record_id=(source.source_record_id if verified and source.representation ==
                                         "verified_subset" else getattr(source, "storage_record_id", "")) or "",
-                     admission_frame_sha256=adm, prompt_token_count=len(subject.prompt_token_ids))
+                     admission_frame_sha256=adm, prompt_token_count=len(subject.prompt_token_ids),
+                     execution=execution)
 
 
 class _FrameRegistry:
@@ -351,6 +361,7 @@ def _check_item(it, definition, lifecycle_exposure, provenance) -> None:
     from .eligibility import SYNTHETIC_FIXTURE_METHOD
     from .populations import check_lifecycle, check_membership
 
+    require_population_scope([it], provenance, what="frame item")
     if it.verification_method == SYNTHETIC_FIXTURE_METHOD and not provenance.synthetic:
         raise ConfigError(f"{it.trace_id}: synthetic fixture availability outside synthetic records")
     if not it.verified and not it.available.is_empty:     # M6.3 (D-286): contradictory availability evidence

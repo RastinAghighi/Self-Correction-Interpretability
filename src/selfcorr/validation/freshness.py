@@ -23,14 +23,16 @@ from pathlib import Path
 from typing import Literal, Mapping, Optional, Sequence
 
 from ..contracts.base import ContractModel
-from ..contracts.evidence_support import NOT_CHECKED, support_problems
+from ..contracts.evidence_support import NOT_CHECKED
 from ..contracts.operation_readiness import (DEPENDENCY_FIELDS, OPERATION_GATES, GateEvidence, OperationContext,
-                                             evaluate_operation, evidence_problems, prerequisite_closure)
+                                             evaluate_operation, evidence_problems, numerical_component,
+                                             prerequisite_closure, record_problems)
 from ..errors import ConfigError
 
 Status = Literal["CURRENT", "STALE", "UNKNOWN", "FAILED", "CONFLICT", "NOT PERFORMED"]
 
-LABELS = {"batching_numerics": "Batching validation", "pretrained_capture_parity": "Pretrained capture validation",
+LABELS = {"batching_numerics": "Batching validation", "multi_metric_criteria": "Multi-metric criteria approval",
+          "multi_metric_numerics": "Multi-metric qualification", "pretrained_capture_parity": "Pretrained capture validation",
           "storage_round_trip": "Target storage validation", "pilot_review": "Pilot review",
           "calibration_round": "Human annotation calibration", "development_benchmark": "Judge development benchmark",
           "acceptance_labels": "Independent acceptance labels", "acceptance_run": "Judge acceptance run",
@@ -52,8 +54,14 @@ FIELD_LABELS = {"config_sha256": "execution configuration", "model_id": "model",
                 "backend": "execution backend", "storage_backend": "storage backend", "judge_config":
                 "judge configuration", "annotation_policy": "annotation policy", "label_derivation": "label derivation",
                 "population": "evaluation or training population", "training_membership": "training membership",
+                "numerical_policy": "numerical policy", "reference_policy": "reference policy",
+                "measurement_procedure": "measurement procedure", "execution_environment": "execution environment",
+                "qualified_scope": "qualified batch and context scope",
                 "infrastructure_track": "infrastructure track", "provenance": "kind of evidence"}
-WHY = {"precision": "numerical results at one precision say nothing about another",
+WHY = {"numerical_policy": "the result was judged by other limits", "reference_policy": "the references were chosen "
+       "by another rule", "measurement_procedure": "the comparison was made another way", "execution_environment":
+       "nothing is carried over to other hardware or software", "qualified_scope": "other cells were not tested",
+       "precision": "numerical results at one precision say nothing about another",
        "backend": "another backend may batch and round differently",
        "capture_implementation": "the recorded comparison was made with other capture code",
        "prompt_template": "other prompts produce other generations and positions",
@@ -150,7 +158,7 @@ def _changes(op: str, req, ev: GateEvidence, ctx: OperationContext) -> list[Chan
 
 def assess_freshness(evidence: Sequence[GateEvidence], contexts: Mapping[str, OperationContext], *,
                      artifact_root: Optional[Path] = None, reconciliations: Sequence = (), trust=None,
-                     now=None) -> FreshnessReport:
+                     now=None, qualifications: Sequence = ()) -> FreshnessReport:
     """One finding per requirement or result that has evidence or belongs to a supplied context. The report of every
     passing record must be intact below ``artifact_root``; without that location nothing is ``CURRENT``."""
     findings = []
@@ -159,11 +167,12 @@ def assess_freshness(evidence: Sequence[GateEvidence], contexts: Mapping[str, Op
             raise ConfigError(f"the context of {op} is for {ctx.operation}")
         spec = OPERATION_GATES[op]
         rep = evaluate_operation(ctx, evidence, (), contexts, reconciliations=reconciliations, trust=trust, now=now,
-                                 artifact_root=artifact_root)
+                                 artifact_root=artifact_root, qualifications=qualifications)
+        version = numerical_component(ctx)
         conflicts = {c["requirement_id"]: c for c in rep.conflicts}
         settled = {f"{r['failed']}": r for r in rep.reconciled}
         for req in (*spec.requirements, *spec.results):
-            if req.kind == "authorization":
+            if req.kind == "authorization" or req.component not in (None, version):
                 continue
             is_result = req in spec.results
             mine = sorted((e for e in evidence if (e.operation, e.requirement_id) == (op, req.requirement_id)),
@@ -172,7 +181,9 @@ def assess_freshness(evidence: Sequence[GateEvidence], contexts: Mapping[str, Op
             base = dict(operation=op, requirement_id=req.requirement_id, title=name,
                         affected=_dependents(op, is_result), evidence_ids=[e.evidence_id for e in mine])
             ch = {e.evidence_id: _changes(op, req, e, ctx) for e in mine}
-            missing = {e.evidence_id: support_problems(e, artifact_root) for e in mine if e.status == "passed"}
+            missing = {e.evidence_id: record_problems(e, artifact_root, qualifications=qualifications,
+                                                      decisions=reconciliations, trust=trust, now=now)
+                       for e in mine if e.status == "passed"}
             good = [e for e in mine if e.status == "passed" and not ch[e.evidence_id] and not missing[e.evidence_id]]
             # as in the readiness evaluation: only a known difference makes a failure someone else's
             failed = [e for e in mine if e.status == "failed" and e.evidence_id not in settled

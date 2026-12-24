@@ -31,7 +31,8 @@ M3.1 corrections (D-194 to D-205):
 
 * **controlled execution** (D-200) - a :class:`DecodingSession` (and every ``run`` that continues it) executes only a model
   authorized by :func:`~.models.authorize_offline_model` (an unchanged random-weight fixture from
-  ``build_tiny_model``, CPU, within the offline bounds) and only within :data:`OFFLINE_WORKLOAD_LIMITS`; the check
+  ``build_tiny_model``, CPU, within the offline bounds) and only within :data:`OFFLINE_WORKLOAD_LIMITS`, or (TV-I2.2)
+  a model from verified files under its technical authority and envelope (:mod:`.authority`); the check
   happens before the first forward, so a direct session cannot bypass the executor's refusal;
 * **failure-aware observer lifecycle** (D-203) - each forward gets an identity (``session_id``, ``forward_index``) allocated
   before the observer is called and never reused; ``before_forward`` -> model forward -> ``after_forward``; any
@@ -72,6 +73,7 @@ from typing import Any, Iterable, Literal, Optional, Protocol, Sequence
 
 from ..contracts.common import SamplingParams
 from ..errors import ConfigError, SafetyGateError
+from .authority import VerifiedModel, authorize_model, workload_problems
 from .models import authorize_offline_model
 from .sampling import RowSampler
 
@@ -101,7 +103,10 @@ class SequenceRequest:
     sampling: SamplingParams             # max_new_tokens = this attempt's total cap
     standard_boundary: int               # generated tokens in the standard view (== cap unless extension assigned)
     seed: int
-    generation_kind: Literal["natural"] = "natural"
+    generation_kind: Literal["natural", "controlled"] = "natural"
+    # TV-I2.2: the ids of a controlled technical feed, one per assigned position. They are fixed before execution and
+    # selected INSTEAD of a sample; the model's logits stay what they are and the generator is never used.
+    controlled_ids: Optional[tuple[int, ...]] = None
 
     def __post_init__(self) -> None:
         ids = self.prompt_token_ids
@@ -109,6 +114,12 @@ class SequenceRequest:
             raise ConfigError(f"{self.sequence_id}: prompt_token_ids must be non-empty non-negative ints")
         if not 0 < self.standard_boundary <= self.sampling.max_new_tokens:
             raise ConfigError(f"{self.sequence_id}: the standard boundary must lie within the generation cap")
+        fed = self.controlled_ids
+        if (self.generation_kind == "controlled") != (fed is not None):
+            raise ConfigError(f"{self.sequence_id}: a controlled feed, and only that, names its ids")
+        if fed is not None and (len(fed) != self.sampling.max_new_tokens or any(type(t) is not int or t < 0
+                                                                                for t in fed)):
+            raise ConfigError(f"{self.sequence_id}: a controlled feed names one non-negative id per assigned position")
 
     @property
     def extension_assigned(self) -> bool:
@@ -160,6 +171,7 @@ class SequenceOutcome:
     emitted_before_failure: Optional[int] = None
     processed_before_failure: Optional[int] = None
     partial_generated_token_ids: list[int] = field(default_factory=list)
+    generation_kind: Literal["natural", "controlled"] = "natural"      # controlled: ids were fed, never sampled
 
     @property
     def emitted_generated_tokens(self) -> int:
@@ -378,9 +390,13 @@ class DecodingSession:
         ids = [r.sequence_id for r in requests]
         if len(set(ids)) != len(ids):
             raise ConfigError("sequence ids must be unique within a session")
-        self._fixture = authorize_offline_model(model)          # before anything touches the model
+        self._fixture = authorize_model(model)                  # before anything touches the model
         lim = OFFLINE_WORKLOAD_LIMITS
-        if len(requests) > lim["max_batch_rows"] or \
+        if isinstance(self._fixture, VerifiedModel):            # its own envelope, narrower under a test identity
+            problems = workload_problems(self._fixture, model, requests)
+            if problems:
+                raise SafetyGateError("workload beyond the technical envelope: " + "; ".join(problems))
+        elif len(requests) > lim["max_batch_rows"] or \
                 any(r.sampling.max_new_tokens > lim["max_new_tokens"] or
                     len(r.prompt_token_ids) > lim["max_prompt_tokens"] for r in requests):
             raise SafetyGateError(f"offline workload exceeds the current technical bounds {lim}")
@@ -394,6 +410,11 @@ class DecodingSession:
         self.eos = frozenset(int(t) for t in eos_token_ids)
         if not self.eos:
             raise ConfigError("an EOS token id is required")
+        vocabulary = getattr(model.config, "vocab_size", 0)
+        for r in requests:
+            if r.controlled_ids is not None and (self.eos & set(r.controlled_ids) or max(r.controlled_ids) >= vocabulary):
+                raise ConfigError(f"{r.sequence_id}: a controlled feed contains no end-of-sequence id and only ids of "
+                                  "the vocabulary")
         self.pad = int(pad_token_id)
         self.observer = observer or NullObserver()
         self.device = next(model.parameters()).device
@@ -439,7 +460,7 @@ class DecodingSession:
         continuation call is authorized again before its first forward and is refused after a failure."""
         if self.status != "open":
             raise SafetyGateError(f"session {self.session_id} is {self.status}; it cannot run or continue")
-        authorized = authorize_offline_model(self.model)
+        authorized = authorize_model(self.model)
         if authorized is not self._fixture:
             raise SafetyGateError("the session's model is no longer the authorized fixture")
         torch = self._torch
@@ -682,7 +703,8 @@ class DecodingSession:
     def _sample_and_update(self, logits) -> None:
         keep: list[int] = []
         for i, row in enumerate(self._live):
-            token = row.sampler.sample(logits[i])
+            fed = row.request.controlled_ids
+            token = row.sampler.sample(logits[i]) if fed is None else fed[len(row.tokens)]
             row.tokens.append(token)
             n, req = len(row.tokens), row.request
             if token in self.eos:
@@ -729,7 +751,7 @@ class DecodingSession:
             observation=self._observation(row, termination), failure_origin=origin,
             emitted_before_failure=len(row.tokens) if failed else None,
             processed_before_failure=row.processed if failed else None,
-            partial_generated_token_ids=list(row.tokens) if failed else [])
+            partial_generated_token_ids=list(row.tokens) if failed else [], generation_kind=req.generation_kind)
 
     def _compact(self, keep: list[int]) -> None:
         torch = self._torch

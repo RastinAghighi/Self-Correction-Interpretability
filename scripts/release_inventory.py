@@ -23,6 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FORMAT = "selfcorr-release-inventory/1"
+# an unrelated local file of the owner (TV-I2.3): dropped by name, before anything looks at it
+UNRELATED = frozenset({"tatus --short"})
 PACKAGES = ("numpy", "pydantic", "pytest", "pyyaml", "tokenizers", "torch", "transformers")
 
 
@@ -37,7 +39,7 @@ def digest(data: bytes) -> str:
 
 def working_tree(exclude=()) -> dict[str, str]:
     names = _git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
-    return {n: digest((ROOT / n).read_bytes()) for n in sorted(set(names)) if n and n not in exclude
+    return {n: digest((ROOT / n).read_bytes()) for n in sorted(set(names) - UNRELATED) if n and n not in exclude
             and (ROOT / n).is_file()}
 
 

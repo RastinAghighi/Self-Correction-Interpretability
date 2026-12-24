@@ -45,6 +45,7 @@ from ...contracts.capture import (CaptureManifest, LayerPositions, StoredEncodin
                                   forward_index_of_position)
 from ...contracts.common import RecordProvenance
 from ...contracts.positions import PositionSet
+from ...contracts.purpose import require_same_scope
 from ...contracts.reasoning_trace import reasoning_trace_id
 from ...errors import ConfigError
 from ...storage.ids import content_digest
@@ -673,6 +674,7 @@ class StorageBackedCaptureSink(BoundedCaptureSink):
     # -- trace-level finalization -------------------------------------------------------------------------------------
     def finalize_completed(self, manifest: CaptureManifest, manifest_sha256: str, provenance: RecordProvenance):
         """Publish the trace-level storage record of a completed generation (bound to its capture manifest)."""
+        require_same_scope(manifest, provenance, f"storing {manifest.capture_manifest_id}")
         captured = {c.layer: c.captured for c in manifest.layers}
         evidence = CaptureEvidenceRef(kind="capture_manifest", sha256=manifest_sha256,
                                       capture_status=manifest.capture_status)

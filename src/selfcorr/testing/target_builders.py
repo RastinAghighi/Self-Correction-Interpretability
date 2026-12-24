@@ -354,7 +354,8 @@ READINESS_BOUND = {"config_sha256": "c" * 64, "model_id": "deepseek_r1_distill_l
 # M8.1: component identities stated by default by both the evidence and the context of the fixtures
 READINESS_COMPONENTS = {k: f"fixture-{k}" for k in (
     "prompt_template", "capture_implementation", "precision", "backend", "storage_backend", "judge_config",
-    "annotation_policy", "label_derivation", "population", "training_membership")}
+    "annotation_policy", "label_derivation", "population", "training_membership", "numerical_policy", "reference_policy",
+    "measurement_procedure", "execution_environment", "qualified_scope")}
 
 
 def readiness_report(ev_or_data) -> str:
@@ -420,6 +421,8 @@ def readiness_evidence(op: str, req: str, kind: str, *, sci: bool = True, track:
             "implementation_version": READINESS_IMPL, "bound": dict(bound or READINESS_BOUND),
             "procedure": f"{req}-procedure", "evidence_date": date(2026, 12, 5),
             "provenance": scientific_provenance() if sci else provenance()}
+    if sci and req == "multi_metric_numerics":         # TV-I2.3: technical validation produces it, never as science
+        data["provenance"] = {**data["provenance"], "namespace": "technical"}
     data.update(kw)
     # M8.1 (D-348): the record states its components and names a real, digest-bound report (see write_reports)
     need = REQUIREMENT_DEPENDENCIES.get(req, ())

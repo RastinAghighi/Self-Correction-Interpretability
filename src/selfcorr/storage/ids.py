@@ -89,6 +89,8 @@ ID_PREFIXES: dict[str, str] = {
     "activation_subset": "asub",
     "missingness_report": "mrep",
     "human_workflow_plan": "hwplan",
+    # TV-I2.1 durable technical incidents
+    "technical_incident": "tinc",
     # M6.2 corrective additions
     "complete_trace_core": "ctcore",
     "controller_identity": "cctlid",

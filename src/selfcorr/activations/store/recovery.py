@@ -47,6 +47,7 @@ from ...contracts.activation_storage import (BlockCommitRecord, BlockLocator, Ca
 from ...contracts.capture import CaptureManifest, LayerPositions, forward_index_of_position
 from ...contracts.common import RecordProvenance
 from ...contracts.positions import PositionSet
+from ...contracts.purpose import require_same_scope
 from .artifact import blocks_from_journal, build_and_publish, reconcile_blocks
 from .backend import (ActivationStoreError, CorruptActivationData, LocalActivationStore, PublicationConflict,
                       file_sha256)
@@ -266,8 +267,10 @@ def republish_trace(store: LocalActivationStore, manifest: CaptureManifest, mani
     Idempotent: an existing record is returned unchanged (never rebuilt or overwritten). Captured coordinates without
     a durable block are attributed to ONE unclassified ``process_interrupted_before_commit`` failure detected at
     recovery (memory-only vectors are not recoverable)."""
+    require_same_scope(manifest, provenance, f"republishing {manifest.capture_manifest_id}")
     existing = store.read_record(manifest.capture_manifest_id)
     if existing is not None:
+        require_same_scope(existing[0], provenance, f"republishing {manifest.capture_manifest_id}")
         if existing[0].capture_evidence.sha256 != manifest_sha256:
             raise PublicationConflict(f"{manifest.capture_manifest_id}: a record bound to other capture evidence "
                                       "exists; preserved")

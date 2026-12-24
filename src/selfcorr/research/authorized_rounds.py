@@ -278,6 +278,8 @@ def run_authorized_round(ledger: ExecutionLedger, controller: RoundController, s
     replaces the measured free space of the activation store's volume (test seam)."""
     if not isinstance(batch, int) or isinstance(batch, bool) or batch < 1:
         raise ConfigError("the round batch size is an explicit positive integer")
+    if ledger.production_purpose != "scientific":
+        raise LedgerRefused("the accounting of a technical campaign never pays for a research round")
     _check_bound(controller, env, candidates, bound)
     check_collection_approval(ledger.plan, env, controller, candidates, bound)
     with ledger.working():

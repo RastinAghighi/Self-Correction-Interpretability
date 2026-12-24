@@ -10,12 +10,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, Optional
 
-from pydantic import Field, JsonValue, field_validator, model_validator
+from pydantic import Field, JsonValue, field_validator, model_serializer, model_validator
 
 from ..storage.ids import artifact_id, content_digest
 from .base import ContractModel, Record, register_record
 from .common import NonNegStrictInt, PosStrictInt, RecordProvenance, Sha256Hex
 from .positions import PositionSet
+from .purpose import ExecutionIdentity, check_execution_scope, omit_unset_execution
 
 RT = r"^rtrace_[0-9a-f]{24}$"
 
@@ -136,6 +137,9 @@ def eligibility_inputs(rec) -> dict:
         v = get(k)
         out[k] = v.isoformat() if isinstance(v, datetime) else v
     out["termination"] = get("termination_convention").model_dump(mode="json")
+    execution = rec.get("execution") if isinstance(rec, dict) else rec.execution
+    if execution is not None:                          # TV-I2.1; earlier ids are unchanged
+        out["execution"] = execution.model_dump(mode="json")
     return out
 
 
@@ -177,10 +181,14 @@ class TaskEligibilityRecord(Record):
     quota_class: Optional[str] = None
     requires_review: bool = False
     cells: list[TaskCell] = []
+    execution: Optional[ExecutionIdentity] = None       # TV-I2.1: of the trace's collection assignment
     provenance: RecordProvenance
+
+    _omit = model_serializer(mode="wrap")(omit_unset_execution)
 
     @model_validator(mode="after")
     def _check(self) -> "TaskEligibilityRecord":
+        check_execution_scope(self.execution, self.provenance)
         if self.eligibility_id != task_eligibility_id(self.trace_id, eligibility_inputs(self)):
             raise ValueError("eligibility_id is derived from every input it depends on")
         if self.scope in ("pending_annotation", "not_annotated", "not_eligible", "semantic_only",

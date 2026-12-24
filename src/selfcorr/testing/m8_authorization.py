@@ -21,13 +21,17 @@ LIMITS = dict(questions=100, generation_attempts=200, generated_tokens=100_000, 
 
 
 class DisposableSigner:
-    def __init__(self, root: Path, name: str = "test-owner"):
+    def __init__(self, root: Path, name: str = "test-owner", *, reopen: bool = False):
         self.dir, self.name = Path(root), name
         self.dir.mkdir(parents=True, exist_ok=True)
         self.key = self.dir / "key"
+        if not reopen:
+            self._generate()
+        self.public = " ".join((self.dir / "key.pub").read_text(encoding="utf-8").split()[:2])
+
+    def _generate(self) -> None:
         subprocess.run([str(ssh_keygen()), "-q", "-t", "ed25519", "-N", "", "-C", "disposable", "-f", str(self.key)],
                        check=True, capture_output=True, timeout=60)
-        self.public = " ".join((self.dir / "key.pub").read_text(encoding="utf-8").split()[:2])
 
     def _sign(self, text: str, namespace: str) -> str:
         r = subprocess.run([str(ssh_keygen()), "-Y", "sign", "-f", str(self.key), "-n", namespace],

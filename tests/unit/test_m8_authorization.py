@@ -119,6 +119,7 @@ def test_plans_leave_nothing_open(ctx):
         A.plan_for(tb.readiness_context("offline_infrastructure_tests"), purpose="scientific")
 
 
+@pytest.mark.usefixtures("derivable_qualification")                 # TV-I2.3: see test_m8_readiness.py
 def test_shared_evaluation_trusts_only_a_verified_production_approval(signers, trust, ctx, tmp_path, monkeypatch):
     owner = signers[0]
     c, ev = contexts(), everything()
@@ -179,6 +180,7 @@ def test_the_trust_identity_cannot_come_from_the_repository_or_be_ambiguous(sign
         T.load_synthetic_trust(owner.trust_directory(tmp_path / "p", purpose="production"))
 
 
+@pytest.mark.usefixtures("derivable_qualification")
 def test_only_the_owner_reconciles_a_failure_and_history_stays_visible(signers, trust):
     owner, other = signers
     op, rid = "offline_infrastructure_tests", "offline_suite"
@@ -201,7 +203,7 @@ def test_only_the_owner_reconciles_a_failure_and_history_stays_visible(signers, 
     assert not run([owner.decide(decision)]).ready
     A.revoke(trust.directory)
     # synthetic trust never settles scientific evidence
-    sop, srid = "execution_configuration_validation", "batching_numerics"
+    sop, srid = "execution_configuration_validation", "multi_metric_numerics"
     s_ok, s_bad = record(sop, req_of(sop, srid)), record(sop, req_of(sop, srid), status="failed")
     r = evaluate_operation(c[sop], [*everything(skip={(sop, srid)}), s_ok, s_bad], (), c, trust=trust, now=NOW,
                            reconciliations=[owner.decide(A.failure_decision(s_bad, s_ok))])

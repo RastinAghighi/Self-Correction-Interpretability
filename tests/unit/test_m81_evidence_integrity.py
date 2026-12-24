@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from selfcorr.contracts.operation_readiness import evaluate_operation
+from selfcorr.contracts.operation_readiness import POLICY_IDENTITIES, evaluate_operation
 from selfcorr.testing import m8_authorization as A
 from selfcorr.testing import target_builders as tb
 from selfcorr.validation.freshness import assess_freshness
 from tests.unit.test_m8_readiness import BOUND, contexts, everything, record, req_of
 
-RUN, RID, PILOT = "execution_configuration_validation", "batching_numerics", "pilot_2k"
+RUN, RID, PILOT = "execution_configuration_validation", "multi_metric_numerics", "pilot_2k"
+pytestmark = pytest.mark.usefixtures("derivable_qualification")     # TV-I2.3: see test_m8_readiness.py
 
 
 @pytest.fixture
@@ -145,11 +146,20 @@ def test_a_valid_owner_approval_never_replaces_unusable_evidence(world, tmp_path
 KEY = "activation_tolerance"
 
 
+def scalar(c):
+    """The validation context of the historical component: it names no policy identity."""
+    old = {k: v for k, v in c[RUN].dependencies.items() if k not in POLICY_IDENTITIES}
+    return {**c, RUN: c[RUN].model_copy(update={"dependencies": old})}
+
+
 @pytest.mark.parametrize("tolerance,result,run_ready,dependent", [
     (False, None, False, False), (True, None, True, False), (True, "failed", True, False), (True, "passed", True, True),
     ("changed", "passed", None, False)])
 def test_the_tolerance_is_established_before_the_validation(world, tolerance, result, run_ready, dependent):
+    """The historical scalar component keeps its rules (D-349), but since TV-I2.3 it establishes nothing for a dependent
+    operation; ``dependent`` is what the result alone would have allowed before."""
     root, _, c = world
+    RID, c = "batching_numerics", scalar(c)
     skip = {(RUN, RID), (RUN, "numerical_tolerance")}
     ev = everything(skip=skip)
     if tolerance:
@@ -163,14 +173,39 @@ def test_the_tolerance_is_established_before_the_validation(world, tolerance, re
     if run_ready is not None:
         assert r.ready is run_ready
     if tolerance is False:
-        assert any("tolerance" in b for b in r.blockers)
+        assert any("tolerance" in b or "criteria" in b for b in r.blockers)   # no criterion of either version
     if tolerance == "changed":                        # a historical pass under another tolerance is no result
         assert r.result_state != "passed" and not r.ready
-    assert ready(PILOT, ev, c, root).ready is dependent
+    pilot = ready(PILOT, ev, c, root)
+    assert (r.ready and r.result_state == "passed") is dependent
+    assert not pilot.ready
+    if tolerance is not False:                         # a context without any criterion is about the current version
+        assert any("no multi-metric qualification" in b for b in pilot.blockers)
+
+
+@pytest.mark.parametrize("criteria,result,run_ready,dependent", [
+    (False, None, False, False), (True, None, True, False), (True, "failed", True, False), (True, "passed", True, True),
+    ("changed", "passed", False, False)])
+def test_multi_metric_criteria_are_established_before_the_validation(world, criteria, result, run_ready, dependent):
+    """The same rule for criteria that are identities (TV-I2.3): policies instead of a number."""
+    root, _, c = world
+    ev = everything(skip={(RUN, RID), (RUN, "multi_metric_criteria")})
+    if criteria:
+        ev.append(record(RUN, req_of(RUN, "multi_metric_criteria")))
+    if result:
+        ev.append(record(RUN, req_of(RUN, RID), status=result))
+    if criteria == "changed":
+        c = {**c, RUN: c[RUN].model_copy(update={"dependencies": {**c[RUN].dependencies, "numerical_policy": "another"}})}
+    tb.write_reports(root, ev)
+    r = ready(RUN, ev, c, root)
+    assert r.ready is run_ready and ready(PILOT, ev, c, root).ready is dependent
+    if criteria == "changed":
+        assert r.result_state != "passed"
 
 
 def test_contradictory_or_misbound_tolerance_approvals_block(world):
     root, _, c = world
+    RID, c = "batching_numerics", scalar(c)
     base = everything(skip={(RUN, RID), (RUN, "numerical_tolerance")})
     req = req_of(RUN, "numerical_tolerance")
     good = record(RUN, req)
