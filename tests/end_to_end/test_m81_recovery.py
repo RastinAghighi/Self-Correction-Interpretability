@@ -8,6 +8,9 @@ from datetime import timedelta
 
 import pytest
 
+pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
+
 from selfcorr.authorization.ledger import LedgerRefused
 from selfcorr.authorization.verify import AuthorizationRefused
 from selfcorr.testing import m8_authorization as A

@@ -32,7 +32,7 @@ SYN = ExecutionIdentity(purpose="synthetic_test", input_origin="natural_sampled"
 
 
 @pytest.fixture(scope="module")
-def chains(tmp_path_factory):
+def chains(needs_models, tmp_path_factory):
     root = tmp_path_factory.mktemp("chains")
     return {"legacy": X.chain(root / "a", None), "synthetic": X.chain(root / "b", "synthetic_test"),
             "technical": X.chain(root / "c", "technical_validation"),

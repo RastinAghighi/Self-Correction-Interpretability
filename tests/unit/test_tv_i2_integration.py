@@ -7,6 +7,10 @@ import dataclasses
 from types import SimpleNamespace
 
 import pytest
+
+pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
+
 from pydantic import ValidationError
 
 from selfcorr.annotation.pipeline import AnnotationContext

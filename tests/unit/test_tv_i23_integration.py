@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import pytest
 
+pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
+
 from selfcorr.authorization.ledger import LedgerRefused
 from selfcorr.errors import SafetyGateError
 from selfcorr.testing import tv_qualification_world as M

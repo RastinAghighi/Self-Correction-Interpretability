@@ -6,10 +6,13 @@ involved."""
 from __future__ import annotations
 
 import dataclasses
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.contracts.intervention import InterventionCaptureContext, InterventionOperation, intervention_context_id
 from selfcorr.contracts.positions import PositionSet
@@ -23,13 +26,15 @@ from selfcorr.downstream.retrieval import ActivationRetriever, StrictRetrievalRe
 from selfcorr.errors import SafetyGateError
 from selfcorr.generation.models import tiny_tokenizer
 from selfcorr.research.reservoir import build_complete_trace_core, build_reservoir, frame_item
-from selfcorr.testing import m7_fixtures as m7
 
-PROV = m7.PROV
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing import m7_fixtures as m7
+
+    PROV = m7.PROV
 
 
 @pytest.fixture(scope="module")
-def world(tmp_path_factory):
+def world(needs_models, tmp_path_factory):
     return m7.real_world(tmp_path_factory.mktemp("m7cons"), tiny_tokenizer(), intervals={1: 3})
 
 
@@ -370,6 +375,7 @@ def test_generation_and_retrieval_counters_from_real_records(world, train):
 
 
 # ===================================================================================== readiness
+@pytest.mark.usefixtures("needs_numpy")
 def test_scientific_operations_and_non_synthetic_inputs_are_refused():
     for op in R.M7_REFUSED_SCIENTIFIC:
         with pytest.raises(R.M7Refused, match="scientific operation refused"):

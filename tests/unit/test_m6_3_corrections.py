@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
@@ -28,9 +29,11 @@ from selfcorr.research.reservoir import build_complete_trace_core, build_reservo
 from selfcorr.research.rounds import RoundController
 from selfcorr.research.unresolved import (ReviewLog, _rid, open_review, reconcile_review_protection,
                                           resolve_review, review_reference)
-from selfcorr.testing import m6_fixtures as mf
 from selfcorr.testing.annotation_fixtures import MOCK_CORRECT, judge_json, run_config
 from tests.unit.test_m6_2_corrections import tok, world  # noqa: F401  (shared module fixtures)
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing import m6_fixtures as mf
 
 T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 

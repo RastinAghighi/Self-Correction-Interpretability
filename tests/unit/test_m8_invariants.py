@@ -9,9 +9,12 @@ from __future__ import annotations
 import math
 import random
 from datetime import timedelta
+from importlib.util import find_spec
 
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.downstream import contrastive as K
 from selfcorr.downstream import coordinates as C
@@ -22,9 +25,12 @@ from selfcorr.downstream import streaming as S
 from selfcorr.downstream import weighting as W
 from selfcorr.downstream.observations import dataset_view, view_observations
 from selfcorr.errors import SafetyGateError
-from selfcorr.testing import m7_fixtures as m7
 
-PROV = m7.PROV
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing import m7_fixtures as m7
+
+    PROV = m7.PROV
+
 TRACES = {"A": [(0, 1), (3, 0)], "B": [(0, 0), (1, 0), (2, 1), (7, 1), (9, 0)], "C": [(4, 1)]}
 VALUES = {("A", 0): (1.0, 5.0, 2.0), ("A", 3): (3.0, 5.0, 4.0), ("B", 0): (-2.0, 5.0, 0.5), ("B", 1): (0.0, 5.0, 8.0),
           ("B", 2): (4.0, 5.0, -1.0), ("B", 7): (6.0, 5.0, 3.0), ("B", 9): (2.0, 5.0, 1.0), ("C", 4): (10.0, 5.0, 6.0)}
@@ -34,7 +40,7 @@ def tid(n):
     return "rtrace_" + m7._hex(n)
 
 
-NAME = {tid(n): n for n in TRACES}
+NAME = {tid(n): n for n in TRACES} if find_spec("numpy") else {}
 
 
 def world(traces=TRACES, *, role="training", kind="trace_balanced_training", tag="m8", dtype="float32"):
@@ -57,6 +63,7 @@ def stream(v, obs, ret, size=3):
 
 
 # ------------------------------------------------------------------------------------------------ D4.4 weights
+@pytest.mark.usefixtures("needs_numpy")
 def test_each_trace_contributes_one_whatever_its_length_and_filtering_recounts():
     obs, rep, _ = world()
     t = table(view_of(obs, rep), obs)
@@ -78,6 +85,7 @@ def _auroc(rows):
     return num / math.fsum(p[2] * n[2] for p in pos for n in neg)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_trace_and_position_balanced_metrics_differ_exactly_as_defined():
     obs, rep, _ = world(role="development_validation", kind="development_validation", tag="ev")
     score = {("A", 0): .9, ("A", 3): .2, ("B", 0): .5, ("B", 1): .8, ("B", 2): .4, ("B", 7): .5, ("B", 9): .1,
@@ -109,6 +117,7 @@ def _moments():
 SAFE = N.SafeguardPolicy(absolute_floor=1e-6, relative_floor=1e-9)
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
 @pytest.mark.parametrize("size", [1, 3, 8])
 def test_normalization_statistics_are_trace_weighted_and_batching_free(dtype, size):
@@ -125,6 +134,7 @@ def test_normalization_statistics_are_trace_weighted_and_batching_free(dtype, si
     assert z[2] == pytest.approx((1.0 - mean[2]) / math.sqrt(var[2])) and z[1] == 0.0
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_only_the_training_population_can_be_fitted():
     for role, kind in (("development_validation", "development_validation"),
                        ("natural_final_evaluation", "natural_final_evaluation"),
@@ -138,6 +148,7 @@ def test_only_the_training_population_can_be_fitted():
             K.build_contrastive_population(v, obs, provenance=PROV)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_scores_displacements_and_controls_in_original_coordinates():
     obs, rep, ret = world()
     v = view_of(obs, rep)
@@ -169,6 +180,7 @@ def test_scores_displacements_and_controls_in_original_coordinates():
     assert ab == pytest.approx([a - k * c for a, c in zip(x, dx.vector)])
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_contrastive_direction_is_positive_minus_negative_with_equal_traces():
     obs, rep, ret = world()
     v = view_of(obs, rep)

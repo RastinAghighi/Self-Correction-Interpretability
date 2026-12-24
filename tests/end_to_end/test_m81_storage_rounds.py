@@ -10,6 +10,9 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
+
 import selfcorr
 from selfcorr.activations.store.encoding import encoded_size_bound
 from selfcorr.authorization.ledger import LedgerRefused

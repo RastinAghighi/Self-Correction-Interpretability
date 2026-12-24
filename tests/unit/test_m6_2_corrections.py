@@ -6,11 +6,11 @@ integration tests A-F with real capture, storage, ledger and history are in
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
 
-import selfcorr.testing.generation_fixtures as gf
 from selfcorr.annotation.causal_boundaries import causal_boundary_anchor_set
 from selfcorr.annotation.judges import BackendReply, ScriptedJudgeBackend
 from selfcorr.annotation.labels import load_label_config
@@ -24,8 +24,11 @@ from selfcorr.generation.models import tiny_tokenizer
 from selfcorr.generation.natural import run_collection
 from selfcorr.research.eligibility import task_eligibility
 from selfcorr.research.rounds import RoundController, measure_adequacy
-from selfcorr.testing import m6_fixtures as mf
 from selfcorr.testing.annotation_fixtures import MOCK_CORRECT, judge_json, run_config
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    import selfcorr.testing.generation_fixtures as gf
+    from selfcorr.testing import m6_fixtures as mf
 
 T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 LAYERS = [0, 2]
@@ -37,7 +40,7 @@ CFG = {"derivation_version": "probe-label-derivation-v2", "anchors": {"kind": "s
 
 
 @pytest.fixture(scope="module")
-def tok():
+def tok(needs_models):
     return tiny_tokenizer()
 
 
@@ -883,6 +886,7 @@ def test_r9_admission_frame_binds_natural_provenance(cw, tok):
 # ============================================================================================ R10 missingness
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_r10_identity_conflicts_and_accepted_without_trace_are_refused():
     from selfcorr.research.missingness import MissingnessCounter
     m = MissingnessCounter()

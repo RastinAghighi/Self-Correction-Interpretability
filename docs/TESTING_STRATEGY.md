@@ -71,6 +71,15 @@ huggingface_hub tests (CI `test` job); the CI `data-extras` job installs `.[test
 Linux, where Reasoning Gym's `pycosat` builds). Inaccessible resources are reported as `BLOCKED` skips, never as
 passes. Routine CI never needs Hugging Face availability or credentials.
 
+### Tests and optional packages (TV-1-P1.1)
+
+The CI jobs `test` and `data-extras` run the whole suite without PyTorch and Transformers, `test` also without numpy.
+
+* A module that needs a package throughout skips itself with `pytest.importorskip` above its project imports.
+* A module that also holds lighter tests imports the package under `if find_spec("...")`, and each test or fixture that
+  uses it asks for `needs_numpy`, `needs_torch` or `needs_models` (`tests/conftest.py`). The other tests keep running.
+* Only an absent package is a reason to skip. `test_an_installed_optional_package_is_importable` fails for a broken one.
+
 ## Execution status
 
 Stage 1 wrote the suite without executing it. Stage 1B executed it on Python 3.12.10 (Windows 11): initially 305

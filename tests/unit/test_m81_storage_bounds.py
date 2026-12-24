@@ -25,6 +25,8 @@ def noise(n):
 
 @pytest.mark.parametrize("codec", [None, *CODECS])
 def test_no_codec_exceeds_its_block_bound(codec):
+    if codec and codec.startswith("shuffle"):
+        pytest.importorskip("numpy", reason="byte shuffling needs numpy")
     enc = native_encoding("float16", codec=codec)
     for n in SIZES:
         n -= n % 2

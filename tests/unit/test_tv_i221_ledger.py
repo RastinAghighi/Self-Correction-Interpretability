@@ -6,6 +6,7 @@ import json
 import pytest
 
 pytest.importorskip("torch")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
 
 from selfcorr.storage.ids import content_digest  # noqa: E402
 from selfcorr.testing import tv_execution_world as W  # noqa: E402

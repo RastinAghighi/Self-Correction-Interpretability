@@ -71,6 +71,7 @@ def _submit_all(w, jobs):
 
 # -- B: group limits ------------------------------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("sizes,logical,expect", [
     ([8, 8, 8, 8], 4096, [4]),                       # exact boundary: 4 x 1 KiB == 4 KiB
     ([8, 8, 8, 8], 4095, [3, 1]),                    # one-byte overshoot is never admitted
@@ -87,6 +88,7 @@ def test_nonuniform_blocks_never_exceed_the_logical_bound(tmp_path, sizes, logic
     assert [len(g.records) for g in gs] == expect and all(j.status == "durable" for j in jobs)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_block_count_bound(tmp_path):
     store = new_store(tmp_path / "st")
     jobs, pool, _ = verified_jobs(10, rows=1)
@@ -96,6 +98,7 @@ def test_block_count_bound(tmp_path):
     assert w.sync_stats["flush_reasons"]["group_blocks"] == 3
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("codec,kind", [("zlib:6", "repeated"), ("zlib:6", "random_bits"), ("lzma:6", "random_bits")])
 def test_logical_and_physical_bounds_are_independent(tmp_path, codec, kind):
     """Compression shrinks physical bytes (the logical bound binds); incompressible data plus codec headers EXPANDS
@@ -117,6 +120,7 @@ def test_logical_and_physical_bounds_are_independent(tmp_path, codec, kind):
     assert any(r.startswith("admission_") or r.startswith("group_") for r in reasons)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_physical_bound_tighter_than_logical_is_admitted_on_physical_size(tmp_path):
     store = new_store(tmp_path / "st")
     jobs, pool, _ = verified_jobs(8, kind="random_bits")
@@ -127,6 +131,7 @@ def test_physical_bound_tighter_than_logical_is_admitted_on_physical_size(tmp_pa
     assert "admission_physical_bytes" in w.sync_stats["flush_reasons"]
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("sync_mode,bound", [(C, "group_logical"), (C, "group_physical"), (C, "shard"),
                                              ("per_block", "shard")])
 def test_oversized_single_block_is_rejected_explicitly(tmp_path, bound, sync_mode):
@@ -150,6 +155,7 @@ def test_oversized_single_block_is_rejected_explicitly(tmp_path, bound, sync_mod
     assert all(store.shard_manifest(s).size_bytes == 1024 for s in store.published_shards())
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_shard_boundary_closes_the_group_and_no_shard_is_exceeded(tmp_path):
     store = new_store(tmp_path / "st")
     jobs, pool, _ = verified_jobs(9)
@@ -161,6 +167,7 @@ def test_shard_boundary_closes_the_group_and_no_shard_is_exceeded(tmp_path):
     assert w.sync_stats["flush_reasons"].get("shard_boundary", 0) >= 2
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("mode", ["sync", "async"])
 def test_buffer_pressure_closes_groups_without_deadlock(tmp_path, mode):
     store = new_store(tmp_path / "st")
@@ -178,6 +185,7 @@ def test_buffer_pressure_closes_groups_without_deadlock(tmp_path, mode):
     assert w.sync_stats["flush_reasons"].get("buffer_pool_pressure", 0) >= 1
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_age_trigger_flushes_a_low_volume_group_in_sync_mode(tmp_path):
     store = new_store(tmp_path / "st")
     jobs, pool, _ = verified_jobs(1)
@@ -194,6 +202,7 @@ def test_age_trigger_flushes_a_low_volume_group_in_sync_mode(tmp_path):
     w.close()
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_age_trigger_flushes_without_a_further_block_in_async_mode(tmp_path):
     store = new_store(tmp_path / "st")
     jobs, pool, _ = verified_jobs(1)
@@ -209,6 +218,7 @@ def test_age_trigger_flushes_without_a_further_block_in_async_mode(tmp_path):
 
 # -- C: ownership and concurrency -------------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_torch")
 def test_shutdown_commits_an_open_group_also_on_cancel(tmp_path):
     for cancel in (False, True):
         store = new_store(tmp_path / f"st{cancel}")
@@ -223,6 +233,7 @@ def test_shutdown_commits_an_open_group_also_on_cancel(tmp_path):
         assert all(j.status == "durable" for j in jobs) and len(store.published_shards()) == 1
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_no_session_completion_while_a_group_is_committing(tmp_path):
     gate, entered = threading.Event(), threading.Event()
 
@@ -244,6 +255,7 @@ def test_no_session_completion_while_a_group_is_committing(tmp_path):
     w.close()
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("mode", ["sync", "async"])
 def test_permanent_failure_with_an_open_group_unblocks_the_producer(tmp_path, mode):
     def disk_full(**_):
@@ -324,6 +336,7 @@ def test_rows_per_block_never_exceed_group_or_shard_bounds():
     assert CaptureStorageConfig().rows_per_block(1024) == 64             # M5 default unchanged
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_exposure_is_accounted_per_category_without_double_counting(tmp_path):
     store = new_store(tmp_path / "st")
     jobs, pool, _ = verified_jobs(3)

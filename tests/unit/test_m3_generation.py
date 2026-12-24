@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+from importlib.util import find_spec
 import pytest
-import torch
 from pydantic import ValidationError
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.contracts.collection import (CollectionAssignment, GenerationPolicyRef, TechnicalFailure,
                                            check_protocol_release_binding, generation_attempt_id)
@@ -28,10 +31,13 @@ from selfcorr.generation.natural import (NaturalCollectionStore, StoreIntegrityE
 from selfcorr.generation.readiness import (M3_REFUSED_SCIENTIFIC, readiness_overview,
                                            require_generation_operation)
 from selfcorr.generation.sampling import RowSampler, SeedPolicy, build_warpers
-from selfcorr.testing import generation_fixtures as gf
 from selfcorr.testing import target_builders as tb
 
-PROV = RecordProvenance(**gf.PROV)
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing import generation_fixtures as gf
+
+    PROV = RecordProvenance(**gf.PROV)
+
 S = SamplingParams(temperature=0.6, top_p=0.95, top_k=0, max_new_tokens=24)
 
 
@@ -44,7 +50,7 @@ def pool(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def tiny():
+def tiny(needs_models):
     from selfcorr.config.registry import Registry
     from selfcorr.generation.models import build_tiny_model, tiny_tokenizer
 
@@ -82,6 +88,7 @@ def _scripted_env(pool, proto, tok, **kw):
 # ============================================================================== M3.1 assignments
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_assignments_come_from_the_validated_pool_one_per_question(pool):
     proto = gf.test_protocol(pool)
     asg = build_assignments(pool, proto, PROV)
@@ -111,6 +118,7 @@ def test_assignments_come_from_the_validated_pool_one_per_question(pool):
     check_protocol_release_binding(asg)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_assignments_refuse_other_releases_and_incompatible_inputs(pool, tmp_path):
     proto = gf.test_protocol(pool)
     other = proto.model_copy(update={"dedup_release_id": "drel_" + "1" * 24})
@@ -136,6 +144,7 @@ def test_assignments_refuse_other_releases_and_incompatible_inputs(pool, tmp_pat
         build_assignments(pool, proto, sci)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_new_contract_fields_keep_existing_identities_and_validate(pool):
     from selfcorr.contracts.collection import collection_assignment_id
 
@@ -207,6 +216,7 @@ def test_seed_policy_is_versioned_stable_and_outcome_blind():
     assert int(other.stdout.strip()) == s1
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_row_sampler_reuses_transformers_warpers_in_generate_order():
     names = [type(w).__name__ for w in build_warpers(S)]
     assert names == ["TemperatureLogitsWarper", "TopPLogitsWarper"]       # top-k 0 and min-p disabled
@@ -635,6 +645,7 @@ def test_m3_refuses_every_scientific_generation_operation():
 # ============================================================================== CLI
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_cli_collect_and_readiness(tmp_path, capsys):
     from selfcorr.cli import main
 

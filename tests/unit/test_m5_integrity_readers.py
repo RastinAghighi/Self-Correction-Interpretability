@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
 
 from selfcorr.activations.store import CorruptActivationData, PublicationConflict
 from selfcorr.activations.store.artifact import load_block, reconcile_blocks

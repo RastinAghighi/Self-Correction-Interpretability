@@ -28,7 +28,7 @@ USED = Amounts(generated_tokens=20, storage_bytes=1000, gpu_seconds=5, external_
 
 
 @pytest.fixture(scope="module")
-def base(tmp_path_factory):
+def base(needs_models, tmp_path_factory):
     return W.SyntheticCampaign(tmp_path_factory.mktemp("campaign"), dtype="float32")
 
 

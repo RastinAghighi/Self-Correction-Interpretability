@@ -14,6 +14,9 @@ import sys
 
 import pytest
 
+pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
+
 from selfcorr.contracts.collection import CollectionAssignment, collection_assignment_id
 from selfcorr.contracts.common import RecordProvenance
 from selfcorr.generation.assignments import build_assignments

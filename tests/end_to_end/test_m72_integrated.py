@@ -16,7 +16,10 @@ import weakref
 from pathlib import Path
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
+
 from pydantic import ValidationError
 
 from selfcorr.activations.store.reader import ActivationReader

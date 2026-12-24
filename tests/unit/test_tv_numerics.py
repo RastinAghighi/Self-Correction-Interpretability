@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import math
+from importlib.util import find_spec
 
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
+
+    F64 = torch.float64
 
 from selfcorr.validation.technical import numerics as N
 
-F64 = torch.float64
 INF, NAN = float("inf"), float("nan")
 LIMIT_VALUES = [("relative_l2", 0.005, 0.02), ("normalized_peak", 0.10, 0.50), ("raw_tv", 0.005, 0.02),
                 ("transformed_tv", 0.01, 0.03)]
@@ -30,6 +34,7 @@ def test_cosine_limits_at_and_on_both_sides():
             z(math.nextafter(f, 0)), z(-1.0)] == ["green"] * 3 + ["investigate"] * 3 + ["fail"] * 2
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_metrics_by_hand_and_independent_gates():
     x, y = torch.tensor([3.0, 4.0], dtype=F64), torch.tensor([3.0, 4.5], dtype=F64)
     c = N.compare_activation(x, y)
@@ -46,6 +51,7 @@ def test_metrics_by_hand_and_independent_gates():
     assert c.zone == "investigate" and c.reasons == ["normalized_peak 0.2: investigate"]
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_comparison_in_fp64_keeps_native_bits_apart():
     x = torch.tensor([1.0, 2.0], dtype=torch.bfloat16)
     assert N.compare_activation(x, x).zone == "green"
@@ -56,6 +62,7 @@ def test_comparison_in_fp64_keeps_native_bits_apart():
     assert N.exact_problem(torch.tensor([NAN]), torch.tensor([NAN])) is None
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("x, y, zone, why", [
     ([0.0, 0.0], [0.0, 0.0], "undefined", "zero reference and zero candidate"),
     ([0.0, 0.0], [1e-30, 0.0], "undefined", "zero reference"),
@@ -67,6 +74,7 @@ def test_degenerate_inputs_are_never_a_pass(x, y, zone, why):
     assert c.zone == zone and why in " ".join(c.reasons)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_a_zero_candidate_has_no_cosine_and_small_references_stay_visible():
     c = N.compare_activation(torch.ones(2), torch.zeros(2))
     assert c.cosine is None and "cosine undefined" in " ".join(c.reasons) and c.relative_l2 == 1.0
@@ -80,6 +88,7 @@ def _logits(p):
     return torch.log(torch.tensor(p, dtype=F64))
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_distribution_metrics_by_hand():
     d = N.compare_distribution(_logits([0.5, 0.25, 0.25]), _logits([0.25, 0.5, 0.25]), kind="raw")
     assert d.total_variation == pytest.approx(0.25) and d.zone == "fail"
@@ -94,6 +103,7 @@ def test_distribution_metrics_by_hand():
     assert apart == pytest.approx(1.0)                 # disjoint supports: one bit, no infinity from zero mass
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_masking_is_not_corruption_and_different_supports_are_compared_over_the_full_vocabulary():
     x, y = _logits([0.5, 0.49, 0.01]), _logits([0.5, 0.49, 0.01])
     x[2] = -INF

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from importlib.util import find_spec
 
 import pytest
 
@@ -30,8 +31,10 @@ from selfcorr.roles.assignment import (AllocationRequest, LifecycleEvidence, Rol
                                        write_lifecycle_index)
 from selfcorr.testing import target_builders as tb
 from selfcorr.testing.builders import SYNTHETIC_REVISION, provenance, scientific_provenance
-from selfcorr.testing.pool_fixtures import (UNCERTAIN, item, leak, partition, pool_config_for_test,
-                                            roles_config_for_test)
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing.pool_fixtures import (UNCERTAIN, item, leak, partition, pool_config_for_test,
+                                                roles_config_for_test)
 
 PROV = provenance()
 VER = VerificationEvidence(method="equivalence_judge", verifier_id="scripted", config_sha256="c" * 64)
@@ -91,6 +94,7 @@ SIZES = dict(natural_final_evaluation=2, balanced_final_evaluation=2, natural_ca
 # -- allocation -----------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_outcome_blind_deterministic_group_level_allocation():
     bundle, named = _bundle()
     r1 = allocate_roles(bundle, _request(**SIZES), lifecycle=_lifecycle(), provenance=PROV)
@@ -115,6 +119,7 @@ def test_outcome_blind_deterministic_group_level_allocation():
     assert other.manifest.policy.seed == 12 and other.manifest.manifest_id != m.manifest_id
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_infeasible_sizes_are_reported_never_met_by_splitting():
     bundle, named = _bundle()
     # 3 training questions requested: the 2-question leakage group fits only if capacity remains; nothing is split
@@ -127,6 +132,7 @@ def test_infeasible_sizes_are_reported_never_met_by_splitting():
             next(g for g in bundle.groups if g.leakage_group_id == a.leakage_group_id).members)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_training_and_natural_reservoir_overlap_or_stay_separate():
     bundle, _ = _bundle()
     overlap = allocate_roles(bundle, _request(training=6, natural_training_reservoir=3), lifecycle=_lifecycle(),
@@ -140,6 +146,7 @@ def test_training_and_natural_reservoir_overlap_or_stay_separate():
     assert separate.report["achieved"]["natural_training_reservoir"] == 3
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_pending_groups_are_excluded_from_every_research_role():
     bundle, named = _bundle(pending=True)
     res = allocate_roles(bundle, _request(training=20), lifecycle=_lifecycle(), provenance=PROV)
@@ -163,6 +170,7 @@ def _rebuild(manifest, assignments, *, version, previous):
     return RoleAssignmentManifest.model_validate(data)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_frozen_final_evaluation_survives_later_versions():
     bundle, _ = _bundle()
     v1 = allocate_roles(bundle, _request(**SIZES), lifecycle=_lifecycle(), provenance=PROV).manifest
@@ -185,6 +193,7 @@ def test_frozen_final_evaluation_survives_later_versions():
 # -- lifecycle compatibility (D-161) -------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_lifecycle_restrictions_apply_to_whole_leakage_groups():
     bundle, named = _bundle()
     l1 = named["Leak family, part one?"]
@@ -212,6 +221,7 @@ def test_lifecycle_restrictions_apply_to_whole_leakage_groups():
         validate_role_assignment(attempt, bundle, lc)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_missing_or_omitted_lifecycle_evidence_never_establishes_compatibility():
     bundle, named = _bundle()
     s0 = named["Singleton problem number 0?"]
@@ -234,6 +244,7 @@ def test_missing_or_omitted_lifecycle_evidence_never_establishes_compatibility()
         allocate_roles(bundle, _request(training=5), lifecycle=_lifecycle([]), provenance=PROV, previous=v1)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_undecided_lifecycle_combinations_stay_blocked():
     bundle, named = _bundle()
     s0 = named["Singleton problem number 0?"]
@@ -252,6 +263,7 @@ def test_undecided_lifecycle_combinations_stay_blocked():
 # -- evaluation designs (D-162) ---------------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_independent_and_nested_evaluation_designs_remain_representable():
     bundle, _ = _bundle()
     m = allocate_roles(bundle, _request(natural_final_evaluation=3, balanced_final_evaluation=3),
@@ -277,6 +289,7 @@ def test_independent_and_nested_evaluation_designs_remain_representable():
 # -- runtime boundary and CLI ------------------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_runtime_boundary_rejects_invalid_manifests(tmp_path):
     bundle, named = _bundle()
     res = allocate_roles(bundle, _request(training=6), lifecycle=_lifecycle(), provenance=PROV)
@@ -300,6 +313,7 @@ def test_runtime_boundary_rejects_invalid_manifests(tmp_path):
         validate_role_assignment(_rebuild(res.manifest, partial, version=1, previous=None), bundle, _lifecycle())
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_assign_roles_cli_refuses_drafts_and_scientific_releases(tmp_path, registry, capsys):
     bundle, _ = _bundle()
     rel = publish_release(bundle, tmp_path / "rel")
@@ -439,6 +453,7 @@ def test_dedup_gates_have_no_circular_or_unrelated_prerequisites():
     assert "global_dedup_execution" in prerequisite_closure("global_dedup_release")
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_readiness_cli_reports_every_dedup_operation(capsys):
     assert main(["dedup", "readiness", "--json"]) == 0
     ops = json.loads(capsys.readouterr().out)["operations"]
@@ -476,6 +491,7 @@ def test_inventory_covers_candidates_protected_and_annotation_resources(registry
     assert json.loads(capsys.readouterr().out)["inventory_sha256"] == rep["inventory_sha256"]
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_admission_is_explicit_and_validated(registry):
     from selfcorr.config.target_schema import MasterPoolConfig
 
@@ -501,6 +517,7 @@ def test_admission_is_explicit_and_validated(registry):
 # -- legacy retirement ------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_legacy_outputs_never_satisfy_revised_requirements(tmp_path, registry):
     from selfcorr.testing.pool_fixtures import historical_cleaned_run
 
@@ -519,6 +536,7 @@ def test_legacy_outputs_never_satisfy_revised_requirements(tmp_path, registry):
     assert not rep.ready and any("legacy slot architecture" in b for b in rep.blockers)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_released_questions_carry_no_ownership_or_split():
     bundle, _ = _bundle()
     dumped = json.dumps([q.model_dump(mode="json") for q in bundle.questions])

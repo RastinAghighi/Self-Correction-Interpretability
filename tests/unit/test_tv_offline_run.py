@@ -31,12 +31,12 @@ SUBJECT_OPERATIONS = ("bounded_pretrained_generation_validation", "bounded_pretr
 
 
 @pytest.fixture(scope="module")
-def run(tmp_path_factory):
+def run(needs_models, tmp_path_factory):
     return T.mini_run(tmp_path_factory.mktemp("tv") / "store")
 
 
 @pytest.fixture(scope="module")
-def cli(tmp_path_factory):
+def cli(needs_models, tmp_path_factory):
     """The documented entry point, once, in its own process with a hostile environment."""
     out = tmp_path_factory.mktemp("tv-cli") / "out"
     env = {k: v for k, v in os.environ.items() if k not in guards.OFFLINE_ENV}
@@ -66,6 +66,7 @@ def test_the_mini_run_verifies_every_coordinate(run):
     assert shards and shards < blocks
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_native_bf16_bits_survive_capture_storage_and_read_back(tmp_path):
     import torch
 
@@ -172,6 +173,7 @@ def test_the_entry_point_refuses_the_repository_and_existing_output(cli, capsys)
     assert not (REPO_ROOT / "tv_out").exists()
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_isolation_fails_closed(monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     T.require_isolation()

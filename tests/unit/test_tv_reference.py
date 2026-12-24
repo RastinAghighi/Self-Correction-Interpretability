@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
+
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.errors import SafetyGateError
 from selfcorr.testing.capture_fixtures import requests, run_session, tiny
@@ -48,6 +52,7 @@ def test_oracle_boundaries():
     assert R.termination_problems(facts(([1], [])), [EOS])
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_identical_prompts_keep_their_own_identity():
     model, tok = tiny()
     reqs = requests([[5, 6, 7]] * 3, cap=4)
@@ -61,6 +66,7 @@ def test_identical_prompts_keep_their_own_identity():
     assert not any(b._forward_hooks for b in model.model.layers) and not model._forward_pre_hooks
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_hidden_states_never_replace_the_raw_last_block(monkeypatch):
     model, _ = tiny()
     assert R.hidden_state_problems(model, [5, 6, 7, 8]) == []
@@ -68,6 +74,7 @@ def test_hidden_states_never_replace_the_raw_last_block(monkeypatch):
     assert any("equals raw block 3" in p for p in R.hidden_state_problems(model, [5, 6, 7, 8]))
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_references_run_on_offline_fixtures_only():
     model, _ = tiny()
     model.config._name_or_path = "some/pretrained-model"
@@ -93,6 +100,7 @@ def test_checkpoint_rule():
     assert nothing == {"selected": [], "unreached": []}
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_the_nucleus_is_the_smallest_sufficient_set():
     p = torch.tensor([0.1, 0.5, 0.15, 0.25], dtype=torch.float64)
     kept = lambda top_p: torch.isfinite(R.nucleus_scores(torch.log(p), temperature=1.0, top_p=top_p)).tolist()  # noqa: E731

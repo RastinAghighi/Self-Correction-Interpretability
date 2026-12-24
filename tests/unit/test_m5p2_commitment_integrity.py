@@ -11,9 +11,12 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from importlib.util import find_spec
 
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.activations.store import FaultPoints
 from selfcorr.activations.store.artifact import blocks_from_journal, load_block, reconcile_blocks
@@ -116,6 +119,7 @@ def _assert_committed_intact(root, jobs, sources):
 
 # -- 1/2: exceptions after commitment ----------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("exc", [Boom, OSError])
 @pytest.mark.parametrize("mode,point,hit,committed", [(A, "after_commit_record", 3, 3),
                                                       (B, "after_commit_record", 3, 3),
@@ -136,6 +140,7 @@ def test_exception_after_commitment_keeps_every_committed_block(tmp_path, mode, 
 
 # -- 3/9: partial in-memory group accounting ---------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("mode", [B, C])
 def test_partial_group_accounting_preserves_later_members(tmp_path, mode):
     """Bookkeeping fails for the 2nd member of a group; the later members (committed by the journal, not yet
@@ -160,6 +165,7 @@ def test_partial_group_accounting_preserves_later_members(tmp_path, mode):
     assert w.stats["reconciliations"] == 1 and store.staging_shards() == []
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("mode", [A, C])
 def test_exception_in_completion_callback_never_downgrades(tmp_path, mode):
     store = new_store(tmp_path / "st")
@@ -182,6 +188,7 @@ def test_exception_in_completion_callback_never_downgrades(tmp_path, mode):
 
 # -- 4: exception followed by cleanup ----------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("mode", [A, B, C])
 def test_cleanup_after_a_post_commit_exception_never_truncates(tmp_path, mode):
     store = new_store(tmp_path / "st")
@@ -221,6 +228,7 @@ def test_protected_bytes_cannot_be_truncated(tmp_path):
 
 # -- 5/7: retry and uncertain publication outcomes ----------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("mode", [A, C])
 def test_ambiguous_publication_is_reconciled_from_the_journal(tmp_path, mode):
     """The record IS published but the caller sees an error: the block is committed (durable), never failed."""
@@ -249,6 +257,7 @@ def test_ambiguous_publication_is_reconciled_from_the_journal(tmp_path, mode):
     assert len(store.journal(sid)) == len(ev)       # nothing duplicated
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_exact_retry_is_idempotent_and_conflicting_retry_is_refused(tmp_path):
     from selfcorr.contracts.activation_storage import GroupCommitRecord, commit_id_of, group_id_of
 
@@ -273,6 +282,7 @@ def test_exact_retry_is_idempotent_and_conflicting_retry_is_refused(tmp_path):
         store.journal(sid)
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("mode", [A, C])
 def test_uncertain_outcome_seals_preserves_and_defers_to_recovery(tmp_path, mode):
     """The journal cannot be read after a post-publication exception: the outcome is uncertain. The shard is sealed
@@ -308,6 +318,7 @@ def test_uncertain_outcome_seals_preserves_and_defers_to_recovery(tmp_path, mode
         assert all(bits_equal(r, s) for r, s in zip(load_block(store2, b, enc, hidden), src[i]))
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_conflicting_record_at_the_sequence_is_never_overwritten(tmp_path):
     """Another record already holds the sequence (a conflicting publication): the writer refuses it, seals the
     shard and reports the block uncertain; the existing record and the payload are preserved."""
@@ -340,6 +351,7 @@ def ref():
     return reference_vectors(reference_run())
 
 
+@pytest.mark.usefixtures("needs_models")
 @pytest.mark.parametrize("sync_mode", [A, C])
 def test_post_commit_exception_in_capture_storage_is_never_a_loss(tmp_path, ref, sync_mode):
     """Through the storage-backed sink: an ordinary (classified) exception right after commitment disables storage
@@ -370,6 +382,7 @@ def test_post_commit_exception_in_capture_storage_is_never_a_loss(tmp_path, ref,
     assert not recover_store(store).changed() and check_recovery_clean(store) == []
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_unpublishable_committed_blocks_defer_the_record_to_recovery(tmp_path, ref):
     """Shard publication fails twice (also the idempotent retry): committed blocks are neither claimed stored nor
     downgraded into failures - the trace record is deferred and later built by recovery from the journal."""
@@ -406,6 +419,7 @@ def test_unpublishable_committed_blocks_defer_the_record_to_recovery(tmp_path, r
             rec.storage_record_id
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_unclassified_post_commit_exception_fails_closed_in_sync_mode(tmp_path):
     store = new_store(tmp_path / "st")
     jobs, pool, src = verified_jobs(4)
@@ -419,6 +433,7 @@ def test_unclassified_post_commit_exception_fails_closed_in_sync_mode(tmp_path):
     _assert_committed_intact(store.root, jobs, src)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_recovery_reports_a_manifest_that_omits_a_committed_block(tmp_path):
     """The M5-P1 failure mode (a published manifest silently omitting journal-committed blocks) is now detected."""
     store = new_store(tmp_path / "st")
@@ -436,6 +451,7 @@ def test_recovery_reports_a_manifest_that_omits_a_committed_block(tmp_path):
 
 # -- 12: process termination after authoritative publication (sink level, supported mode C) -------------------------
 
+@pytest.mark.usefixtures("needs_models")
 @pytest.mark.parametrize("point,hit", [("after_group_commit", 1), ("after_group_commit", 3),
                                        ("group_journal_tmp_written", 2), ("after_shard_link", 1)])
 def test_process_kill_with_group_commit_recovers_only_verified_originals(tmp_path, ref, point, hit):

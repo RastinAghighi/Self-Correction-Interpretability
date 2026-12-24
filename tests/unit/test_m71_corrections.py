@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import math
 from datetime import timedelta
+from importlib.util import find_spec
 
 import pytest
-import torch
 from pydantic import ValidationError
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.contracts.compute import ComputeMeasurement
 from selfcorr.contracts.cost_entry import CostEntry
@@ -29,12 +32,15 @@ from selfcorr.downstream.observations import (DatasetView, ObservationRefused, O
                                               dataset_view, view_observations)
 from selfcorr.errors import ConfigError
 from selfcorr.storage.ids import artifact_id
-from selfcorr.testing import m7_fixtures as m7
 
-PROV = m7.PROV
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing import m7_fixtures as m7
+
+    PROV = m7.PROV
+    LATER = m7.T0 + timedelta(hours=1)
+
 SAFE = N.SafeguardPolicy(absolute_floor=1e-6, relative_floor=1e-9)
 TR = {"A": [(0, 1), (1, 0), (2, 1)], "B": [(0, 0), (1, 1)], "C": [(0, 1), (1, 0), (2, 0), (3, 1)]}
-LATER = m7.T0 + timedelta(hours=1)
 
 
 def syn(traces=TR, *, role="training", kind="trace_balanced_training", task="P2", tag="s", hidden=1):
@@ -62,6 +68,7 @@ def spec_for(v, metric="auroc"):
 
 
 # ===================================================================================== C1 identity and membership
+@pytest.mark.usefixtures("needs_numpy")
 def test_evaluate_requires_exact_frozen_membership():
     obs, rep, _ = dev("c1")
     v = view(obs, rep, W.POSITION_UNIFORM)
@@ -88,6 +95,7 @@ def test_evaluate_requires_exact_frozen_membership():
         W.evaluate(spec, v, members, {**scores, "extra": 0.0}, results_examined_at=LATER)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_purpose_kind_and_population_identity_are_protected():
     fin, rep, _ = syn(tag="c1b", role="natural_final_evaluation", kind="natural_final_evaluation")
     fv = view(fin, rep, W.POSITION_UNIFORM)
@@ -112,6 +120,7 @@ def test_purpose_kind_and_population_identity_are_protected():
 
 
 # ===================================================================================== C2 statistical completeness
+@pytest.mark.usefixtures("needs_torch")
 def test_weight_table_must_be_the_views_policy_over_its_membership():
     obs, rep, ret = syn(tag="c21")
     v = view(obs, rep)
@@ -129,6 +138,7 @@ def test_weight_table_must_be_the_views_policy_over_its_membership():
     assert art.count == v.count and art.sum_weights == pytest.approx(len(TR)) and art.weights_sha256
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("kind", ["identity", "mean_center", "standardize"])
 def test_fits_need_a_fresh_stream_and_one_complete_pass(kind):
     obs, rep, ret = syn(tag="c22" + kind)
@@ -150,6 +160,7 @@ def test_fits_need_a_fresh_stream_and_one_complete_pass(kind):
     assert art.count == v.count
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_contrastive_requires_its_own_fresh_view_stream():
     obs, rep, ret = syn(tag="c23")
     v = view(obs, rep)
@@ -180,6 +191,7 @@ def test_contrastive_requires_its_own_fresh_view_stream():
     assert d.coordinate_space == "original_resid_post" and da.coordinate_space == f"normalized:{a.normalization_id}"
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_normalization_task_horizon_compatibility_and_heldout_application():
     obs, rep, ret = syn(tag="c23c", task="P2")
     v = view(obs, rep)
@@ -198,6 +210,7 @@ def test_normalization_task_horizon_compatibility_and_heldout_application():
 
 
 # ===================================================================================== C4 payload accounting
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("norm,comp", [(False, "native"), (False, "float64"), (True, "native")])
 def test_payload_bound_is_the_delivered_tensor_exact_limit(norm, comp):
     obs, _rep, _ = syn(tag=f"c4{norm}{comp}", hidden=4)
@@ -224,6 +237,7 @@ def test_payload_bound_is_the_delivered_tensor_exact_limit(norm, comp):
 
 
 # ===================================================================================== C7 diagnostics
+@pytest.mark.usefixtures("needs_numpy")
 def test_diagnostics_are_readable_multivalued_weighted_and_integrity_checked():
     obs, rep, _ = syn(tag="c7")
     from selfcorr.downstream.observations import AuditMetadata, Covariate, observation_set_id_of
@@ -254,6 +268,7 @@ def test_diagnostics_are_readable_multivalued_weighted_and_integrity_checked():
 
 
 # ===================================================================================== C8 dimensions
+@pytest.mark.usefixtures("needs_torch")
 def test_displacements_have_exact_dimension_and_controls_keep_the_reference():
     r3 = m7.synthetic_representation(hidden=3)
     with pytest.raises(C.CoordinateRefused, match="dimension mismatch"):
@@ -283,6 +298,7 @@ def _ctx(spec):
                                       execution_kind="intervention", operations=ops, provenance=PROV)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_execution_order_covers_every_position_and_layer():
     for bad in ([("a", 0, [5, 7]), ("b", 0, [6])], [("a", 0, [5, 6]), ("b", 1, [5])],
                 [("a", 1, [5]), ("b", 0, [5])], [("a", 0, [5]), ("b", 2, [6]), ("c", 1, [6, 7])]):
@@ -337,6 +353,7 @@ def _cm(sid, metric, unit, *, value=None, cost=None, scope="inference_time", sub
     return ComputeMeasurement(measurement_id=mid, **d)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_d157_adaptation_preserves_currency_evidence_and_purpose():
     usd = _cm("r1", "monetary_cost", "currency", quantity="estimated", estimation_basis="fixture price",
               cost=CostEntry(kind="estimated", amount=10.0, currency="USD", price_source="fixture price list"))

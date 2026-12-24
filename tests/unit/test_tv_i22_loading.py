@@ -24,7 +24,7 @@ CASES = ["natural-tv1-ari-1"]
 
 
 @pytest.fixture(scope="module")
-def world(tmp_path_factory):
+def world(needs_models, tmp_path_factory):
     return W.SyntheticCampaign(tmp_path_factory.mktemp("load"), dtype="bfloat16")
 
 

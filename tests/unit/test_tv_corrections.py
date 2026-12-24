@@ -5,10 +5,13 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import math
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.errors import SafetyGateError, SchemaError
 from selfcorr.testing import tv_fixtures as T
@@ -32,7 +35,7 @@ def plan(manifest):
 
 
 @pytest.fixture(scope="module")
-def run(tmp_path_factory):
+def run(needs_models, tmp_path_factory):
     return T.mini_run(tmp_path_factory.mktemp("tv11") / "store")
 
 
@@ -137,7 +140,7 @@ def test_synthetic_checks_and_altered_plans_qualify_nothing(judge, manifest, pla
 # -- R2: coordinate inventories ------------------------------------------------------------------------------------------------
 
 
-ROW = torch.tensor([[[1.0, 2.0]]])
+ROW = torch.tensor([[[1.0, 2.0]]]) if find_spec("torch") else None
 
 
 def _verify(stored, *, facts=None, fetch=None, layers=1, seen=None):
@@ -147,6 +150,7 @@ def _verify(stored, *, facts=None, fetch=None, layers=1, seen=None):
     return R.verify_coordinates(seen, facts, fetch or good, stored, num_layers=layers)
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("stored, why", [
     ({("a", 0): [1, 1]}, "stored more than once"),     # reviewed case A
     ({}, "no stored inventory"),                       # reviewed case B
@@ -160,6 +164,7 @@ def test_a_wrong_inventory_is_reported_although_every_fetch_succeeds(stored, why
     assert _verify({("a", 0): [1]}).status == "pass"
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_verified_counts_need_inventory_and_payload():
     assert _verify({}).verified == _verify({("a", 0): [1, 1]}).verified == 0
     gone = _verify({("a", 0): [1]}, fetch=lambda *k: None)
@@ -169,12 +174,14 @@ def test_verified_counts_need_inventory_and_payload():
 
 
 @pytest.mark.parametrize("payload, why", [
-    (ROW[0, 0] * 5, "bits differ"), (ROW[0, 0, :1], "shape"), (ROW[0, 0].to(torch.float64), "dtype")])
+    (ROW[0, 0] * 5, "bits differ"), (ROW[0, 0, :1], "shape"), (ROW[0, 0].to(torch.float64), "dtype")]
+    if find_spec("torch") else [])
 def test_wrong_payloads(payload, why):
     rep = _verify({("a", 0): [1]}, fetch=lambda s, L, p: payload if p == 1 else None)
     assert why in rep.problems[0] and rep.status == "fail"
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_a_reader_that_returns_an_unprocessed_token_or_a_repeated_identity():
     rep = _verify({("a", 0): [1]}, fetch=lambda s, L, p: ROW[0, 0] * 11)
     assert "never processed" in rep.problems[0]
@@ -184,6 +191,7 @@ def test_a_reader_that_returns_an_unprocessed_token_or_a_repeated_identity():
     assert "did not observe" in rep.problems[-1]       # a truncated observation is a finding, not a crash
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_an_empty_expected_set_is_not_a_verified_one():
     empty = [R.SequenceFacts("a", (7,), (8,), 1)]
     rep = _verify({}, facts=empty, fetch=lambda *k: None)
@@ -526,6 +534,7 @@ def test_malformed_measurements_are_refused_even_when_others_are_missing(name):
     assert P.async_transfer_decision(**{**GOOD, name: 0})["decision"] in ("investigate", "not_worthwhile")
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_fraction_count_and_occupancy_domains():
     for bad in ({"removable_fraction": 1.01}, {"near_term_tokens": 1.5}):
         with pytest.raises(SchemaError):
@@ -538,6 +547,7 @@ def test_fraction_count_and_occupancy_domains():
             R.nucleus_scores(torch.zeros(3), temperature=t, top_p=top)
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("width", [4, 64, 4096])
 def test_the_reference_rms_floor_uses_the_actual_width(width):
     def zone(rms):
@@ -553,6 +563,7 @@ def test_the_reference_rms_floor_uses_the_actual_width(width):
         assert 1e-8 * math.sqrt(width) == pytest.approx(6.4e-7)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_the_floor_excuses_nothing():
     x = torch.full((4,), 1e-9, dtype=torch.float64)
     assert N.compare_activation(x, 2 * x).zone == "fail" and N.compare_activation(x, 2 * x).relative_l2 == pytest.approx(1)

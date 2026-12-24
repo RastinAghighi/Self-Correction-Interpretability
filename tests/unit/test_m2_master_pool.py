@@ -10,14 +10,12 @@ from __future__ import annotations
 
 import json
 import shutil
+from importlib.util import find_spec
 
-import numpy as np
 import pytest
 
 from selfcorr.contracts.pool import ReferenceResolution, check_dedup_release
 from selfcorr.contracts.problem import question_digest
-from selfcorr.dedup.backends import knn_pairs, knn_pairs_blocked
-from selfcorr.dedup.engine import Normalization, normalize
 from selfcorr.dedup.master_pool import PairEvidence, PoolPolicy, build_master_pool
 from selfcorr.dedup.references import ScriptedComparator
 from selfcorr.dedup.relationships import (RelationshipVerdict, VerificationCache, cache_key, parse_relationship_response,
@@ -27,9 +25,15 @@ from selfcorr.dedup.release import (ReleaseValidationError, assemble_release, lo
 from selfcorr.contracts.pool import RetrievalEvidence, SourceInventoryEntry, VerificationEvidence
 from selfcorr.errors import SchemaError
 from selfcorr.testing.builders import SYNTHETIC_REVISION
-from selfcorr.testing.pool_fixtures import DISTINCT, EQUIVALENT, UNCERTAIN, item, leak, pool_provenance
 
-PROV = pool_provenance()
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    import numpy as np
+    from selfcorr.dedup.backends import knn_pairs, knn_pairs_blocked
+    from selfcorr.dedup.engine import Normalization, normalize
+    from selfcorr.testing.pool_fixtures import DISTINCT, EQUIVALENT, UNCERTAIN, item, leak, pool_provenance
+
+    PROV = pool_provenance()
+
 VER = VerificationEvidence(method="equivalence_judge", verifier_id="scripted", config_sha256="c" * 64)
 SEM = RetrievalEvidence(method="semantic_embedding", score=0.91, config_id="fixture")
 
@@ -78,6 +82,7 @@ def _release(pool, items, *, blockers=(), screening="complete"):
 # -- equivalence vs leakage relevance ----------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_identity_and_verified_equivalence_merge_with_every_membership():
     a = item("src_a", "1", "What is 7 times 6?", answer="42")
     b = item("src_b", "9", "What is 7 times 6?", answer="42")                    # byte-identical, other source
@@ -96,6 +101,7 @@ def test_identity_and_verified_equivalence_merge_with_every_membership():
     assert [x.model_dump() for x in again.questions] == [x.model_dump() for x in pool.questions]
 
 
+@pytest.mark.usefixtures("needs_numpy")
 @pytest.mark.parametrize("other", [
     "What is 7 times 8?",                                      # different number that changes the task
     "What is 7 plus 6?",                                       # different requested operation
@@ -110,6 +116,7 @@ def test_verified_non_equivalence_keeps_questions_apart(other):
     assert {qa.pool_status, qb.pool_status} == {"eligible"}
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_standard_procedure_similarity_is_not_leakage_relevance():
     a = item("src_a", "1", "Solve 2x + 3 = 11.", answer="4")
     b = item("src_b", "2", "Solve 5x - 2 = 13.", answer="3")
@@ -123,6 +130,7 @@ def test_standard_procedure_similarity_is_not_leakage_relevance():
     assert any("invalid leakage basis" in x for x in bad.problems()) and sanitize(bad).state == "uncertain"
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_distinct_leakage_relevant_questions_share_a_group_without_merging():
     area = item("src_a", "1", "Triangle ABC has sides 13, 14, 15. Find its area.", answer="84")
     alt = item("src_b", "2", "Triangle ABC has sides 13, 14, 15. Find the altitude to side 14.", answer="12")
@@ -147,7 +155,8 @@ def test_distinct_leakage_relevant_questions_share_a_group_without_merging():
     (RelationshipVerdict("uncertain", "leakage_relevant", ("shared_problem_specific_derivation",)), "uncertain"),
     (RelationshipVerdict("not_equivalent", "not_assessed"), "incomplete"),        # single-dimension judge
     (None, "unverified"),                                                       # no verifier
-])
+]
+    if find_spec("numpy") else [])
 def test_unresolved_verification_fails_closed(verdict, why):
     a = item("src_a", "1", "Count the subsets of a 4-element set.", answer="16")
     b = item("src_b", "2", "Count the non-empty subsets of a 4-element set.", answer="16")  # same claim: refs agree
@@ -161,6 +170,7 @@ def test_unresolved_verification_fails_closed(verdict, why):
     assert len(pool.questions) == 2
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_inconsistent_equivalence_evidence_is_detected_and_never_silently_collapsed():
     a, b, c = (item("src", str(i), f"Problem variant {i}: compute 3^4.", answer="81") for i in range(3))
     pool = _pool([a, b, c], [_pair(a, b, EQUIVALENT), _pair(b, c, EQUIVALENT), _pair(a, c, DISTINCT)])
@@ -196,6 +206,7 @@ def test_malformed_and_partial_verifier_output_is_never_a_decision():
     assert bad.state == "uncertain"
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_duplicate_pair_records_and_unknown_records_are_rejected():
     a, b = item("src", "1", "A?"), item("src", "2", "B?")
     with pytest.raises(SchemaError, match="duplicate pair"):
@@ -209,6 +220,7 @@ def test_duplicate_pair_records_and_unknown_records_are_rejected():
 # -- references ---------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_reference_claims_agreement_disagreement_and_resolution():
     same_a = item("s1", "1", "Q same", answer="3/5")
     same_b = item("s2", "1", "Q same", answer="\\frac{3}{5}")
@@ -249,6 +261,7 @@ def test_reference_claims_agreement_disagreement_and_resolution():
 # -- protected screening -----------------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_protected_precedence_equivalents_derivatives_and_similarity():
     p1 = item("prot", "1", "Sam has 3 pens and gets 2 more. How many pens?", answer="5", protected=True)
     exact = item("disc", "1", "Sam has 3 pens and gets 2 more. How many pens?", answer="5")
@@ -274,6 +287,7 @@ def test_protected_precedence_equivalents_derivatives_and_similarity():
     assert release_state(bundle)["state"] == "synthetic_fixture"
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_uncertain_protected_relationship_stays_fail_closed():
     p = item("prot", "1", "Evaluate sum of 1..10.", answer="55", protected=True)
     d = item("disc", "1", "Evaluate the sum 1 + 2 + ... + 10.", answer="55")
@@ -296,6 +310,7 @@ def _complete_pool():
     return items, _pool(items, [_identity(a, b), _pair(c, d, leak())])
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_valid_complete_synthetic_release_publishes_and_reloads(tmp_path):
     items, pool = _complete_pool()
     bundle = _release(pool, items)
@@ -315,6 +330,7 @@ def test_valid_complete_synthetic_release_publishes_and_reloads(tmp_path):
     assert publish_release(bundle, tmp_path / "rel") == path
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_consequential_content_changes_invalidate_the_release(tmp_path):
     items, pool = _complete_pool()
     bundle = _release(pool, items)
@@ -353,6 +369,7 @@ def test_consequential_content_changes_invalidate_the_release(tmp_path):
     assert m["release_id"] == bundle.manifest.release_id
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_release_validator_rejects_structural_violations():
     items, pool = _complete_pool()
     bundle = _release(pool, items)
@@ -384,6 +401,7 @@ def test_release_validator_rejects_structural_violations():
         check_dedup_release(bundle.manifest, qs, [g2 if x is g else x for x in gs], swapped)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_unresolved_evidence_cannot_sit_next_to_an_eligible_question():
     a = item("src_a", "1", "Q1?", answer="1")
     b = item("src_b", "1", "Q2?", answer="2")
@@ -401,6 +419,7 @@ def test_unresolved_evidence_cannot_sit_next_to_an_eligible_question():
 # -- retrieval provenance, normalization, cache --------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_lossy_normalization_collisions_are_only_candidates():
     norm = Normalization()
     assert normalize("Find x² + 1 for x = 3.", norm) == normalize("Find x2 + 1 for x = 3.", norm)   # NFKC superscript
@@ -413,6 +432,7 @@ def test_lossy_normalization_collisions_are_only_candidates():
     assert len(pool.questions) == 2 and all(q.pool_status == "pending_review" for q in pool.questions)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_one_pair_identity_keeps_every_retrieval_channel():
     a, b = item("s", "1", "Q a"), item("s", "2", "Q b")
     channels = [RetrievalEvidence(method="exact_normalized", score=1.0, config_id="c"),
@@ -424,6 +444,7 @@ def test_one_pair_identity_keeps_every_retrieval_channel():
     assert rel.status == "verified" and len(pool.verification_log) == 1
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_verification_cache_binds_content_task_definition_and_verifier(tmp_path):
     sa, sb = "a" * 64, "b" * 64
     with VerificationCache(tmp_path / "cache.sqlite") as cache:
@@ -440,6 +461,7 @@ def test_verification_cache_binds_content_task_definition_and_verifier(tmp_path)
         assert cache.get("fp1", sa, sb) is None and cache.stats.incompatible_entries_ignored == 1
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_blocked_knn_matches_the_full_matrix_search_with_bounded_memory(tmp_path):
     rng = np.random.default_rng(0)
     base = rng.normal(size=(60, 32)).astype(np.float32)
@@ -460,6 +482,7 @@ def test_blocked_knn_matches_the_full_matrix_search_with_bounded_memory(tmp_path
     assert stats["rows"] == 300 and stats["peak_block_bytes"] < 4 * stats["full_matrix_float32_bytes"]
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_grouping_policy_and_diagnostics_are_recorded_never_enforced():
     chain = [item("s", str(i), f"Chain problem {i}", answer=str(i)) for i in range(6)]
     pairs = [_pair(chain[i], chain[i + 1], leak()) for i in range(5)]

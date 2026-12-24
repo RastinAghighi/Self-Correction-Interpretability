@@ -3,10 +3,13 @@ unknown (never zero) and keeps derived projections apart from measurements."""
 
 from __future__ import annotations
 
+import pytest
+
 from selfcorr.activations.store.benchmark import (BenchCase, available_backends, derived_projection,
                                                   peak_working_set_bytes, run_case)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_micro_benchmark_case_round_trips_through_the_storage_path(tmp_path):
     case = BenchCase(name="micro", traces=2, layers=2, positions=20, hidden=16, block_rows=6, codec="zlib:1")
     res = run_case(case, tmp_path)

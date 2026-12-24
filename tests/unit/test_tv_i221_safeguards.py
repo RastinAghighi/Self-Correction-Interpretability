@@ -4,6 +4,7 @@ end in time. Offline: simulated provider, tiny random-weight CPU model."""
 import pytest
 
 pytest.importorskip("torch")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
 
 from selfcorr.testing.m8_authorization import revoke  # noqa: E402
 from selfcorr.testing import tv_execution_world as W  # noqa: E402

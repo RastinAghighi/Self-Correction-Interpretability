@@ -6,7 +6,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
 
 from selfcorr.activations.store import copying
 from selfcorr.activations.store.copying import (CopyRefused, backup_evidence, check_release,

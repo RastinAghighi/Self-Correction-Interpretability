@@ -8,9 +8,12 @@ R1 and R2 need real M5 storage records and are exercised in ``tests/end_to_end/t
 from __future__ import annotations
 
 import weakref
+from importlib.util import find_spec
 
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.downstream import instrumentation as I
 from selfcorr.downstream import normalization as N
@@ -20,9 +23,12 @@ from selfcorr.downstream import weighting as W
 from selfcorr.downstream.observations import dataset_view, view_observations
 from selfcorr.downstream.retrieval import StrictRetrievalRefused
 from selfcorr.errors import ConfigError
-from selfcorr.testing import m7_fixtures as m7
 
-PROV = m7.PROV
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing import m7_fixtures as m7
+
+    PROV = m7.PROV
+
 SAFE = N.SafeguardPolicy(absolute_floor=1e-6, relative_floor=1e-9)
 
 
@@ -238,6 +244,7 @@ def _iterate(comp="native", normalized=False, *, retain=False, stop_after=None, 
     return st, probe, kept, sizes, art
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("comp,normalized", [("native", False), ("float64", False), ("native", True)])
 def test_r4_no_pipeline_reference_survives_into_the_next_fetch(comp, normalized):
     st, probe, _, sizes, _ = _iterate(comp, normalized)
@@ -250,6 +257,7 @@ def test_r4_no_pipeline_reference_survives_into_the_next_fetch(comp, normalized)
     assert st.require_complete().delivered == 12
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_r4_caller_retained_batches_stay_valid_and_unchanged():
     st, probe, kept, _, art = _iterate("native", True, retain=True)
     assert all(names == [f"caller"] * len(names) for names in probe.alive)       # alive only because the caller holds
@@ -266,6 +274,7 @@ def test_r4_caller_retained_batches_stay_valid_and_unchanged():
         assert torch.allclose(b.x, (raw - mean) / std)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_r4_early_termination_and_failure_release_references():
     st, probe, _, _, _ = _iterate("float64", stop_after=1)
     assert probe.alive == [[]] and st.completion().status == "partial" and st.completion().delivered == 5
@@ -281,6 +290,7 @@ def test_r4_early_termination_and_failure_release_references():
     assert all(r() is None for r in seen)                                          # nothing held after failure
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("comp,kind,cache", [("native", None, 0), ("float64", None, 0), ("native", "standardize", 0),
                                              ("float64", "standardize", 0), ("native", "identity", 0),
                                              ("native", None, 4096)])
@@ -303,6 +313,7 @@ def test_r4_pipeline_bound_is_the_max_over_sequential_phases(comp, kind, cache):
     assert p["delivered_batch_bytes"] == e * (8 if kind else (8 if comp == "float64" else 4))
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_r4_delivered_bound_exact_limit_preserved():
     obs, rep, inner = _world("float64", tag="lim")
     exact = 5 * 4 * 8

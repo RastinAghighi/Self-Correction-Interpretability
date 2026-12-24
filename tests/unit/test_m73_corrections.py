@@ -9,11 +9,14 @@ hand-computed byte counts. Real M5 storage is exercised in ``tests/end_to_end/te
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
-import torch
 from pydantic import ValidationError
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.activations.store.backend import CorruptActivationData
 from selfcorr.contracts.compute import ComputeMeasurement, HardwareConfig
@@ -23,7 +26,9 @@ from selfcorr.downstream import streaming as S
 from selfcorr.downstream.representation import RepresentationSpec
 from selfcorr.downstream.retrieval import ActivationRetriever, RetrievalRequest, StrictRetrievalRefused
 from selfcorr.storage.ids import artifact_id
-from selfcorr.testing import m7_fixtures as m7
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing import m7_fixtures as m7
 
 TOTAL, PER_Q = "population_total", "per_question"
 
@@ -61,6 +66,7 @@ def _pair(b0, b1, *, t0=TOTAL, t1=TOTAL, workload="fixed_workload", v=(4.0, 6.0)
             _cond("detector_only", _lat("d", v[1], b1, **(kw1 or {})), _tok("dt", tok[1], t1), workload))
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_f1_reviewer_example_through_d157_records_and_the_public_adapter():
     """4 s mean per question versus 6 s total over 10 questions: (6 - 40) / 40 = -0.85, never +0.5."""
     per_q, total = _cm("b", 4.0, "mean per question"), _cm("d", 6.0, "total over 10 questions")
@@ -115,6 +121,7 @@ def test_f1_missing_or_inapplicable_latency_basis_is_never_read_as_a_total():
         I.overhead(*_pair("rate", "rate"))
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_f1_incompatible_timing_scope_under_identical_outer_identities():
     dec, full = {"scope": "decode steps only"}, {"scope": "prefill and decode"}
     with pytest.raises(I.InstrumentationRefused, match="measurement scopes differ"):
@@ -210,7 +217,8 @@ def block_source(values, *, rows_per_block=1, prompt=2, layer=0, dtype="float32"
     return {"t": b}, rep, reqs
 
 
-VALUES = torch.arange(12, dtype=torch.float32).reshape(4, 3) / 7          # 12 bytes per float32 row
+# 12 bytes per float32 row
+VALUES = torch.arange(12, dtype=torch.float32).reshape(4, 3) / 7 if find_spec("torch") else None
 
 
 def _fetch(values=VALUES, *, mode="strict", cache=0, **kw):
@@ -221,6 +229,7 @@ def _fetch(values=VALUES, *, mode="strict", cache=0, **kw):
     return res, ret, p, rep
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_f2_probe_is_alias_aware_and_sees_storage_held_by_a_view():
     ret = SimpleNamespace(bindings={}, _cache={})
     with m7.PayloadProbe(ret) as p:
@@ -236,6 +245,7 @@ def test_f2_probe_is_alias_aware_and_sees_storage_held_by_a_view():
     assert p.peak == 60
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_f21_previous_block_is_released_before_the_next_read():
     """Reviewer's example: 24-byte batch and two 12-byte blocks; 48 bytes were live, 36 reported."""
     res, ret, p, _ = _fetch(VALUES[:2])
@@ -245,6 +255,7 @@ def test_f21_previous_block_is_released_before_the_next_read():
     assert torch.equal(res.x[:, 0], VALUES[:2])
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("mode", ["strict", "diagnostic"])
 def test_f21_a_row_view_does_not_keep_a_wide_block_alive(mode):
     vals = torch.arange(24, dtype=torch.float32).reshape(8, 3)
@@ -257,6 +268,7 @@ def test_f21_a_row_view_does_not_keep_a_wide_block_alive(mode):
     assert torch.equal(res.x[:, 0], vals[[5, 2]])
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("cache,owned", [(12, [0, 1, 1, 1]), (24, [0, 1, 2, 2]), (1 << 10, [0, 1, 2, 3])])
 def test_f21_only_cache_owned_blocks_survive_with_caching(cache, owned):
     res, ret, p, _ = _fetch(cache=cache)
@@ -266,6 +278,7 @@ def test_f21_only_cache_owned_blocks_survive_with_caching(cache, owned):
     assert torch.equal(res.x[:, 0], VALUES)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_f21_a_fully_cached_fetch_reports_the_cache_payload():
     bind, rep, reqs = block_source(VALUES)
     ret = ActivationRetriever(bind, rep, max_cache_bytes=48)
@@ -275,6 +288,7 @@ def test_f21_a_fully_cached_fetch_reports_the_cache_payload():
     assert ret.counters.blocks_read == 4 and ret.counters.peak_live_payload_bytes == 96
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_f21_release_after_a_corrupt_block_and_earlier_results_stay_valid():
     bind, rep, reqs = block_source(VALUES)
     inner = bind["t"].reader.read_block
@@ -299,6 +313,7 @@ def test_f21_release_after_a_corrupt_block_and_earlier_results_stay_valid():
 
 
 # rows, assembled / converted tensor: hand-computed bytes for 4 rows x 3 elements, one 4-row block
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("dtype,comp,block,strict_peak,diag_peak", [
     ("float32", "native", 48, 48 + 48, 48 + 48), ("float32", "float32", 48, 48 + 48, 48 + 48),
     ("float32", "float64", 48, 48 + 96, 48 + 96), ("float16", "float32", 24, 24 + 48, 24 + 48),
@@ -326,6 +341,7 @@ def test_f22_diagnostic_and_strict_conversion_payload(dtype, comp, block, strict
             got[mode] = res.x.clone()
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_f22_conversion_is_identical_in_both_modes_for_special_values():
     v = torch.tensor([[0.0, -0.0, float("inf")], [float("-inf"), 6e-8, 65504.0]], dtype=torch.float16)
     a, b = (_fetch(v, mode=m, dtype="float16", computation="float64")[0].x for m in ("strict", "diagnostic"))
@@ -334,6 +350,7 @@ def test_f22_conversion_is_identical_in_both_modes_for_special_values():
     assert bool(_fetch(n, mode="diagnostic", dtype="float16", computation="float32")[0].x[0, 0, 0].isnan())
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_f22_incomplete_diagnostic_request_keeps_partial_evidence():
     bind, rep, reqs = block_source(VALUES, computation="float64")
     beyond = RetrievalRequest(**{**reqs[0].__dict__, "key": "beyond", "generated_position": 9})
@@ -348,6 +365,7 @@ def test_f22_incomplete_diagnostic_request_keeps_partial_evidence():
         ActivationRetriever(bind, rep).fetch([*reqs, beyond])
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("comp,phases", [("native", {"fetch": 96, "conversion": 0, "transform": 0}),
                                          ("float64", {"fetch": 48, "conversion": 144, "transform": 0})])
 def test_f22_pipeline_accounting_of_the_diagnostic_mode(comp, phases):

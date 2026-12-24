@@ -3,7 +3,8 @@ validator's metrics; identities are changed one at a time. SYNTHETIC."""
 
 from __future__ import annotations
 
-import numpy as np
+from importlib.util import find_spec
+
 import pytest
 
 from selfcorr.testing import tv_qualification_world as M
@@ -12,6 +13,9 @@ from selfcorr.validation.technical import reconciliation as RC
 from selfcorr.validation.technical.compare import Distribution, Tally, compare_states
 from selfcorr.validation.technical.evidence import Check, judge, qualification_scope
 from selfcorr.validation.technical.reference import CacheFreeState
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    import numpy as np
 
 # The approved values, written down again: (inclusive green, inclusive end of investigate)
 L2, COS, PEAK, RAW, TOP = (0.005, 0.02), (0.99998, 0.9998), (0.10, 0.50), (0.005, 0.02), (0.01, 0.03)

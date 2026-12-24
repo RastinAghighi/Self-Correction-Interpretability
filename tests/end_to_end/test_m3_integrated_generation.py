@@ -10,6 +10,7 @@ No activation is captured or stored.
 from __future__ import annotations
 
 import json
+from importlib.util import find_spec
 
 import pytest
 from pydantic import ValidationError
@@ -25,14 +26,16 @@ from selfcorr.generation.engine import ENGINE, ScriptedExecutor
 from selfcorr.generation.models import tiny_tokenizer
 from selfcorr.generation.natural import run_collection, verify_store
 from selfcorr.generation.readiness import readiness_overview, require_generation_operation
-from selfcorr.testing import generation_fixtures as gf
 from selfcorr.testing import target_builders as tb
 
-PROV = RecordProvenance(**gf.PROV)
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing import generation_fixtures as gf
+
+    PROV = RecordProvenance(**gf.PROV)
 
 
 @pytest.fixture(scope="module")
-def world(tmp_path_factory):
+def world(needs_models, tmp_path_factory):
     root = tmp_path_factory.mktemp("m3e2e")
     pool = gf.fixture_pool(root / "pool")                    # steps 1-3: committed release, manifest, pool
     return root, pool, tiny_tokenizer()
@@ -184,6 +187,7 @@ def test_invalid_variants_are_rejected(world, tmp_path):
                                          authorizations=[tb.readiness_authorization(op)])
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_quarantined_question_is_never_collectable(tmp_path):
     from tests.unit.test_m2_1_corrections import POLICY, PROV as P21, _lc, _mixed_bundle, _named
     from selfcorr.dedup.release import publish_release

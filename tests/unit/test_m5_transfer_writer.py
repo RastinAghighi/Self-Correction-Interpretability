@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import threading
 import time
+from importlib.util import find_spec
 
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.activations.capture import tensor_sha256
 from selfcorr.activations.store.encoding import native_encoding
@@ -34,6 +37,7 @@ def _buffer(pool=None, engine=None, n=3):
     return pool, buf
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_lifecycle_refuses_reads_and_releases_out_of_order():
     pool, buf = _buffer()
     with pytest.raises(BufferLifecycleError):
@@ -59,6 +63,7 @@ def test_lifecycle_refuses_reads_and_releases_out_of_order():
                            "durable", "released"]
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_async_handle_is_not_completion_and_is_verified():
     gate = threading.Event()
     eng = SimulatedAsyncTransfer(gate=gate)
@@ -75,6 +80,7 @@ def test_async_handle_is_not_completion_and_is_verified():
         eng.close()
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_source_modified_during_transfer_is_quarantined():
     def mutate(buf):
         buf.source_rows()[1].add_(1)                        # the source changes before the copy
@@ -91,6 +97,7 @@ def test_source_modified_during_transfer_is_quarantined():
         eng.close()
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_failed_transfer_quarantines_and_no_gpu_engine_exists():
     eng = SimulatedAsyncTransfer(fail=lambda b: RuntimeError("copy engine fault"))
     try:
@@ -142,6 +149,7 @@ def _job(store, pool, positions, *, layer=0, session="s1", engine=None):
                     hidden_size=8, logical_sha256="")
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_temporary_failure_is_retried_from_the_verified_buffer(tmp_path):
     n = {"k": 0}
 
@@ -160,6 +168,7 @@ def test_temporary_failure_is_retried_from_the_verified_buffer(tmp_path):
     w.close()
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_partial_write_retry_truncates_only_uncommitted_bytes(tmp_path):
     n = {"k": 0}
 
@@ -180,6 +189,7 @@ def test_partial_write_retry_truncates_only_uncommitted_bytes(tmp_path):
     assert m.size_bytes == 2 * 2 * 8 * 2 and [e.offset for e in m.blocks] == [0, 32]
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_permanent_failure_disables_writer_and_unblocks_producers(tmp_path):
     def fail(**_):
         raise OSError(28, "No space left on device")
@@ -199,6 +209,7 @@ def test_permanent_failure_disables_writer_and_unblocks_producers(tmp_path):
         w.close(cancel=True, timeout=5)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_unexpected_exception_is_unclassified_and_fails_closed(tmp_path):
     def boom(**_):
         raise ValueError("bug in the storage path")
@@ -216,6 +227,7 @@ def test_unexpected_exception_is_unclassified_and_fails_closed(tmp_path):
     assert not store.staging_shards() and not store.published_shards()   # nothing uncommitted is ever published
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_async_queue_is_bounded_and_cancel_records_every_job(tmp_path):
     gate = threading.Event()
 

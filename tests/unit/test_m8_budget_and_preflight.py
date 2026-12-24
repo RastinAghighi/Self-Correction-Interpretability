@@ -23,6 +23,7 @@ def _world(tmp_path, signer, **limits):
     return C.rounds_world(tmp_path / "r", limits={**BIG, **limits}, signer=signer)
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_rounds_that_each_fit_cannot_exceed_the_cumulative_limit(tmp_path, signer):
     r = _world(tmp_path, signer, questions=3)
     a, b, c = (C.one_round(r, batch=2) for _ in range(3))
@@ -34,6 +35,7 @@ def test_rounds_that_each_fit_cannot_exceed_the_cumulative_limit(tmp_path, signe
     assert r.ctl.last_round().decision == "continue"
 
 
+@pytest.mark.usefixtures("needs_models")
 @pytest.mark.parametrize("dimension,limit", [("storage_bytes", 250), ("generation_attempts", 6),
                                              ("generated_tokens", 256 * 3 * 2)])
 def test_every_dimension_limits_admission(tmp_path, signer, dimension, limit):
@@ -44,6 +46,7 @@ def test_every_dimension_limits_admission(tmp_path, signer, dimension, limit):
     assert r.led.usage()[dimension]["settled"] <= limit
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_actual_use_is_charged_and_written_data_stays_charged(tmp_path, signer):
     r = _world(tmp_path, signer)
     C.one_round(r, batch=2)
@@ -57,6 +60,7 @@ def test_actual_use_is_charged_and_written_data_stays_charged(tmp_path, signer):
     assert again.led.usage() == u                                        # neither reset nor counted twice
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_work_outside_the_accounting_is_refused(tmp_path, signer):
     r = _world(tmp_path, signer)
     r.ctl.run_round(r.w.store, r.w.env, r.w.train, batch=1, bytes_for=r.w.bytes_for,
@@ -65,6 +69,7 @@ def test_work_outside_the_accounting_is_refused(tmp_path, signer):
         C.one_round(r)
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_an_approval_for_another_release_model_or_configuration_admits_nothing(tmp_path, signer):
     """The plan is compared with the environment itself, not only with the context the caller describes."""
     import dataclasses
@@ -101,6 +106,7 @@ def test_an_approval_for_another_release_model_or_configuration_admits_nothing(t
     assert not r.ctl.admitted_ids()
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_a_pause_admits_nothing_and_consumes_nothing(tmp_path, signer):
     from selfcorr.research.authorized_rounds import run_authorized_round
 
@@ -112,6 +118,7 @@ def test_a_pause_admits_nothing_and_consumes_nothing(tmp_path, signer):
     assert y.status == "ran" and len(r.ctl.admitted_ids()) == 2
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_an_unbounded_retry_policy_cannot_be_budgeted(tmp_path, signer):
     r = _world(tmp_path, signer)
     with pytest.raises(ConfigError, match="retry limit is unset"):

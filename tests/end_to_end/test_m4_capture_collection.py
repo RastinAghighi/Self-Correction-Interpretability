@@ -11,7 +11,9 @@ from __future__ import annotations
 import json
 
 import pytest
-import transformers
+
+pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+transformers = pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
 
 import selfcorr.testing.generation_fixtures as gf
 from selfcorr.activations.capture import CaptureConfig, validate_capture

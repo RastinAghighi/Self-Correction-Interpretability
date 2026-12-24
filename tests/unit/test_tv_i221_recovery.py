@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 torch = pytest.importorskip("torch")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
 
 from selfcorr.errors import SafetyGateError, SchemaError, SelfCorrError  # noqa: E402
 from selfcorr.testing import tv_execution_world as W  # noqa: E402

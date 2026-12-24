@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from datetime import datetime, timezone
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +17,9 @@ from selfcorr.research.rounds import (StorageReservation, check_round_assignment
 from selfcorr.research.scheduler import BoundedScheduler, ResourceLedger
 from selfcorr.contracts.research import UnresolvedReviewRecord
 from selfcorr.research.unresolved import ReviewLog, open_review, resolve_review, review_origin_for
-from selfcorr.testing import m6_fixtures as mf
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing import m6_fixtures as mf
 
 T0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
 
@@ -44,6 +47,7 @@ def test_adequacy_counts_primary_only_and_never_counts_pending_as_negative():
     assert c.pending_traces == 1 and c.leakage_groups_with_positive == 1 and c.met is None
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_no_threshold_means_adequacy_can_never_stop():
     (c,) = measure_adequacy([_e(1, pos=[3], neg=[4])], [("P3", 32)])
     r = _round([c])
@@ -53,6 +57,7 @@ def test_no_threshold_means_adequacy_can_never_stop():
                                               "stop_reason": "adequacy_met"})
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_threshold_met_stops_and_priorities():
     (c,) = measure_adequacy([_e(1, pos=[3], neg=[4])], [("P3", 32)],
                             thresholds={"P3@32": {"traces_with_positive": 1, "traces_with_negative": 1}})
@@ -69,6 +74,7 @@ def test_threshold_met_stops_and_priorities():
         measure_adequacy([_e(1)], [("P3", 32)], thresholds={"P3@32": {"f1_score": 0.9}})
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_population_summary_keeps_denominators_distinct():
     from selfcorr.research.rounds import population_summary
     asg = [SimpleNamespace(canonical_question_id=f"cq{i % 3}", leakage_group_id=f"lg{i % 2}") for i in range(6)]
@@ -84,6 +90,7 @@ def test_population_summary_keeps_denominators_distinct():
     assert _round([c], population=s).population == s
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_rounds_chain_and_are_immutable_ids():
     (c,) = measure_adequacy([_e(1)], [("P3", 32)])
     r0 = _round([c])
@@ -91,6 +98,7 @@ def test_rounds_chain_and_are_immutable_ids():
     assert r1.previous_round_id == r0.round_id and r1.round_id != r0.round_id
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_storage_reservation_bounds_admission_and_stops_round():
     s = StorageReservation(bound_bytes=300, per_trace_estimate_bytes=100)
     assert [s.reserve(k) for k in "abc"] == [None, None, None]
@@ -127,6 +135,7 @@ def test_scheduler_reservation_pause_and_resume_point_in_order():
     assert out == [i * i for i in range(10)] and rep2.paused is None and led2.peak["storage"] <= 2
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_unresolved_review_lifecycle_append_only(tmp_path):
     log = ReviewLog(tmp_path / "reviews")
     # M6.1 (D-270): M6 accepted a fictitious obligation id here; a named protection must now be an active ledger

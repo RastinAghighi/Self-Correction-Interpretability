@@ -5,7 +5,9 @@ materializes the corpus."""
 from __future__ import annotations
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
 
 from selfcorr.downstream import normalization as N
 from selfcorr.downstream import ordering as Ord

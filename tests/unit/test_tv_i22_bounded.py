@@ -6,6 +6,9 @@ import gc
 
 import pytest
 
+pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
+
 from selfcorr.errors import SafetyGateError, SchemaError
 from selfcorr.testing import tv_reference_fixtures as RX
 from selfcorr.validation.technical import bounded as B

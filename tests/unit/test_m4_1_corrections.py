@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from importlib.util import find_spec
 
 import pytest
-import torch
 from pydantic import ValidationError
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.activations.capture import (BoundedCaptureSink, CaptureConfig, CaptureIntegrityError,
                                           OriginalActivationCapture, SinkCapacityExceeded, SinkWriteRejected,
@@ -21,12 +24,14 @@ from selfcorr.contracts.capture import (ISOLATED_FAILURE_RULES, ISOLATED_REASONS
 from selfcorr.contracts.positions import PositionSet
 from selfcorr.errors import SafetyGateError
 from selfcorr.generation.engine import TransformersExecutor
-from selfcorr.testing.capture_fixtures import manifest_for, requests, run_capture, run_session, tiny
-from selfcorr.testing.generation_fixtures import capture_policy
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing.capture_fixtures import manifest_for, requests, run_capture, run_session, tiny
+    from selfcorr.testing.generation_fixtures import capture_policy
 
 
 @pytest.fixture(scope="module")
-def m4():
+def m4(needs_models):
     return tiny("tiny_llama_4l")
 
 
@@ -186,6 +191,7 @@ def test_c1_staged_copy_mutation_stays_isolated_because_it_is_confined_to_the_si
 # == C2: the capture plan is frozen at the execution boundary ==========================================================
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_c2_mutating_the_original_layer_list_has_no_effect():
     layers = [0, 2]
     pol = capture_policy(layers=layers)

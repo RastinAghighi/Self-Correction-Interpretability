@@ -17,10 +17,13 @@ import os
 import subprocess
 import sys
 from dataclasses import asdict
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.activations.store import FaultPoints
 from selfcorr.activations.store import benchmark as bm
@@ -71,6 +74,7 @@ def test_reference_digest_is_unchanged_and_grouped_modes_are_bound_to_identity()
 
 # -- logical equivalence ---------------------------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("kw,payload_syncs,journal", [
     (dict(), 16, 16),
     (dict(sync_mode=B, group_blocks=4), 4, 16),
@@ -90,6 +94,7 @@ def test_grouped_modes_store_the_identical_logical_corpus(tmp_path, kw, payload_
     assert all(x["storage_status"] == "complete" for x in got["traces"].values())
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_dtypes_keep_exact_native_bits(tmp_path):
     for dtype in ("bfloat16", "float16", "float32"):
         for kw in (dict(), dict(sync_mode=C, group_blocks=4)):
@@ -97,6 +102,7 @@ def test_dtypes_keep_exact_native_bits(tmp_path):
             assert verify_corpus(r["_store"], _case(dtype=dtype, distribution="random_bits", **kw))["bitwise_equal"]
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_supported_backend_reads_group_v1_and_refuses_other_formats(tmp_path):
     """M5-P2 (P1-D2) replaces the M5-P1 ``test_reference_backend_fails_closed_on_group_journals``: group-commit v1 is
     now a supported journal format of the reference backend; the M5-P1 experimental kind and any unknown kind or
@@ -119,6 +125,7 @@ def test_supported_backend_reads_group_v1_and_refuses_other_formats(tmp_path):
 
 # -- buffer ownership, bounded windows, no deadlock -----------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_torch")
 def test_pending_group_holds_its_buffers_until_commit(tmp_path):
     seen = []
 
@@ -129,6 +136,7 @@ def test_pending_group_holds_its_buffers_until_commit(tmp_path):
     assert seen and all(s == ("write_pending", "queued") for g in seen for s in g)
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("writer", ["sync", "async"])
 def test_small_pool_closes_groups_instead_of_deadlocking(tmp_path, writer):
     r = write_case(_case(sync_mode=C, group_blocks=64, pool_buffers=3, max_pending_jobs=1, writer=writer),
@@ -138,6 +146,7 @@ def test_small_pool_closes_groups_instead_of_deadlocking(tmp_path, writer):
     assert "buffer_pool_pressure" in r["sync"]["flush_reasons"] or "shard_boundary" in r["sync"]["flush_reasons"]
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("writer", ["sync", "async"])
 def test_elapsed_time_bound_closes_low_volume_groups(tmp_path, writer):
     case = _case(traces=1, layers=1, positions=64, sync_mode=C, group_blocks=64, max_age_s=0.05, submit_gap_s=0.02,
@@ -147,6 +156,7 @@ def test_elapsed_time_bound_closes_low_volume_groups(tmp_path, writer):
     assert r["sync"]["group_latency_max_s"] < 0.05 + 0.25            # bound + one poll/submission interval + slack
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_group_failure_fails_every_pending_block_and_keeps_committed_ones(tmp_path):
     n = {"k": 0}
 
@@ -209,6 +219,7 @@ def _rewrite_group(path: Path, mutate) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_internally_consistent_wrong_digest_is_never_trusted(tmp_path):
     store, sid, jdir = _staged_group_store(tmp_path)
     g2 = jdir / group_file_name(4, 7)
@@ -222,6 +233,7 @@ def test_internally_consistent_wrong_digest_is_never_trusted(tmp_path):
     assert check_recovery_clean(store) == []
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("damage", ["truncate_last_block", "flip_payload_byte"])
 def test_missing_or_corrupted_constituent_bytes_are_preserved_not_recovered(tmp_path, damage):
     store, sid, _ = _staged_group_store(tmp_path)
@@ -237,6 +249,7 @@ def test_missing_or_corrupted_constituent_bytes_are_preserved_not_recovered(tmp_
     assert len(rep.quarantined) == 1 and not recover_store(store).changed()
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_malformed_group_inventories_are_refused(tmp_path):
     store, sid, jdir = _staged_group_store(tmp_path)
     g1 = jdir / group_file_name(0, 3)
@@ -267,7 +280,7 @@ def test_malformed_group_inventories_are_refused(tmp_path):
 # -- storage-backed capture integration ----------------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
-def model_tok():
+def model_tok(needs_models):
     return tiny()
 
 
@@ -314,6 +327,7 @@ CRASH = [  # (point, hit, expected committed blocks of 16; G=4, 8 blocks per sha
 CASES = [(m, p, h, n) for p, h, n, which in CRASH for m in (B, C) if which in ("both", m)]
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("mode,point,hit,committed", CASES)
 def test_process_crash_recovers_exactly_the_committed_blocks(tmp_path, mode, point, hit, committed):
     case = _case(sync_mode=mode, group_blocks=4)
@@ -414,6 +428,7 @@ def test_sink_backpressure_never_waits_on_a_pending_group(tmp_path, model_tok, m
             assert all(bits_equal(res.rows[p], ref[(o.sequence_id, x.layer, p)]) for p in res.positions)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_pending_excludes_the_pending_group(tmp_path):
     """``pending()`` is what sink backpressure waits on. A pending group frees no sink capacity (its rows are already
     transferred) and, with the synchronous writer, nothing commits it while the sink waits; counting it could make

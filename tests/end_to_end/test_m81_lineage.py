@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
+
 from selfcorr.downstream import observations as O
 from selfcorr.generation.models import tiny_tokenizer
 from selfcorr.testing import m7_fixtures as m7

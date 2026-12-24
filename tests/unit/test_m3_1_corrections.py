@@ -10,9 +10,12 @@ from __future__ import annotations
 import errno
 import json
 import shutil
+from importlib.util import find_spec
 
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.contracts.collection import CollectionAssignment, collection_assignment_id, generation_attempt_id
 from selfcorr.contracts.common import RecordProvenance, SamplingParams
@@ -26,9 +29,12 @@ from selfcorr.generation.natural import (AcceptanceError, CollectionAuthority, P
                                          StoreIntegrityError, check_generation_acceptance, create_exclusive,
                                          run_collection, verify_store)
 from selfcorr.generation.readiness import require_generation_operation
-from selfcorr.testing import generation_fixtures as gf
 
-PROV = RecordProvenance(**gf.PROV)
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing import generation_fixtures as gf
+
+    PROV = RecordProvenance(**gf.PROV)
+
 NO_EOS = [10 ** 6]                     # an id the tiny vocabulary never samples: generation runs to its cap
 
 
@@ -42,7 +48,7 @@ def pool(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def tok():
+def tok(needs_models):
     from selfcorr.generation.models import tiny_tokenizer
 
     return tiny_tokenizer()

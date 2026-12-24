@@ -67,19 +67,19 @@ def _miniature(tmp_path_factory, name: str, defect: float = 0.0):
 
 
 @pytest.fixture(scope="session")
-def qualified_world(tmp_path_factory):
+def qualified_world(needs_models, tmp_path_factory):
     """A complete synthetic miniature campaign without a finding. Shared and expensive: tests restore what they change."""
     return _miniature(tmp_path_factory, "qualified")
 
 
 @pytest.fixture(scope="session")
-def drifted_world(tmp_path_factory):
+def drifted_world(needs_models, tmp_path_factory):
     """The same with a small numerical error in the batch of two: open investigations."""
     return _miniature(tmp_path_factory, "drifted", 0.01)
 
 
 @pytest.fixture(scope="session")
-def failed_world(tmp_path_factory):
+def failed_world(needs_models, tmp_path_factory):
     """The same with a larger one: numerical failures."""
     return _miniature(tmp_path_factory, "failed", 0.05)
 
@@ -96,6 +96,26 @@ def derivable_qualification(monkeypatch):
 @pytest.fixture
 def needs_pyarrow():
     pytest.importorskip("pyarrow", reason="Parquet fixtures need the 'data' extra")
+
+
+# For modules that also hold tests without these packages; a module that needs them throughout skips itself at its top.
+# Session scope: they are set up before the expensive module fixtures. An installed but broken package is no reason to
+# skip: tests/unit/test_logging_and_guards.py fails for it.
+@pytest.fixture(scope="session")
+def needs_numpy():
+    pytest.importorskip("numpy", reason="needs the 'dedup' extra (numpy)")
+
+
+@pytest.fixture(scope="session")
+def needs_torch():
+    pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+    pytest.importorskip("numpy", reason="needs the 'dedup' extra (numpy)")       # stored tensors are encoded with it
+
+
+@pytest.fixture(scope="session")
+def needs_models(needs_torch):
+    """PyTorch and Transformers: the tiny random-weight model, its tokenizer and everything built on them."""
+    pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
 
 
 @pytest.fixture

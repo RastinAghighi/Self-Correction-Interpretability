@@ -45,7 +45,7 @@ def table(manifest, supplement):
 
 
 @pytest.fixture(scope="module", params=["float32", "bfloat16"])
-def nested(request, tmp_path_factory):
+def nested(needs_models, request, tmp_path_factory):
     return request.param, X.nested_regimes(tmp_path_factory.mktemp("long") / "store", request.param)
 
 

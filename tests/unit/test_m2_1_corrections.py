@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+from importlib.util import find_spec
 
 import pytest
 
@@ -32,7 +33,9 @@ from selfcorr.roles.assignment import (AllocationRequest, LifecycleEvidence, Rol
                                        load_role_manifest, publish_role_manifest, validate_role_assignment)
 from selfcorr.testing import target_builders as tb
 from selfcorr.testing.builders import SYNTHETIC_REVISION, provenance
-from selfcorr.testing.pool_fixtures import DISTINCT, EQUIVALENT, UNCERTAIN, item, leak, partition
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing.pool_fixtures import DISTINCT, EQUIVALENT, UNCERTAIN, item, leak, partition
 
 PROV = provenance()
 VER = VerificationEvidence(method="equivalence_judge", verifier_id="scripted", config_sha256="c" * 64)
@@ -98,6 +101,7 @@ def test_task_identity_requires_complete_task_defining_context():
     assert assess("Compute 7 x 6.", adapter="unaudited_adapter").status == "unknown"   # never automatically complete
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_conflicting_references_do_not_split_an_identical_complete_task():
     a = item("s1", "1", "How many primes are below 20?", answer="8")
     b = item("s2", "1", "How many primes are below 20?", answer="7")
@@ -109,6 +113,7 @@ def test_conflicting_references_do_not_split_an_identical_complete_task():
 # -- D-178 equivalence implies leakage relevance ---------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_derived_leakage_relevance_keeps_its_logical_provenance():
     a, b = item("s1", "1", "Q one?", answer="1"), item("s2", "2", "Q one, reworded?", answer="1")
     derived = RelationshipVerdict("equivalent", "leakage_relevant", ("mathematical_equivalence",),
@@ -135,6 +140,7 @@ def test_derived_leakage_relevance_keeps_its_logical_provenance():
         QuestionRelationship.model_validate(data)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_non_equivalence_leaves_leakage_independently_assessable():
     a, b = item("s1", "1", "Area of triangle 13-14-15?", answer="84"), item("s2", "2", "Altitude?", answer="12")
     pool = build_master_pool([a, b], [_pair(a, b, leak())], provenance=PROV)
@@ -176,6 +182,7 @@ def test_historical_yes_judgments_need_an_acceptance_record():
 # -- D-182 protected-internal verification is deferred, not assumed ---------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_protected_internal_pairs_are_retained_deferred_and_never_independent():
     p1 = item("prot", "1", "Benchmark item A?", answer="1", protected=True)
     p2 = item("prot2", "1", "Benchmark item A, reworded?", answer="1", protected=True)
@@ -193,6 +200,7 @@ def test_protected_internal_pairs_are_retained_deferred_and_never_independent():
     assert verified.diagnostics["protected_internal_relationships"]["verified"] == 1  # optional verification recorded
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_protected_group_exclusion_names_sources_and_splits():
     p = item("prot", "1", "Protected Q?", answer="1", protected=True)
     d = item("disc", "1", "Derived from protected Q?", answer="2")
@@ -224,6 +232,7 @@ def _mixed_bundle():
     return _release(pool, items, blockers=["fixture"]), items
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_ineligible_members_exclude_their_whole_group_from_research_roles():
     bundle, _ = _mixed_bundle()
     named = _named(bundle)
@@ -260,6 +269,7 @@ def _forge(manifest, group_id, roles, *, protected=None):
     return RoleAssignmentManifest.model_validate(data)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 @pytest.mark.parametrize("text", ["Quarantined question?", "Eligible sibling of quarantined?",
                                   "Eligible next to pending?", "Pending one?"])
 def test_forged_training_of_ineligible_groups_is_rejected_at_every_boundary(text, tmp_path):
@@ -275,6 +285,7 @@ def test_forged_training_of_ineligible_groups_is_rejected_at_every_boundary(text
     assert not (tmp_path / "roles" / f"{forged.manifest_id}.json").exists()
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_protected_group_cannot_be_forged_into_training():
     bundle, _ = _mixed_bundle()
     m = allocate_roles(bundle, AllocationRequest(policy=POLICY, requested_sizes={"training": 50}),
@@ -286,6 +297,7 @@ def test_protected_group_cannot_be_forged_into_training():
         validate_role_assignment(_forge(m, pg, ["training"], protected=False), bundle, _lc(bundle))
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_pool_eligibility_validator_covers_excluded_status():
     bundle, _ = _mixed_bundle()
     m = allocate_roles(bundle, AllocationRequest(policy=POLICY, requested_sizes={"training": 50}),
@@ -300,6 +312,7 @@ def test_pool_eligibility_validator_covers_excluded_status():
 # -- C2 role-manifest publication ---------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_publication_independently_validates_the_manifest(tmp_path):
     bundle, _ = _mixed_bundle()
     lc = _lc(bundle)
@@ -332,6 +345,7 @@ def test_publication_independently_validates_the_manifest(tmp_path):
         publish_role_manifest(res, root, release=bundle, lifecycle=lc)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_later_versions_need_their_predecessor_and_cannot_reassign_frozen_groups(tmp_path):
     bundle, _ = _mixed_bundle()
     lc = _lc(bundle)
@@ -360,6 +374,7 @@ def test_later_versions_need_their_predecessor_and_cannot_reassign_frozen_groups
 # -- C8 release continuity ------------------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_role_history_and_collection_protocols_cannot_switch_releases():
     bundle, items = _mixed_bundle()
     lc = _lc(bundle)
@@ -391,6 +406,7 @@ def _simple_bundle():
     return _release(build_master_pool([a, b, c], [_identity(a, b)], provenance=PROV), [a, b, c])
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_complete_staging_directory_is_never_a_published_release(tmp_path):
     bundle = _simple_bundle()
     with pytest.raises(RuntimeError, match="before the atomic publication"):
@@ -404,6 +420,7 @@ def test_complete_staging_directory_is_never_a_published_release(tmp_path):
     assert load_release(final).manifest == bundle.manifest and not staged.exists()
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_corrupted_staged_contents_prevent_publication(tmp_path, monkeypatch):
     import selfcorr.dedup.release as rel
 
@@ -427,6 +444,7 @@ def _edit_index(path, change):
     (path / INDEX_FILE).write_text(json.dumps(idx), encoding="utf-8")
 
 
+@pytest.mark.usefixtures("needs_numpy")
 @pytest.mark.parametrize("change, match", [
     (lambda i: i["files"].pop("relationships.jsonl"), "missing \\['relationships.jsonl'\\]"),
     (lambda i: i.update(schema_version=1), "unsupported release index"),
@@ -446,6 +464,7 @@ def test_release_index_must_cover_the_schema_inventory(tmp_path, change, match):
         load_release(broken)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_count_mismatch_between_index_and_manifest_is_rejected(tmp_path):
     final = publish_release(_simple_bundle(), tmp_path / "rel")
     broken = tmp_path / "broken"
@@ -462,6 +481,7 @@ def test_count_mismatch_between_index_and_manifest_is_rejected(tmp_path):
         load_release(broken)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_existing_publication_is_idempotent_or_a_conflict(tmp_path):
     bundle = _simple_bundle()
     final = publish_release(bundle, tmp_path)
@@ -499,6 +519,7 @@ def _exact_engine(registry, tmp_path, batch):
     return eng, run, conn
 
 
+@pytest.mark.usefixtures("needs_numpy")
 @pytest.mark.parametrize("batch", [1, 4, 10000])
 def test_exact_candidates_are_complete_deterministic_and_bounded(registry, tmp_path, batch):
     eng, run, conn = _exact_engine(registry, tmp_path, batch)
@@ -514,6 +535,7 @@ def test_exact_candidates_are_complete_deterministic_and_bounded(registry, tmp_p
     assert state["metrics"]["records_with_incomplete_task_context"] == 1
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_exact_stage_is_idempotent_on_resume(registry, tmp_path):
     eng, run, conn = _exact_engine(registry, tmp_path, 4)
     eng._stage_exact(run, conn, {"metrics": {}})
@@ -526,6 +548,7 @@ def test_exact_stage_is_idempotent_on_resume(registry, tmp_path):
 # -- validated master-pool access (M3 consumer boundary) -------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_validated_master_pool_access(tmp_path):
     bundle, _ = _mixed_bundle()
     lc = _lc(bundle)
@@ -559,6 +582,7 @@ def test_validated_master_pool_access(tmp_path):
         ValidatedMasterPool(bundle, res.manifest, {})
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_access_boundary_refuses_invalid_bindings(tmp_path):
     bundle, items = _mixed_bundle()
     lc = _lc(bundle)
@@ -596,6 +620,7 @@ def _opened_pool():
     return bundle, res.manifest, ValidatedMasterPool.from_validated(bundle, res.manifest, lc)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_contract_records_are_frozen_but_their_lists_are_mutable():
     """The actual mutability of the contracts (why the consumer must snapshot): attribute assignment is refused,
     in-place list mutation is not."""
@@ -607,6 +632,7 @@ def test_contract_records_are_frozen_but_their_lists_are_mutable():
     assert manifest.assignments[0].roles == [*before, "x"]
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_mutating_the_supplied_manifest_cannot_change_consumer_access():
     bundle, manifest, pool = _opened_pool()
     training = [q.canonical_question_id for q in pool.iter_questions("training")]
@@ -625,6 +651,7 @@ def test_mutating_the_supplied_manifest_cannot_change_consumer_access():
     assert pool.count("training") == len(training)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_mutating_the_supplied_release_records_cannot_change_the_established_view():
     bundle, manifest, pool = _opened_pool()
     cq = next(pool.iter_questions("training")).canonical_question_id
@@ -643,6 +670,7 @@ def test_mutating_the_supplied_release_records_cannot_change_the_established_vie
         after.roles = ("natural_final_evaluation",)       # the views themselves are frozen
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_consumer_retains_no_mutable_contract_records():
     from selfcorr.contracts.base import Record
 

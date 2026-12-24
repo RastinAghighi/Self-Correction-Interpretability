@@ -9,7 +9,9 @@ Nothing here is scientific evidence; production remains NO-GO.
 from __future__ import annotations
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
 
 from selfcorr.activations.store.reader import ActivationReader
 from selfcorr.downstream import normalization as N

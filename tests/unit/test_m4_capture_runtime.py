@@ -9,8 +9,12 @@ No pretrained weights, downloads or GPUs; tolerances here are fixture tolerances
 
 from __future__ import annotations
 
+from importlib.util import find_spec
+
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.activations.capture import (CaptureConfig, OriginalActivationCapture, UnsupportedCapturePolicy,
                                           position_selected, validate_capture)
@@ -19,15 +23,17 @@ from selfcorr.contracts.capture import (completeness, primary_sweep_status, reso
                                         select_positions)
 from selfcorr.contracts.positions import PositionSet
 from selfcorr.generation.engine import ObserverHookError
-from selfcorr.testing.capture_fixtures import (IndependentDecoderRecorder, decoder_hook_count, manifest_for,
-                                               recompute_hidden_states, requests, run_capture, run_session, tiny)
-from selfcorr.testing.generation_fixtures import capture_policy
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing.capture_fixtures import (IndependentDecoderRecorder, decoder_hook_count, manifest_for,
+                                                   recompute_hidden_states, requests, run_capture, run_session, tiny)
+    from selfcorr.testing.generation_fixtures import capture_policy
 
 ATOL = 1e-5      # cached vs cache-free fp32 recompute on a tiny CPU fixture (not a production tolerance)
 
 
 @pytest.fixture(scope="module")
-def m4():
+def m4(needs_models):
     return tiny("tiny_llama_4l")
 
 
@@ -138,6 +144,7 @@ def test_variable_prompts_early_terminations_and_cache_compaction(m4):
         assert (c.batch_row, c.cache_row) == (e["batch_row"], e["cache_row"])
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_32_layer_fixture_captures_every_block_and_raw_final_output_before_final_norm():
     model, tok = tiny("tiny_llama_32l")
     assert model.config.num_hidden_layers == 32 and model.config.hidden_size == 32
@@ -268,6 +275,7 @@ def test_specialized_layer_selection_is_declared_and_not_a_primary_sweep(m4):
     assert any("not primary_layer_sweep" in r for r in status["reasons"])
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_prefix_only_selection_agrees_with_the_contract_selection():
     for pol in (capture_policy(), capture_policy("fixed_interval"),
                 capture_policy("fixed_interval", interval_tokens=4, interval_offset=2),
@@ -278,6 +286,7 @@ def test_prefix_only_selection_agrees_with_the_contract_selection():
                 assert sel == select_positions(pol, P, Gp).positions()
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_unexecutable_policies_fail_closed():
     for kind in ("causal_step_boundary", "explicit_positions"):
         with pytest.raises(UnsupportedCapturePolicy):

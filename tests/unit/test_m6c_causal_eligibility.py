@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import random
 from datetime import datetime, timezone
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
 
-import selfcorr.testing.generation_fixtures as gf
 from selfcorr.annotation.causal_boundaries import (causal_boundary_anchor_set, detect_boundaries,
                                                    every_token_anchor_set, fixed_interval_anchor_set,
                                                    full_sequence_positions)
@@ -28,8 +28,11 @@ from selfcorr.research.eligibility import TERMINATION_CONVENTION_V1, task_eligib
 from selfcorr.research.populations import (PopulationRefused, balanced_final_evaluation, freeze_balanced_policy,
                                            natural_population)
 from selfcorr.research.reservoir import Reservoir, build_reservoir
-from selfcorr.testing import m6_fixtures as mf
 from selfcorr.testing.annotation_fixtures import MOCK_CORRECT, judge_json, run_config
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    import selfcorr.testing.generation_fixtures as gf
+    from selfcorr.testing import m6_fixtures as mf
 
 LAYERS = [0, 2]
 CFG = {"derivation_version": "probe-label-derivation-v2", "anchors": {"kind": "segment_end"},
@@ -40,7 +43,7 @@ CFG = {"derivation_version": "probe-label-derivation-v2", "anchors": {"kind": "s
 
 
 @pytest.fixture(scope="module")
-def tok():
+def tok(needs_models):
     return tiny_tokenizer()
 
 

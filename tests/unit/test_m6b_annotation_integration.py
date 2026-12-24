@@ -7,12 +7,12 @@ import json
 import os
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-import selfcorr.testing.generation_fixtures as gf
 from selfcorr.annotation.judges import ScriptedJudgeBackend
 from selfcorr.annotation.pipeline import AnnotationContext
 from selfcorr.annotation.revised import (AnnotationConflict, AnnotationHistoryStore, AnnotationItem, NotAccepted,
@@ -24,14 +24,17 @@ from selfcorr.errors import ConfigError, LeakageError, SafetyGateError, SchemaEr
 from selfcorr.generation.models import tiny_tokenizer
 from selfcorr.generation.natural import run_collection
 from selfcorr.research.scheduler import BoundedScheduler
-from selfcorr.testing import m6_fixtures as mf
 from selfcorr.testing.annotation_fixtures import MOCK_CORRECT, judge_json, run_config
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    import selfcorr.testing.generation_fixtures as gf
+    from selfcorr.testing import m6_fixtures as mf
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 
 
 @pytest.fixture(scope="module")
-def tok():
+def tok(needs_models):
     return tiny_tokenizer()
 
 
@@ -231,6 +234,7 @@ def test_child_crash_during_version_publication_reconciles(world, tok, tmp_path,
     h2.close()
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_human_workflow_plan_five_members_three_hundred_each():
     def subj(i, role="training"):
         rs = SimpleNamespace(research_role=role, leakage_group_id=f"lg_{i:024x}")
@@ -334,6 +338,7 @@ def test_independent_human_judgements_adjudication_enter_history(world, tok, tmp
     hist.close()
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_acceptance_items_never_share_groups_with_development():
     from selfcorr.annotation.human_workflow import plan_human_workflow
     from selfcorr.errors import LeakageError

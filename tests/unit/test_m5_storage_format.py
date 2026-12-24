@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
+
 import pytest
-import torch
 from pydantic import ValidationError
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.activations.store.encoding import (UnsupportedEncoding, bits_equal, bytes_to_tensor, check_encoding,
                                                  decode, encode, native_encoding, sha256, tensor_to_bytes)
@@ -23,6 +27,7 @@ KINDS = ["normal", "random_bits", "repeated", "correlated", "specials"]
 
 # -- A: exact native bits ----------------------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("dtype", ["bfloat16", "float16", "float32"])
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("codec", CODECS)
@@ -38,6 +43,7 @@ def test_bitwise_round_trip_every_dtype_codec_and_distribution(dtype, kind, code
         assert sha256(tensor_to_bytes(back, dtype)) == sha256(logical)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_bf16_bits_are_not_converted_through_float32():
     rows = synthetic_rows(4, 16, "bfloat16", kind="random_bits", seed=1)
     logical = tensor_to_bytes(rows, "bfloat16")
@@ -45,6 +51,7 @@ def test_bf16_bits_are_not_converted_through_float32():
     assert logical == rows.contiguous().view(torch.uint16).numpy().astype("<u2").tobytes()
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_lossy_or_converting_encodings_are_refused():
     with pytest.raises(UnsupportedEncoding):
         check_encoding(StoredEncoding(logical_dtype="bfloat16", container_dtype="float16", conversion="numeric_cast"))
@@ -56,6 +63,7 @@ def test_lossy_or_converting_encodings_are_refused():
         tensor_to_bytes(torch.zeros(2, 2, dtype=torch.float32), "bfloat16")   # dtype mismatch: no cast
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_corrupted_or_short_physical_bytes_fail_decode():
     enc = native_encoding("float16", codec="zlib:6")
     logical = tensor_to_bytes(synthetic_rows(3, 8, "float16"), "float16")
@@ -112,6 +120,7 @@ def _job(store, rows, positions, layer=0, attempt="att_" + "0" * 24, session="s1
                     logical_sha256="")
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_sparse_blocks_shard_rotation_and_multi_trace_shards(tmp_path):
     store = new_store(tmp_path / "st")
     w = BlockWriter(store, lambda d: native_encoding(d), shard_max_bytes=150)
@@ -160,6 +169,7 @@ def test_storage_failure_provenance_is_checked():
         _failure(source_forwards=[])                                     # affected names its forwards
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_record_rejects_false_completeness_and_unattributed_loss(tmp_path):
     from selfcorr.testing.storage_fixtures import stored_run
 

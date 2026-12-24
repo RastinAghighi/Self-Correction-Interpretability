@@ -39,7 +39,7 @@ def hybrid(manifest):
 
 
 @pytest.fixture(scope="module")
-def mini(tmp_path_factory):
+def mini(needs_models, tmp_path_factory):
     return T.mini_run(tmp_path_factory.mktemp("tv12") / "store")
 
 
@@ -458,7 +458,7 @@ def test_storage_and_same_forward_outcomes_are_told_apart(mini):
 
 
 @pytest.fixture(scope="module", params=["float32", "bfloat16"])
-def paths(request, tmp_path_factory):
+def paths(needs_models, request, tmp_path_factory):
     ws = X.worlds(tmp_path_factory.mktemp("paths"), request.param)
     return request.param, ws, {w.name: X.compare_paths(w) for w in ws}
 
@@ -502,6 +502,7 @@ def test_every_defect_of_a_complete_reference_is_detected(paths):
 # -- suffix invariance ----------------------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("needs_models")
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_later_tokens_do_not_change_earlier_states(dtype):
     s = X.suffix_report(dtype)

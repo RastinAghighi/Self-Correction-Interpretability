@@ -93,6 +93,7 @@ def test_one_finding_in_one_cell_restricts_the_support_to_the_others(request, na
     assert "Every comparison that is not green" in q.markdown() and all(i["state"] == "open" for i in q.incidents)
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_a_finding_without_established_independence_supports_nothing(tmp_path):
     """The same error in the natural suite: no cell contains it, so every cell depends on it."""
     w = M.MiniatureCampaign(tmp_path / "w")
@@ -108,6 +109,7 @@ def test_a_finding_without_established_independence_supports_nothing(tmp_path):
     assert all(by_id(q)[f"A5:activation_numerics@{c}"].status == "pass" for c in ("24x1", "24x2", "48x1"))      # component passes
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_an_unperformed_obligation_is_no_success(tmp_path):
     """Before, between and after the stages: nothing, no review, a missing required cell."""
     w = M.MiniatureCampaign(tmp_path / "w", target_b2=True)
@@ -186,6 +188,7 @@ def test_another_policy_or_procedure_than_the_approved_one_supports_nothing(qual
     assert q.verdict.verdict == "none" and "another numerical policy" in " ".join(q.verdict.reasons)
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_criteria_approved_after_an_observation_or_revoked_support_nothing(tmp_path):
     from datetime import timedelta
 
@@ -202,6 +205,7 @@ def test_criteria_approved_after_an_observation_or_revoked_support_nothing(tmp_p
     assert any("not verified" in r for r in w.qualify().verdict.reasons)
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_criteria_that_follow_the_first_observation_are_refused(tmp_path, monkeypatch):
     from datetime import timedelta
 
@@ -247,6 +251,7 @@ def test_a_batch_row_misses_no_part(drifted_world):
     assert Q._part(cut, "distribution") == Q._part(cut, "activation") == "investigate"
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_an_unqualified_hybrid_reference_supports_nothing(tmp_path):
     from selfcorr.testing.tv_execution_world import SyntheticCampaign
 

@@ -6,11 +6,11 @@ from __future__ import annotations
 import shutil
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
 
-import selfcorr.testing.generation_fixtures as gf
 from selfcorr.activations.store.retention_plan import ObligationLedger
 from selfcorr.annotation.judges import ScriptedJudgeBackend
 from selfcorr.annotation.pipeline import AnnotationContext
@@ -21,15 +21,18 @@ from selfcorr.contracts.retention_obligations import LayerScope
 from selfcorr.generation.models import tiny_tokenizer
 from selfcorr.generation.natural import run_collection
 from selfcorr.storage.evidence_index import Entry, EvidenceIndex, IndexInconsistent
-from selfcorr.testing import m6_fixtures as mf
 from selfcorr.testing.annotation_fixtures import MOCK_CORRECT, judge_json, run_config
+
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    import selfcorr.testing.generation_fixtures as gf
+    from selfcorr.testing import m6_fixtures as mf
 
 CAP = "cap_" + "1" * 24
 T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
 @pytest.fixture(scope="module")
-def tok():
+def tok(needs_models):
     return tiny_tokenizer()
 
 
@@ -587,6 +590,7 @@ def test_c5_completion_order_does_not_change_adequacy():
     assert a == b
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_c5_incomplete_round_cannot_establish_adequacy():
     from selfcorr.contracts.research import CollectionRoundRecord
     from selfcorr.research.rounds import decide_round, measure_adequacy
@@ -1130,6 +1134,7 @@ def _counter_elig(scope, cells=(), eid="tel_" + "1" * 24, quota=None):
     return SimpleNamespace(scope=scope, cells=list(cells), eligibility_id=eid, quota_class=quota)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_c8_generation_outcomes_keep_distinct_stages_and_denominators():
     from selfcorr.research.missingness import MissingnessCounter
     m = MissingnessCounter()
@@ -1147,6 +1152,7 @@ def test_c8_generation_outcomes_keep_distinct_stages_and_denominators():
                   annotation=None)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_c8_duplicates_never_inflate_and_conflicts_are_refused():
     from selfcorr.research.missingness import MissingnessCounter
     m = MissingnessCounter()

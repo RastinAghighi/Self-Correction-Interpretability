@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import math
 from datetime import timedelta
+from importlib.util import find_spec
 
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
 
 from selfcorr.downstream import coordinates as C
 from selfcorr.downstream import contrastive as K
@@ -20,9 +23,12 @@ from selfcorr.downstream import weighting as W
 from selfcorr.downstream.observations import dataset_view, view_observations
 from selfcorr.downstream.representation import concatenate, split_concatenated
 from selfcorr.errors import ConfigError, SafetyGateError
-from selfcorr.testing import m7_fixtures as m7
 
-PROV = m7.PROV
+if find_spec("numpy"):  # reached through the dedup engine: tests that use these ask for needs_numpy
+    from selfcorr.testing import m7_fixtures as m7
+
+    PROV = m7.PROV
+
 SAFE = N.SafeguardPolicy(absolute_floor=1e-6, relative_floor=1e-9)
 
 
@@ -49,6 +55,7 @@ def weights(view, obs):
 
 
 # ===================================================================================== weighting (D5)
+@pytest.mark.usefixtures("needs_numpy")
 def test_trace_balanced_weights_and_global_objective():
     obs, rep, _ = make({"A": [(0, 1)], "B": [(0, 0), (1, 0), (2, 1)]},
                        {("A", 0): [0.0], ("B", 0): [0.0], ("B", 1): [0.0], ("B", 2): [0.0]}, hidden=1)
@@ -84,6 +91,7 @@ def test_unapproved_weightings_and_double_weighting_are_refused():
     assert "trace" in W.effective_influence("full_pass", W.TRACE_BALANCED)
 
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_evaluation_aggregations_and_freezing():
     obs, rep, _ = make({"A": [(0, 1), (1, 0)], "B": [(0, 1), (1, 1), (2, 0), (3, 0)], "C": [(0, 0)]},
                        {k: [0.0] for k in [("A", 0), ("A", 1), ("B", 0), ("B", 1), ("B", 2), ("B", 3), ("C", 0)]},
@@ -126,6 +134,7 @@ def _ten():
     return tr, vals
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_deterministic_ordering_resume_and_identity():
     tr, vals = _ten()
     obs, rep, ret = make(tr, vals, hidden=1)
@@ -157,6 +166,7 @@ def test_deterministic_ordering_resume_and_identity():
         Ord.order_ids(["a"], Ord.OrderingSpec(kind="buffer_shuffle", seed=1), population_id="p")
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_unavailable_reference_fails_the_stream_and_payload_bound():
     tr, vals = _ten()
     obs, rep, ret = make(tr, vals, hidden=1)
@@ -174,6 +184,7 @@ def test_unavailable_reference_fails_the_stream_and_payload_bound():
 
 
 # ===================================================================================== normalization (D6)
+@pytest.mark.usefixtures("needs_torch")
 def test_trace_balanced_standardization_and_safeguards():
     # dim0: constant (zero); dim1: near-constant at a large offset (float32-representable step 0.125 at 1e6);
     # dim2: ordinary. Fixture floors: absolute 1e-6, relative 1e-6 (never production values).
@@ -218,6 +229,7 @@ def test_trace_balanced_standardization_and_safeguards():
     assert set(mc.effective_scale) == {1.0}
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_large_offset_moments_are_stable_and_mergeable():
     g = torch.Generator().manual_seed(0)
     x = (1e6 + torch.randn(1000, 4, generator=g, dtype=torch.float64))
@@ -239,6 +251,7 @@ def test_large_offset_moments_are_stable_and_mergeable():
         N.WeightedMoments(1).update(torch.tensor([[1.0]]), torch.tensor([0.0]))
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_normalization_is_never_fitted_outside_training():
     for role, kind in (("development_validation", "development_validation"),
                        ("natural_calibration", "natural_calibration"),
@@ -265,6 +278,7 @@ def _sigma_2_10():
     return obs, rep, art
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_score_conversion_numerical_example():
     _obs, rep, art = _sigma_2_10()
     sz = C.linear_score([1.0, 1.0], 0.5, representation=rep, provenance=PROV, normalization=art)
@@ -289,6 +303,7 @@ def test_score_conversion_numerical_example():
     assert float(wx @ xx + bx) == pytest.approx(float(wz @ (A @ xx + c) + 0.25))
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_displacement_conversion_controls_and_ablation():
     _obs, rep, art = _sigma_2_10()
     d = C.displacement_to_original([1.0, 1.0], art, representation=rep, provenance=PROV)
@@ -319,6 +334,7 @@ def test_displacement_conversion_controls_and_ablation():
                                    provenance=PROV, source_artifact_id="x")
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_combined_layer_order_is_explicit():
     stack = m7.synthetic_representation(hidden=2, layers=(2, 0))
     x = torch.tensor([[[1.0, 2.0], [3.0, 4.0]]])
@@ -331,6 +347,7 @@ def test_combined_layer_order_is_explicit():
 
 
 # ===================================================================================== contrastive (D7)
+@pytest.mark.usefixtures("needs_torch")
 def test_within_class_trace_balanced_direction_and_diagnostics():
     tr = {"A": [(0, 1), (1, 1), (2, 1), (3, 0)], "B": [(0, 1), (1, 0)]}
     vals = {("A", 0): [10.0], ("A", 1): [10.0], ("A", 2): [10.0], ("A", 3): [0.0], ("B", 0): [2.0], ("B", 1): [4.0]}

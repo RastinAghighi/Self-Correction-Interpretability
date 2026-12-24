@@ -4,6 +4,7 @@ counts. Everything here runs through the runner's own forward hook. Offline: sim
 import pytest
 
 pytest.importorskip("torch")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
 
 import torch  # noqa: E402
 

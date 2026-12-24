@@ -10,6 +10,9 @@ import sys
 
 import pytest
 
+pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
+
 from selfcorr.authorization.eligibility import require_scientific
 from selfcorr.contracts.collection import CollectionAssignment
 from selfcorr.contracts.reasoning_trace import ReasoningTrace

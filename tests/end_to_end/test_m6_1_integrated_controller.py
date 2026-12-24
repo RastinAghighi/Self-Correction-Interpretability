@@ -17,6 +17,9 @@ from datetime import datetime, timezone
 
 import pytest
 
+pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
+
 import selfcorr.testing.generation_fixtures as gf
 from selfcorr.activations.store.retention_plan import ObligationLedger
 from selfcorr.annotation.causal_boundaries import causal_boundary_anchor_set, fixed_interval_anchor_set

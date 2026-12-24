@@ -9,7 +9,9 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch", reason="needs the 'models' extra (torch)")
+pytest.importorskip("transformers", reason="needs the 'models' extra (transformers)")
 
 from selfcorr.activations.capture import (BoundedCaptureSink, CaptureConfig, CaptureIntegrityError,
                                           OriginalActivationCapture, owned_copy, tensor_sha256, validate_capture)

@@ -45,7 +45,7 @@ def _tree(root):
 
 
 @pytest.fixture
-def traced(tmp_path):
+def traced(needs_models, tmp_path):
     store = new_store(tmp_path / "st")
     _run, _sink, _ms, recs = stored_run(store)
     return store, recs
@@ -64,6 +64,7 @@ def test_consistent_store_is_clean_for_metadata_and_payload(traced):
     assert all(journal_manifest_inventory(store, s) == [] for s in store.published_shards())
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_grouped_journals_pass_the_same_inventory(tmp_path):
     store = new_store(tmp_path / "st")
     stored_run(store, scfg=CaptureStorageConfig(block_rows=2, sync_mode="group_commit", sync_group_blocks=4))
@@ -160,6 +161,7 @@ def _recover_traced(store):
     return rep, peak
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_recovery_payload_memory_scales_with_the_block_not_the_shard(tmp_path):
     block = 64 * 512 * 2                                               # 64 KiB BF16 blocks
     small, sid_s = _staging_with_tail(tmp_path / "s", blocks=16, rows=64)
@@ -176,6 +178,7 @@ def test_recovery_payload_memory_scales_with_the_block_not_the_shard(tmp_path):
     assert peak_l - peak_s < (48 - 16) * block // 2
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_recovered_blocks_are_bitwise_the_committed_originals(tmp_path):
     store, sid = _staging_with_tail(tmp_path / "s", blocks=12, rows=16)
     path = store.staging_path(sid)
@@ -194,6 +197,7 @@ def test_recovered_blocks_are_bitwise_the_committed_originals(tmp_path):
     assert hashlib.sha256((store.root / "quarantine" / q).read_bytes()).hexdigest() == original_file
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_block_changed_between_verification_and_copy_is_never_copied(tmp_path, monkeypatch):
     store, sid = _staging_with_tail(tmp_path / "s", blocks=6, rows=16)
     path = store.staging_path(sid)

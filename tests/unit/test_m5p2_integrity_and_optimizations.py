@@ -9,9 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+from importlib.util import find_spec
 
 import pytest
-import torch
+
+if find_spec("torch"):  # tests that use it ask for needs_torch or needs_models
+    import torch
+
+    INT = {"bfloat16": torch.int16, "float16": torch.int16, "float32": torch.int32}
 
 from selfcorr.activations.capture import rows_sha256, tensor_sha256
 from selfcorr.activations.store.artifact import check_blocks_published, manifest_lookup
@@ -25,7 +30,6 @@ from selfcorr.testing.storage_fixtures import (new_store, reference_tensor_sha25
                                                verified_jobs)
 
 DTYPES = ("bfloat16", "float16", "float32")
-INT = {"bfloat16": torch.int16, "float16": torch.int16, "float32": torch.int32}
 
 
 def _special_bits(dtype: str):
@@ -45,6 +49,7 @@ def _special_bits(dtype: str):
 
 # -- O1: identical digests ---------------------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("kind", ["normal", "random_bits", "specials", "correlated"])
 def test_batched_row_digests_equal_the_reference(dtype, kind):
@@ -54,6 +59,7 @@ def test_batched_row_digests_equal_the_reference(dtype, kind):
     assert [tensor_sha256(r) for r in rows] == want
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_special_bit_patterns_and_distinct_nan_payloads(dtype):
     rows = _special_bits(dtype)
@@ -64,6 +70,7 @@ def test_special_bit_patterns_and_distinct_nan_payloads(dtype):
     assert rows_sha256(flipped)[0] != want[0] and rows_sha256(flipped)[1] == want[1]
 
 
+@pytest.mark.usefixtures("needs_torch")
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_non_contiguous_sliced_and_offset_tensors(dtype):
     big = synthetic_rows(40, 128, dtype, kind="random_bits", seed=9)
@@ -84,6 +91,7 @@ def test_non_contiguous_sliced_and_offset_tensors(dtype):
     assert rows_sha256(big[:0]) == []
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_batched_hashing_never_reuses_a_digest_across_mutation():
     rows = synthetic_rows(4, 64, "bfloat16", seed=2)
     before = rows_sha256(rows)
@@ -106,6 +114,7 @@ class _CorruptingTransfer(TransferEngine):
         return TransferHandle(f)
 
 
+@pytest.mark.usefixtures("needs_torch")
 def test_destination_corruption_and_source_mutation_are_detected():
     pool = BufferPool(max_bytes=1 << 20, max_buffers=4)
     rows = synthetic_rows(3, 64, "bfloat16", seed=4)
@@ -132,7 +141,7 @@ def test_destination_corruption_and_source_mutation_are_detected():
 # -- group record validation (P1-D2, section 6) ---------------------------------------------------------------------
 
 @pytest.fixture
-def group(tmp_path):
+def group(needs_torch, tmp_path):
     store = new_store(tmp_path / "st")
     jobs, pool, _ = verified_jobs(4)
     enc = native_encoding("bfloat16")
@@ -229,6 +238,7 @@ def test_lookup_map_refuses_duplicate_block_ids():
         manifest_lookup(_Manifest([_E("x"), _E("y"), _E("x")]))
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_published_block_checks_still_reject_every_mismatch(tmp_path):
     store = new_store(tmp_path / "st")
     _run, _sink, _ms, recs = stored_run(store)
@@ -254,6 +264,7 @@ def test_published_block_checks_still_reject_every_mismatch(tmp_path):
 
 # -- O3: incremental reaping -------------------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_numpy")
 def test_reap_cursor_never_skips_an_unfinished_job(tmp_path):
     from selfcorr.activations.store.writer import BlockJob
     from selfcorr.contracts.positions import PositionSet
@@ -290,6 +301,7 @@ def test_reap_cursor_never_skips_an_unfinished_job(tmp_path):
 
 # -- O4: digests of the published bytes ---------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_models")
 def test_published_digest_is_the_digest_of_the_published_bytes(tmp_path):
     store = new_store(tmp_path / "st")
     _run, _sink, _ms, recs = stored_run(store)
@@ -306,6 +318,7 @@ def test_published_digest_is_the_digest_of_the_published_bytes(tmp_path):
     assert rpath.read_bytes() == before
 
 
+@pytest.mark.usefixtures("needs_models")
 def test_serialization_happens_once_per_publication(tmp_path, monkeypatch):
     from selfcorr.activations.store import backend
 
