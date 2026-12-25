@@ -18,7 +18,8 @@ from .campaign import approved_campaign
 from .execution import EnvironmentIdentity, PretrainedExecutionPlan, Workload, authority_problems, execution_problems
 from .fixture import FixtureManifest
 from .monitor import HostMonitor, missing_safeguards
-from .plan import PlannedCase, TechnicalPlan
+from .plan import PlannedCase, TechnicalPlan, reference_envelope
+from .reference import ReferenceWork
 from .supplement import LongDecodeSupplement
 from .work import PlannedWork
 
@@ -27,6 +28,15 @@ SMOKE = "TV-1"
 
 def smoke_cases(plan: TechnicalPlan) -> list[PlannedCase]:
     return [c for c in plan.cases if c.phase == SMOKE]
+
+
+def smoke_references(plan: TechnicalPlan) -> dict[str, ReferenceWork]:
+    """Three figures that are never mixed: the planned checkpoints; every prefix, which is what the same obligations cost if
+    storage closes blocks early; and that twice, if every reference also had its one conditional retry."""
+    regular = sum((ReferenceWork(c.runs * c.reference_forwards, c.runs * c.reference_tokens) for c in smoke_cases(plan) if c.counted),
+                  ReferenceWork(0, 0))
+    full = sum(reference_envelope(plan, phase=SMOKE).values(), ReferenceWork(0, 0))
+    return {"regular": regular, "conservative": full, "conservative_with_one_retry": full + full}
 
 
 def smoke_documents(m: FixtureManifest, plan: TechnicalPlan) -> dict[str, PretrainedExecutionPlan]:
@@ -103,6 +113,7 @@ def inspect_smoke(m: FixtureManifest, plan: TechnicalPlan, supplement: LongDecod
         "work": {"sampled_tokens": total("sampled_tokens"), "generation_sequences": total("sequences"),
                  "reference_forwards": total("reference_forwards"), "reference_tokens": total("reference_tokens"),
                  "stored_positions": total("stored_positions")},
+        "reference_workload": {k: v._asdict() for k, v in smoke_references(plan).items()},
         "assignments": [{
             "case_id": c.case_id, "requirement": c.requirement, "operation": c.operation, "evidence": c.evidence,
             "depends_on": list(c.depends_on), "sequences": c.sequences, "cap": c.sampled_tokens,
@@ -121,7 +132,8 @@ def summary(report: dict[str, Any], *, limit: Optional[int] = 12) -> str:
     w, c = report["work"], report["cases"]
     lines = [report["banner"], f"{report['phase']}: {c['required']} required + {c['target']} target = {c['total']} cases on "
              f"{', '.join(report['prompts'])}", f"{w['sampled_tokens']} sampled tokens, {w['reference_forwards']} reference "
-             f"forwards over {w['reference_tokens']} tokens", f"admitted: {report['admitted']}"]
+             f"forwards over {w['reference_tokens']} tokens at the planned checkpoints", "if storage closes blocks early: "
+             "{forwards} forwards over {tokens} tokens".format(**report["reference_workload"]["conservative"]), f"admitted: {report['admitted']}"]
     for k, v in report["blockers"].items():
         rows = [f"{d}: {x}" for d, xs in v.items() for x in xs] if isinstance(v, dict) else v
         lines += [f"  [{k}]", *(f"    - {x}" for x in rows[:limit]), *([f"    ... {len(rows) - limit} more"] if limit and

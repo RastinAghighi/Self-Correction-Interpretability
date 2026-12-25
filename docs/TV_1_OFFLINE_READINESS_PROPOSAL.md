@@ -1,12 +1,9 @@
 # TV-1 offline readiness proposal
 
-Generated on 2026-12-23 by `python scripts/tv_bounded_execution.py propose-tv1 --out DIR`, which also writes the same content as JSON. The
-figures come from the frozen plan, fixture and limits. The section "What the execution path answers today" describes the working tree
-of that day; it was not yet reviewed then.
-
-Release preparation (TV-1-P1, 2026-12-23): only the two rows on time in "What is known, bounded, estimated and unknown" were reworded.
-The guard decides whether a forward may start; it cannot stop one that runs. The independent review accepted TV-I2 and the owner closed it
-within its offline scope after the generation, which settles open item 1; the lists below stay as generated. Nothing is admitted by that.
+Generated on 2026-12-24 by `python scripts/tv_bounded_execution.py propose-tv1 --out DIR`, which also writes the same content as JSON and the
+metadata report. The figures come from the frozen plan, fixture and approved limits. The section "What the execution path answers today" describes
+the working tree of that day, before the closure review and the commit of TV-1-P2 and its corrections TV-1-P2.1, TV-1-P2.2 and TV-1-P2.3. The corrections changed no figure. This version replaces the one of TV-I2.3; what changed is in
+`docs/TV_1_P2_METADATA_AND_OPERATION_LIMITS_REPORT.md`.
 
 **NOT ADMITTED** · OFFLINE / SYNTHETIC - validation levels 2-5 unestablished - scientific execution NO-GO
 
@@ -58,16 +55,85 @@ This document permits nothing: no acquisition, provisioning, download, spending 
 |---|---|
 | sampled tokens | 580 |
 | generation sequences | 22 |
-| reference forwards | 56 |
-| reference tokens | 9430 |
 | stored positions | 723 |
-| processed tokens at most | 13281 |
+| processed tokens at planned checkpoints | 13281 |
+| processed tokens at most | 25127 |
 | raw activation bytes | 189530112 |
 | temporary bytes | 12845056 |
-| metadata allowance bytes | 10737418240 |
-| metadata bound bytes | None |
-| smoke limit | none of its own is approved; the campaign limits apply |
-| with one retry of everything | {'sampled_tokens': 1160, 'reference_forwards': 112, 'reference_tokens': 18860} |
+| metadata bound bytes | 154316112 |
+| sampled tokens with one retry of everything | 1160 |
+
+| Reference work | Forwards | Tokens |
+|---|---|---|
+| at the planned checkpoints | 56 | 9430 |
+| conservative, blocks closed early | 128 | 21276 |
+| conservative with one conditional retry of each | 256 | 42552 |
+
+### Limits of TV-1
+
+Resource policy `6273352fff2f627326b43bb7e9214d8b4afc078df87f3fa1eb4ab2d689df29f1`, approved limits (TV-1-P2 D1-C, D2-C); they admit nothing. Predecessor: campaign configuration `3419692fee9a9e39cc3751753d7fe51309738397442c95890194892aa1076085`, unchanged. Observed only later: model and tokenizer file digests, implementation commit, software identity, device and its memory, price quotation, identity of the allocation.
+
+| Limit | Primary | Retry reserve |
+|---|---|---|
+| questions | 4 | 0 |
+| generation attempts | 22 | 22 |
+| generated tokens | 580 | 580 |
+| storage bytes | 6442450944 | 2147483648 |
+| gpu seconds | 1800 | 900 |
+| external calls | 0 | 0 |
+| money minor units | 700 | 300 |
+| reference forwards | 128 | 128 |
+| reference tokens | 21276 | 21276 |
+| metadata bytes | 966367641 | 107374183 |
+
+Sessions: each session reserves its own seconds before it loads; time that the allocation cost before it is charged with it. All of it comes from the primary limits of the campaign and of TV-1; a restart renews nothing.
+
+Kept: time to shut down, the administrative share, and inside each reservation the bytes that record its own end and its repair. 120 s and 16777216 bytes.
+
+### Time and money at the rate floors
+
+| Group | Operations | Seconds, planned checkpoints | Seconds, conservative |
+|---|---|---|---|
+| natural | 4 | 79 | 79 |
+| cache_free | 4 | 109 | 202 |
+| control | 18 | 327 | 327 |
+| hidden_states | 4 | 48 | 48 |
+| all | 30 | 563 | 656 |
+
+With 3 sessions of 300 s: 1556 of 1800 s, 244 s left, 124 s of them after the time to shut down. Largest reference operation: 61 s. At the ceiling price: 161 + 201 + 27 cents, before any charge of a provider beside the hours. Basis: rate floors are assumptions of admission, not measured throughput; no H200 was measured. USD 8.00 per hour is a ceiling, no observed price; USD 10.00 for the phase is no permission to spend.
+
+| Invented tariff | Reserved, cents | Fits | Why not |
+|---|---|---|---|
+| billed by the second | 389 | True | - |
+| billed by the minute | 403 | True | - |
+| billed by the minute, a machine for each session | 431 | True | - |
+| ten minutes at least, start 50 | 573 | True | - |
+| whole hours | 1189 | False | 1189 needed, 700 approved |
+| storage beside the machine | 389 | True | - |
+| commitment of 500 | 889 | False | 889 needed, 700 approved |
+| above the approved ceiling | 389 | False | 801 per hour, at most 800 |
+| unknown storage charge | None | False | unknown: storage_minor_units_per_hour |
+
+### Metadata and storage
+
+| Quantity | Needed at the bound | Limit |
+|---|---|---|
+| metadata, primary | 171101353 | 966367641 |
+| metadata, one retry of everything | 154316112 | 107374183 |
+| storage, primary | 943851177 | 6442450944 |
+| storage, one retry of everything | 927065936 | 2147483648 |
+
+Every operation can be retried alone; the retry pool holds 8 of the largest at once. 20 of 30 operations need more than the starting value of 524288 bytes, because a storage block may be closed after every row; each block then has its journal, manifest and index entry, and a repair may write those of the open shard again.
+
+### Machine
+
+| Condition | Before loading | Before an operation |
+|---|---|---|
+| free device memory | 64 GiB | 32 GiB |
+| free host memory | 48 GiB | 32 GiB |
+| free workspace | 16 GiB | its reservation and 1 GiB |
+
+Preferred, no condition: 64 GiB of host memory. The guard cannot interrupt a running kernel; an external shutdown that does not depend on this process is required.
 
 | Campaign limit | Primary | Shared retry reserve |
 |---|---|---|
@@ -83,14 +149,16 @@ This document permits nothing: no acquisition, provisioning, download, spending 
 
 | Quantity | Kind | Basis |
 |---|---|---|
-| cases, prompts, seeds, caps, reference work | verified fact | frozen plan and fixture, checked by digest |
+| cases, prompts, seeds, caps, planned reference work | verified fact | frozen plan and fixture, checked by digest |
+| reference work if storage closes blocks early | enforceable bound | every processed position as an isolated prefix; reserved and quoted, never mixed with the planned checkpoints |
+| metadata | enforceable bound | largest canonical records times largest counts, with one row in every block; the limits of the pools are checked before each write |
 | attempts, tokens, bytes, seconds, money | enforceable bound | reserved before every operation and checked during it; time is checked between forwards, never inside one |
 | time of one forward | planning estimate | a conservative estimate from the approved rate floors decides whether a forward may start: it has to fit into the time left, read again after each poll of the safeguards (R7). The guard cannot interrupt a running forward; an overrun is found when the forward has ended, and none follows. Only the independent external shutdown ends a forward that hangs |
 | activation bytes | planning estimate | raw size of the planned positions at their upper bounds |
 | device memory of model, cache and capture | planning estimate | known tensors only; workspace and allocator are not included |
 | throughput and duration | measured in the smoke | no value is required before; a floor bounds what an unknown one may cost |
-| peak device memory | measured in the smoke | before it, only the approved reserve and the free memory check protect the run |
-| metadata bytes of real sequences | measured in the smoke | observed per operation; the allowance stops, and is no bound |
+| peak device memory | measured in the smoke | before it, only the approved free memory protects the run: 64 GiB before loading, 32 GiB before each operation |
+| metadata bytes of real sequences | measured in the smoke | observed per operation beside its bound; no size of a real record is known |
 | overhead of synchronous capture | measured in a later phase | TV-3, against inference alone (H13) |
 | batch and context limits | measured in a later phase | TV-3 profiling |
 | equivalence of the hybrid reference (RP11) | measured in a later phase | calibration; the smoke uses isolated prefixes as the main method |
@@ -98,24 +166,24 @@ This document permits nothing: no acquisition, provisioning, download, spending 
 
 ## Open items in the order in which they can be closed
 
-| # | Item | After | Where | Evidence that closes it | Authority |
-|---|---|---|---|---|---|
-| 1 | independent closure review | - | owner decision | the reviewed package and its checksum | an independent reviewer, then the owner |
-| 2 | clean implementation commit | independent closure review | offline | the owner's commit of the reviewed sources; `implementation_commit` accepts nothing else | the owner writes Git state |
-| 3 | owner identity and trust | independent closure review | owner decision | production trust directory outside the checkout, not writable by the executing account, with one enrolled signer | enrolment by the owner |
-| 4 | metadata bound (G6) | independent closure review | owner decision | a decision whether the 10 GiB planning allowance is accepted as an enforced stop or a computed bound is required | the owner |
-| 5 | operation limits | independent closure review | owner decision | values for `OperationLimits`: rate floors, base and session seconds, host and device memory, temporary disk, metadata, hourly price ceiling. They are stops, not predictions | the owner |
-| 6 | standard storage boundary | independent closure review | owner decision | a configured index, or the decision that none applies to the smoke | the owner |
-| 7 | approval of the criteria | clean implementation commit; owner identity and trust | owner decision | a signed `approve_criteria` decision over plan, policies, procedure and scope, dated before the first observation (D-349) | the owner |
-| 8 | acquisition of model and tokenizer files | owner identity and trust | separately authorized acquisition | the pinned revisions as local safetensors and tokenizer files | a separate approval; this proposal permits no download |
-| 9 | provider and price | operation limits | owner decision | a chosen provider, a quoted price and a conservative cost inside USD 150 | the owner |
-| 10 | file identities | acquisition of model and tokenizer files | offline | inventory and SHA-256 of every file, special tokens, template digest, architecture check (`preflight`) | none beyond the acquisition |
-| 11 | safeguard sources | provider and price | separately authorized provisioning | an implemented and tested source for billing, allocation time, armed external shutdown, its deadline, allocation identity and interruption notices | a separate approval; account data are the owner's |
-| 12 | machine and software environment | provider and price; clean implementation commit | separately authorized provisioning | observed device, memory, driver and software identity on the allocated machine | a separate approval; no machine is provisioned |
-| 13 | real prompt lengths | file identities | offline | `measure_prompts` within the planned upper bounds | none beyond the acquisition |
-| 14 | complete execution documents | file identities; real prompt lengths; machine and software environment; operation limits; metadata bound (G6); standard storage boundary; approval of the criteria | offline | one document per operation and attention backend without an unresolved field | none; a document permits nothing |
-| 15 | signed execution authorization | complete execution documents; safeguard sources | owner decision | a signature over exactly these documents and limits, for the smoke alone | the owner |
-| 16 | clear incident record | signed execution authorization | offline | no open incident of an earlier attempt or campaign (`reconciliation.open_incidents`) | the owner where one has to be settled |
+| # | Item | State | After | Where | Evidence that closes it | Authority |
+|---|---|---|---|---|---|---|
+| 1 | independent closure review | open | - | owner decision | the reviewed package and its checksum | an independent reviewer, then the owner |
+| 2 | clean implementation commit | open | independent closure review | offline | the owner's commit of the reviewed sources; `implementation_commit` accepts nothing else | the owner writes Git state |
+| 3 | owner identity and trust | open | independent closure review | owner decision | production trust directory outside the checkout, not writable by the executing account, with one enrolled signer | enrolment by the owner |
+| 4 | metadata bound (G6) | limits approved and enforced offline; awaits the review | independent closure review | offline | the review of the enforced pools and computed bounds; the signed plan then names the digest of the resource policy | the owner approved the limits (TV-1-P2 D1, option C) |
+| 5 | operation limits | limits approved and enforced offline; awaits the review | independent closure review | offline | the review of the operation profile and the limits of TV-1. They are stops, not predictions; the smoke calibrates them | the owner approved the values (TV-1-P2 D2, option C) |
+| 6 | standard storage boundary | open | independent closure review | owner decision | a configured index, or the decision that none applies to the smoke | the owner |
+| 7 | approval of the criteria | open | clean implementation commit; owner identity and trust | owner decision | a signed `approve_criteria` decision over plan, policies, procedure and scope, dated before the first observation (D-349) | the owner |
+| 8 | acquisition of model and tokenizer files | open | owner identity and trust | separately authorized acquisition | the pinned revisions as local safetensors and tokenizer files | a separate approval; this proposal permits no download |
+| 9 | provider and price | open | operation limits | owner decision | a chosen provider and a quotation in which every charge is known (`PriceQuote`): at most USD 8.00 per hour in total, with fixed and minimum charges that leave the smoke inside USD 7.00, and USD 3.00 for retries | the owner |
+| 10 | file identities | open | acquisition of model and tokenizer files | offline | inventory and SHA-256 of every file, special tokens, template digest, architecture check (`preflight`) | none beyond the acquisition |
+| 11 | safeguard sources | open | provider and price | separately authorized provisioning | an implemented and tested source for billing, allocation time, armed external shutdown, its deadline, allocation identity and interruption notices | a separate approval; account data are the owner's |
+| 12 | machine and software environment | open | provider and price; clean implementation commit | separately authorized provisioning | observed device, memory, driver and software identity on the allocated machine | a separate approval; no machine is provisioned |
+| 13 | real prompt lengths | open | file identities | offline | `measure_prompts` within the planned upper bounds | none beyond the acquisition |
+| 14 | complete execution documents | open | file identities; real prompt lengths; machine and software environment; operation limits; metadata bound (G6); standard storage boundary; approval of the criteria | offline | one document per operation and attention backend without an unresolved field | none; a document permits nothing |
+| 15 | signed execution authorization | open | complete execution documents; safeguard sources | owner decision | a signature over exactly these documents and limits, for the smoke alone | the owner |
+| 16 | clear incident record | open | signed execution authorization | offline | no open incident of an earlier attempt or campaign (`reconciliation.open_incidents`) | the owner where one has to be settled |
 
 ## What the execution path answers today
 
@@ -125,16 +193,16 @@ This document permits nothing: no acquisition, provisioning, download, spending 
 - **documents · bounded_pretrained_validation / sdpa**: unresolved: environment.model_files_sha256; unresolved: environment.tokenizer_files_sha256; unresolved: environment.special_tokens; unresolved: environment.prompt_template_sha256; unresolved: environment.implementation_commit; unresolved: environment.software_sha256; unresolved: environment.device; unresolved: environment.device_memory_bytes; unresolved: resource_allocation_sha256; unresolved: authorization_plan_id; nothing was observed: the plan is a declaration; no technical authorization can be verified
 - **documents · bounded_pretrained_generation_validation / sdpa**: unresolved: environment.model_files_sha256; unresolved: environment.tokenizer_files_sha256; unresolved: environment.special_tokens; unresolved: environment.prompt_template_sha256; unresolved: environment.implementation_commit; unresolved: environment.software_sha256; unresolved: environment.device; unresolved: environment.device_memory_bytes; unresolved: resource_allocation_sha256; unresolved: authorization_plan_id; nothing was observed: the plan is a declaration; no technical authorization can be verified
 - **documents · bounded_pretrained_generation_validation / eager**: unresolved: environment.model_files_sha256; unresolved: environment.tokenizer_files_sha256; unresolved: environment.special_tokens; unresolved: environment.prompt_template_sha256; unresolved: environment.implementation_commit; unresolved: environment.software_sha256; unresolved: environment.device; unresolved: environment.device_memory_bytes; unresolved: resource_allocation_sha256; unresolved: authorization_plan_id; nothing was observed: the plan is a declaration; no technical authorization can be verified
-- **planning items**: independent review of the TV-I2 implementation: the items above are implemented and exercised offline only; their acceptance is not this table's; GPU time: an upper limit is approved; no throughput was observed; financial cost: an upper limit is approved; no quoted price; provider safeguards: no source of billing, allocation time, external shutdown or interruption notices exists; without one the ledger admits nothing under the production identity; peak device memory: known tensor parts only; smoke needs an approved reserve and is what measures the peak; storage metadata bound: the 10 GiB allowance is no bound; real prompt lengths: planned lengths are upper bounds from the text size; model and tokenizer files: no file hash was observed; standard boundary: not configured; priced as two indices at an unknown place; retry allowance: the campaign ledger applies one automatic retry from the approved reserve; it needs provider notices, and these figures contain no retry; resource figures for the final plan: all present figures are provisional; hardware and software environment: candidates only; owner identity: none is enrolled; signed execution authorization: each stage needs its own
+- **planning items**: independent review of the TV-I2 implementation: the items above are implemented and exercised offline only; their acceptance is not this table's; GPU time: an upper limit is approved; no throughput was observed; financial cost: an upper limit is approved; no quoted price; provider safeguards: no source of billing, allocation time, external shutdown or interruption notices exists; without one the ledger admits nothing under the production identity; peak device memory: known tensor parts only; the approved free memory (TV-1-P2) protects the smoke, which measures the peak; storage metadata bound: each operation is bounded and the pools are enforced (TV-1-P2); the size of real records was never measured, and the bound of the whole campaign exceeds its pool; real prompt lengths: planned lengths are upper bounds from the text size; model and tokenizer files: no file hash was observed; standard boundary: not configured; priced as two indices at an unknown place; retry allowance: the campaign ledger applies one automatic retry from the approved reserve; it needs provider notices, and these figures contain no retry; resource figures for the final plan: all present figures are provisional; hardware and software environment: candidates only; owner identity: none is enrolled; signed execution authorization: each stage needs its own
 
 ## No item waits for its own result
 
 | Planning item | What is needed before the smoke |
 |---|---|
-| GPU time | approved rate floors and the enforced limits of allocation; the duration itself is measured by the smoke |
+| GPU time | approved rate floors and the enforced limits of the phase; the duration itself is measured by the smoke |
 | financial cost | the quoted price times the enforced seconds; the bill is observed during the smoke |
-| peak device memory | an approved reserve above the known tensors and the free-memory check; the peak is measured by the smoke |
-| storage metadata bound | the owner's decision G6; the smoke measures the metadata of real sequences |
+| peak device memory | the approved free memory before loading and before each operation; the peak is measured by the smoke |
+| storage metadata bound | the computed bound of each operation and the enforced pools; the smoke measures the metadata of real sequences |
 | real prompt lengths | tokenization of the verified files, without a model |
 | resource figures for the final plan | figures priced again with the measured prompt lengths and the quoted price |
 
@@ -158,15 +226,13 @@ This document permits nothing: no acquisition, provisioning, download, spending 
 
 1. independent closure review
 2. owner identity and trust
-3. metadata bound (G6)
-4. operation limits
-5. standard storage boundary
-6. approval of the criteria
-7. acquisition of model and tokenizer files
-8. provider and price
-9. safeguard sources
-10. machine and software environment
-11. signed execution authorization
+3. standard storage boundary
+4. approval of the criteria
+5. acquisition of model and tokenizer files
+6. provider and price
+7. safeguard sources
+8. machine and software environment
+9. signed execution authorization
 
 ## Afterwards
 

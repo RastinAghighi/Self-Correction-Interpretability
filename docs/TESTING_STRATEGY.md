@@ -563,6 +563,47 @@ are shared by the session (`tests/conftest.py`): complete, with investigations, 
 The gate rejects synthetic evidence. Readiness tests that need a satisfied validation therefore use the fixture
 `derivable_qualification`, which replaces `gate_problems` in the test alone. No switch for that exists in the source.
 
+## TV-1-P2 metadata bounds and operation limits (2026-12-24)
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_p2_sizing.py` | runs in the core profile: reference work of the smoke, approved figures, scope, time, tariffs, loading, bounds, the meter, links and copies |
+| `tests/unit/test_tv_p2_ledger.py` | phases and sessions, paid time across sessions and machines, late and unreadable bills, exact fits, both pools, replay, what the owner signed |
+| `tests/unit/test_tv_p2_runner.py` | the fourteen scenarios; one row per block with every writer; refused records; interrupted repairs; loading; a changed profile |
+
+Bytes on disk are counted by a walk of the test itself, not by the production counter. The scenarios live in
+`selfcorr/testing/tv_resource_scenarios.py` and are also run by `scripts/tv_bounded_execution.py demonstrate --only limits`.
+
+### TV-1-P2.1 provider accounting and runtime enforcement (2026-12-24)
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_p21_reproductions.py` | the findings R1 and R2 of the review; all ten tests fail on the source of TV-1-P2 |
+| `tests/unit/test_tv_p21_enforcement.py` | changing and unknown readings, nested limits and exact boundaries, overruns at each end of an operation, sixteen conditions before loading, ended processes |
+| `tests/unit/test_tv_p21_oracle.py` | 24 random histories against an account that shares no code with the ledger |
+
+No existing test was changed. All three need the models profile.
+
+### TV-1-P2.2 failure of one monitoring source (2026-12-24)
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_p22_reproductions.py` | the finding R3 with the figures of the review and two neighbouring paths; each has a control that passes on TV-1-P2.1 |
+| `tests/unit/test_tv_p22_isolation.py` | 13 kinds of figures with 5 kinds of notices, 9 kinds of identity, seven moments of failure, ended processes, ended approvals, 8 histories of the account of TV-1-P2.1 |
+
+Expected charges are written as numbers. No existing test was changed. Both need the models profile.
+
+### TV-1-P2.3 consumption that is known only in part (2026-12-24)
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_p23_reproductions.py` | the finding R4 with the figures of the review (744 cents) and seven neighbouring losses; all but three controls fail on TV-1-P2.2 |
+| `tests/unit/test_tv_p23_histories.py` | 15 partial observations with 3 kinds of notices, several machines, figures that come and go, ended processes, uncertain machines, 20 random histories of three machines on the paper of TV-1-P2.1, which also predicts every admission |
+
+Three accepted tests demanded that a known figure is forgotten and were corrected: `test_an_unknown_figure_admits_nothing_and_is_never_recorded_as_zero`,
+`test_a_refused_session_records_an_overrun_and_a_complete_account` and the refused session in the histories of `test_tv_p21_oracle.py`. Names and
+ids are unchanged. The reasons are in the report. Both new modules need the models profile.
+
 ## Network policy: what is actually enforced
 
 * Default pytest suite: `tests/conftest.py` blocks `socket.connect`, `connect_ex`, `create_connection` and

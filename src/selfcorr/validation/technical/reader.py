@@ -338,8 +338,9 @@ class CampaignReader:
     def compare_twin(self, case_id: str, index: int, run: int = 0) -> dict[str, Any]:
         """:meth:`twin_comparison`, kept beside the results as a summary. No later evaluation reads it."""
         out = self.twin_comparison(case_id, index, run)
-        from ...generation.natural import create_exclusive
+        from ...generation.natural import _bytes, create_exclusive
 
+        self.ledger.admit_administrative(len(_bytes(out)), "a comparison")
         create_exclusive(self.results.root.parent / "comparisons" / f"{content_digest(out)}.json", out)
         return out
 

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator, Mapping, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, Optional, Sequence
 
 from ...contracts.execution_plan import DecisionSubject, EvidenceDecision, SignedReconciliation
 from ...contracts.operation_readiness import GateEvidence, content_identifier
@@ -348,13 +348,17 @@ def incident_report(states: Sequence[IncidentStatus]) -> tuple[str, str]:
     return canonical_json({"incidents": rows}) + "\n", "\n".join(out)
 
 
-def keep_decision(root: Path, item: SignedReconciliation) -> Path:
-    """Append one signed decision to the history. The same one again changes nothing; none is ever replaced or removed."""
-    from ...generation.natural import create_exclusive
+def keep_decision(root: Path, item: SignedReconciliation, *, room: Optional[Callable[[int, str], None]] = None) -> Path:
+    """Append one signed decision to the history. The same one again changes nothing; none is ever replaced or removed.
+    ``room``: :meth:`~.campaign_ledger.CampaignLedger.admit_administrative` of the campaign, asked before a new one is
+    written (TV-1-P2)."""
+    from ...generation.natural import _bytes, create_exclusive
 
     item = SignedReconciliation.model_validate(item.model_dump(mode="json"))
     data = item.model_dump(mode="json")
     p = Path(root) / f"{item.decision.reconciliation_id}-{content_digest(data)[:12]}.json"
+    if room is not None and not p.exists():
+        room(len(_bytes(data)), "a decision")
     p.parent.mkdir(parents=True, exist_ok=True)
     create_exclusive(p, data)
     return p

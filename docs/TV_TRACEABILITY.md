@@ -205,7 +205,7 @@ Counts: 47 operational; exercised offline, 27 implemented and verified offline, 
 | G3 | technical-only purpose through all records and admission | `validation/technical/assignments.py` | `test_a_natural_attempt_leaves_complete_verified_records` | Implemented, awaiting real empirical evidence | pretrained measurement |
 | G4 | RMS floor 1e-8; no regularization | `validation/technical/numerics.py` | `test_the_floor_excuses_nothing` | Implemented and verified offline | review during calibration |
 | G5 | real files, environment, prices | `validation/technical/execution.py` states them as unresolved | `test_a_plan_lists_what_is_unresolved_and_never_becomes_executable` | Awaiting owner decision or authorization | real files, environment and prices; observed by `preflight.py` when authorized |
-| G6 | 10 GiB metadata allowance is no bound | `campaign.py` keeps it provisional; `runner.py` reports the observed growth | `test_consumption_is_kept_by_kind_and_timings_are_never_added` | Partially implemented | a justified bound still needs observations of the real store; the allowance is not one |
+| G6 | 10 GiB metadata allowance is no bound | `metadata.py` bounds every operation, `resources.ResourcePolicy` holds the enforced pools (TV-1-P2) | `test_tv_p2_sizing.py`, `test_tv_p2_ledger.py`, `test_tv_p2_runner.py` | Implemented, awaiting real empirical evidence | the bound of later phases exceeds the approved 10 GiB; the limit stops the campaign |
 | RP1-RP10, RP12 | hybrid candidate: selection, bounds, coverage, identity (each row: TV-I1.2 report, section B) | `validation/technical/reference.py` | `test_tv_hybrid.py` | Implemented and verified offline | unqualified candidate |
 | RP11 | pretrained calibration of the candidate | `validation/technical/calibration.py`, `runner.run_calibration` | `test_the_long_decode_mechanics_nested_regimes_and_rp11` | Awaiting owner decision or authorization | work item implemented and exercised offline; the calibration itself: TV-3 |
 | LC1-LC8 | long-decode supplement (each row: TV-I1.3 report, section C) | `validation/technical/supplement.py`, `runner.run_supplement` | `test_the_long_decode_mechanics_nested_regimes_and_rp11`, `test_tv_admission.py` | Implemented, awaiting real empirical evidence | miniature lengths only; pretrained measurement; owner authorization |
@@ -313,8 +313,8 @@ means that nothing does. The last column is the later responsibility.
 | RCX1 | Reuse ExecutionPlan, PlanLimits, authorization and accounting. Preserve historical meanings and cumulative protections. | TV-I2-D4 | `validation/technical/campaign_ledger.py` extends `authorization/ledger.py` | `test_executions_share_one_history_and_none_can_forget_it` | U F | Implemented and verified offline | - | - |
 | RCX2 | Explicitly bound questions, generation attempts including retries, generated tokens including controlled feeds, storage bytes, GPU seconds, external calls and money. Scope questions to the approved fixture, keep external inference and judging at zero absent approval, and separately account for references. Missing never means unlimited. | TV-I2-D4 | seven dimensions; missing is unresolved; external calls stay zero; questions counted by identity | `test_unresolved_is_neither_zero_nor_unlimited`, `test_a_question_is_counted_once_across_controls_phases_retries_and_resumptions` | U | Awaiting owner decision or authorization | owner figures for questions and attempts in a signed plan | before TV-1 |
 | RCX3 | Preserve USD 150, 20 H200 hours, 1,000,000 generated tokens and 500 GiB with 90% primary and 10% shared retry allocations. Never automatically divert retry capacity to primary work. | TV-I2-D4 | `validation/technical/campaign.py` | `test_the_approved_limits_are_a_successor_and_belong_to_exactly_this_work`, `test_a_retry_that_the_reserve_cannot_pay_is_refused` | U F | Awaiting owner decision or authorization | the approved limits are no signed permission | before TV-1 |
-| RCX4 | Enforce cumulative campaign, phase and unit bounds. No expansion through narrower plans or reset by restart, revision, resume or retry. | TV-I2-D4 | `validation/technical/campaign_ledger.py` | `test_phase_limits_bind_together_with_the_campaign`, `test_a_changed_configuration_or_plan_never_continues_the_campaign` | U F | Implemented and verified offline | - | - |
-| RCX5 | Separate regular estimates, ceilings, limits, reservations, actuals and unknowns. Admit only on verified conservative bounds or enforceable limits. | TV-I2-D4 | `budget.Work` figures are never mixed | `test_the_kinds_of_work_stay_apart` | U | Implemented and verified offline | - | - |
+| RCX4 | Enforce cumulative campaign, phase and unit bounds. No expansion through narrower plans or reset by restart, revision, resume or retry. | TV-I2-D4 | `validation/technical/campaign_ledger.py` | `test_phase_limits_bind_together_with_the_campaign`, `test_a_changed_configuration_or_plan_never_continues_the_campaign`, `test_a_phase_pays_for_its_sessions_also_without_a_policy` (TV-1-P2) | U F | Implemented and verified offline | - | - |
+| RCX5 | Separate regular estimates, ceilings, limits, reservations, actuals and unknowns. Admit only on verified conservative bounds or enforceable limits. | TV-I2-D4 | `budget.Work` figures are never mixed | `test_the_kinds_of_work_stay_apart`, `test_the_smoke_shows_planned_and_conservative_reference_work_apart` (TV-1-P2) | U | Implemented and verified offline | - | - |
 | RCX6 | Preflight applicable resources, identities, dependencies, authorization and reserves. Unknowns block unless explicitly covered by an approved bounded measurement. | TV-I2-D4 | `validation/technical/campaign_ledger.py`, `preflight.py`, `monitor.py` | `test_what_does_not_fit_completely_never_starts`, `test_missing_safeguards_an_owner_stop_and_an_overrun_block_new_work` | U F P | Implemented, awaiting real empirical evidence | real bindings | TV-1 |
 | RCX7 | Durably reserve conservative amounts before work. Recover across interruptions and prevent double allocation with minimal coordination. | TV-I2-D4 | `validation/technical/campaign_ledger.py` | `test_a_process_that_ends_inside_the_ledger_loses_no_reservation`, `test_two_processes_never_share_one_session` | U F | Implemented and verified offline | - | - |
 | RCX8 | Include pending GPU operations, transfers, activation buffers, asynchronous writes, indivisible forwards and finalization. Leave safe shutdown headroom. | TV-I2-D4 | `runner.generation_bound`, `monitor.SHUTDOWN_MARGIN_SECONDS` | `test_the_guard_refuses_what_may_not_finish_and_stops_between_forwards`, `test_cancellation_while_writes_are_pending_leaves_nothing_running` | U F P | Implemented, awaiting real empirical evidence | pending device work: real hardware | TV-1 |
@@ -469,7 +469,7 @@ of the conditions keep their status; what changed is how they are enforced. Test
 | R3 references and realized facts | RE18, RE21, RC3-RC6 | `campaign_ledger.commit_reference`, `_realized_problems`, `results.ReferenceStore` | L: `test_realized_facts_are_those_of_the_generating_execution`; C: `test_a_replaced_reference_is_refused_and_not_computed_again` | Implemented and verified offline | - |
 | R4 attribution | RT2, RT3 | `campaign_ledger.cause_of`, `monitor.InfrastructureEvent` | L: `test_an_event_of_other_work_or_of_nothing_named_explains_nothing` | Implemented, awaiting real empirical evidence | a real provider that reports interruptions |
 | R5 one observation | RCX9, RT7 | `campaign_ledger._observe` | L: `test_recovery_may_itself_be_interrupted_anywhere` | Implemented and verified offline | - |
-| R6 size of results | RCX16 | `runner._sized`, `campaign_ledger.closing_bytes` | C: `test_the_computed_size_bounds_the_canonical_bytes`, `test_the_charge_covers_every_byte_that_was_written` | Partially implemented | the metadata bound of a campaign (G6) |
+| R6 size of results | RCX16 | `runner._sized`, `campaign_ledger.closing_bytes` | C: `test_the_computed_size_bounds_the_canonical_bytes`, `test_the_charge_covers_every_byte_that_was_written` | Implemented, awaiting real empirical evidence | section 9: bounded and enforced since TV-1-P2 |
 
 ## 8. Correction and findings of TV-I2.3
 
@@ -477,3 +477,45 @@ of the conditions keep their status; what changed is how they are enforced. Test
 |---|---|---|---|---|---|
 | R7 time of the poll | RCX8, RCX11, RCX17 | `monitor.OperationGuard`: the bound of the next forward is compared with a time read after every other check | `test_tv_i23_guard.py` | Implemented, awaiting real empirical evidence | duration of real polls and forwards |
 | K1-K12 self-review | see the report, section K | - | named there | Implemented and verified offline | - |
+
+## 9. TV-1-P2: metadata bounds and operation limits
+
+"MB1-MB18" and "OL1-OL22" are the conditions of TV-1-P2-D1 and TV-1-P2-D2. The table of all forty, with location, tests, status and
+limitation, is section T of `docs/TV_1_P2_METADATA_AND_OPERATION_LIMITS_REPORT.md`. Two earlier omissions were corrected with them:
+
+| Omission | Conditions | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|---|
+| the proposal showed only the planned reference work | RC1-RC7, RCX5, RCX14, IV17 | `inspection.smoke_references`, `proposal.py` | `test_the_smoke_shows_planned_and_conservative_reference_work_apart` | Implemented and verified offline | - |
+| session overhead was charged to the campaign and to no phase | RCX4, RCX7, RCX11 | `campaign_ledger.reserve_overhead`, `phase_use` | `test_a_phase_pays_for_its_sessions_also_without_a_policy`, `test_time_between_sessions_is_charged_once` | Implemented, awaiting real empirical evidence | a real clock and bill |
+
+## 10. TV-1-P2.1: provider accounting and runtime enforcement
+
+| Finding | Conditions | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|---|
+| R1 a second reading replaced the validated one, and unknown became zero | OL4, OL7, OL9 | `monitor.observe`, `campaign_ledger._outside`, `_charge`, `_session_use` | `test_tv_p21_reproductions.py` (r1), `test_tv_p21_oracle.py`, enforcement A and E | Implemented, awaiting real empirical evidence | a real clock and bill |
+| R2 cumulative use was not enforced during work, and safeguards not directly before loading | OL4, OL7, OL9, OL10, OL11 | `campaign_ledger.consumption_problem`, `monitor.OperationGuard`, `runner._before_loading` | `test_tv_p21_reproductions.py` (r2), enforcement B to E | Implemented, awaiting real empirical evidence | the safeguard sources of a provider |
+
+Findings of the self-review are in section H of `docs/TV_1_P2_1_PROVIDER_ACCOUNTING_AND_RUNTIME_ENFORCEMENT_REPORT.md`.
+
+## 11. TV-1-P2.2: failure of one monitoring source
+
+| Finding | Conditions | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|---|
+| R3 a failed source of notices discarded the figures of the machine | R1, R2, OL4, OL7, OL9, OL10 | `monitor.observe` | `test_tv_p22_reproductions.py` (r3), `test_tv_p22_isolation.py` | Implemented, awaiting real empirical evidence | the sources of a provider |
+| S1 a refused session forgot what the machine had cost | R1, OL9 | `campaign_ledger._keep_refused` | `test_s1_a_refused_session_does_not_forget_the_machine`, `test_a_refused_session_records_an_overrun_and_a_complete_account` | Implemented, awaiting real empirical evidence | the same |
+| S2 a failed source could make a defect of the work look like an interruption | RT2, RT3 | `campaign_ledger._observe` | `test_s2_a_failure_of_the_work_does_not_become_an_interruption`, `test_use_beyond_the_bound_is_kept_when_the_notices_fail` | Implemented, awaiting real empirical evidence | the same |
+
+Details: `docs/TV_1_P2_2_PROVIDER_OBSERVATION_FAILURE_ISOLATION_REPORT.md`.
+
+## 12. TV-1-P2.3: consumption that is known only in part
+
+| Finding | Conditions | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|---|
+| R4 a refused session forgot a single known figure | OL4, OL7, OL9, R1, R3 | `campaign_ledger._remember`, `_keep_reports`, `_unwritten` | `test_tv_p23_reproductions.py` (r4), `test_tv_p23_histories.py` | Implemented, awaiting real empirical evidence | the sources of a provider |
+| S1, S7 a launch refused before its reservation | the same | `runner._before_loading`, `campaign_ledger.remember_consumption` | `test_s1_*`, `test_s7_*` | Implemented, awaiting real empirical evidence | the same |
+| S2, S3, S4, S6 other refusals, operations, polls, settlements | the same | `reserve_overhead`, `admit`, `consumption_problem`, `settle_overhead`, `_reserve_or_remember` | `test_s2_*`, `test_s3_*`, `test_s4_*`, `test_s6_*` | Implemented, awaiting real empirical evidence | the same |
+| S5 time that was recorded early was charged again | OL7, R7 | `campaign_ledger._session_use` | `test_s5_*` | Implemented, awaiting real empirical evidence | the same |
+| S8 the fixed charges of a machine that just started | OL8, OL9 | `campaign_ledger._unwritten` | `test_the_quoted_fee_of_a_machine_that_just_started` | Implemented, awaiting real empirical evidence | a real quotation |
+
+This replaces S1 of section 11 as far as it speaks of `_keep_refused`, which no longer exists.
+Details: `docs/TV_1_P2_3_PARTIAL_CONSUMPTION_PRESERVATION_REPORT.md`.

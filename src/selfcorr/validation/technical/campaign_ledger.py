@@ -24,6 +24,13 @@ reference completion names one forward, its unit and the digest of its tensors. 
 finding a file never creates one. Settlements of TV-I2.2 have no commitment. They keep their charge and stay readable,
 but they establish nothing further.
 
+**Phases, metadata and paid time (TV-1-P2).** Under a :class:`~.resources.ResourcePolicy` the signed plan names the policy
+and ONE phase. Every record of that execution, its session overhead included, is charged to this phase and to the campaign,
+from the primary pool or, for an admitted retry, from the retry pool. Metadata is a part of the reserved storage and has
+pools of its own; its amounts stand in the ``detail`` of the same records, so there is no second ledger. What an allocation
+of a machine cost before a session began is charged with that session. Without a policy everything means what it meant;
+then a synthetic identity is needed, because an allowance that nothing enforced admits no real work.
+
 Deleting the whole accounting location destroys the evidence of use; that is the owner's directory, and its protection
 is the assumption this rests on."""
 
@@ -45,8 +52,11 @@ from ...storage.ids import canonical_json, content_digest
 from .budget import (TRANSIENT_FAILURES, ZERO, Amounts, PhaseLimit, UnitAttempt, attempt_id, attempt_problems, balances,
                      history_problems, shortfalls, total)
 from .campaign import CampaignConfiguration
-from .monitor import InfrastructureEvent, missing_safeguards, session_name
+from .monitor import InfrastructureEvent, Observation, Readings, missing_safeguards, observe, session_name
+from .metadata import held, session_bytes
 from .reference import REFERENCE_ORIGIN, STORAGE_EVENTS, ReferenceIdentity, ReferenceWork
+from .resources import (REASON_CHARACTERS, RECOVERY_SESSIONS, OperationLimits, PriceQuote, ResourcePolicy, fits,
+                        quote_problems, session_record_bytes)
 from .work import LogicalUnit, PlannedWork, RealizedSequence, distinct_questions
 
 CAMPAIGN_ID = re.compile(r"^tvc-[a-z0-9][a-z0-9-]{2,40}$")
@@ -63,6 +73,7 @@ class UnitRequest(NamedTuple):
     unit: LogicalUnit
     bound: Amounts
     references: ReferenceWork = NONE
+    metadata: Optional[int] = None                     # of ``bound.storage_bytes``; required under a resource policy
 
 
 class UnitResult(NamedTuple):
@@ -73,12 +84,28 @@ class UnitResult(NamedTuple):
     references: ReferenceWork = NONE
     failure: Optional[str] = None
     failure_evidence_sha256: Optional[str] = None
+    metadata: Optional[int] = None
 
 
 class Operation(NamedTuple):
     key: str
     attempts: tuple[UnitAttempt, ...]
     references: tuple[ReferenceWork, ...]
+    metadata: tuple[int, ...] = ()                     # reserved for each unit; empty without a resource policy
+
+
+class Overhead(NamedTuple):
+    """Machine time of one session that belongs to no unit. ``phase`` is ``None`` where the record names none."""
+
+    phase: Optional[str]
+    amounts: Amounts
+    metadata: int
+    allocation: Optional[str]
+
+
+def _highest(table: dict[str, tuple[int, int]], allocation: str, seconds: Optional[int], money: Optional[int]) -> None:
+    have = table.get(allocation, (0, 0))
+    table[allocation] = (max(have[0], seconds or 0), max(have[1], money or 0))
 
 
 def _sha(record: Mapping[str, Any]) -> str:
@@ -102,12 +129,13 @@ def record_bytes(record: Mapping[str, Any]) -> int:
 def settlement_of(op: Operation, results: Sequence[UnitResult]) -> list[dict[str, Any]]:
     """The outcome of every unit as a result and its commitment state it."""
     return [{"attempt_id": a.attempt_id, "state": r.state, "failure": r.failure, "consumed": r.consumed.model_dump(mode="json"),
-             "references": list(r.references)} for a, r in zip(op.attempts, results, strict=True)]
+             "references": list(r.references), **({"metadata": r.metadata} if op.metadata else {})}
+            for a, r in zip(op.attempts, results, strict=True)]
 
 
 def results_of(settlement: Sequence[Mapping[str, Any]], sha256: str) -> list[UnitResult]:
     return [UnitResult(x["state"], Amounts.model_validate(x["consumed"]), ReferenceWork(*x["references"]), x["failure"],
-                       sha256 if x["failure"] else None) for x in settlement]
+                       sha256 if x["failure"] else None, x.get("metadata")) for x in settlement]
 
 
 def cause_of(observation: Mapping[str, Any]) -> str:
@@ -137,7 +165,7 @@ class CampaignLedger(ExecutionLedger):
 
     def __init__(self, authority, configuration: CampaignConfiguration, work: PlannedWork, *, monitor,
                  phases: Sequence[PhaseLimit] = (), fault: Optional[Callable[[str], None]] = None,
-                 accounting_only: bool = False):
+                 accounting_only: bool = False, policy: Optional[ResourcePolicy] = None, quote: Optional[PriceQuote] = None):
         from ...generation.authority import TechnicalAuthority
 
         if type(authority) is not TechnicalAuthority:
@@ -146,6 +174,8 @@ class CampaignLedger(ExecutionLedger):
         self.authority, self.monitor, self.work = authority, monitor, work
         self.configuration = CampaignConfiguration.model_validate(configuration.model_dump(mode="json"))
         self.phases = tuple(PhaseLimit.model_validate(p.model_dump(mode="json")) for p in phases)
+        self.policy = None if policy is None else ResourcePolicy.model_validate(policy.model_dump(mode="json"))
+        self.quote = None if quote is None else PriceQuote.model_validate(quote.model_dump(mode="json"))
         trust = authority.trust()
         super().__init__(trust.accounting_root / "technical" / authority.approval.plan.execution_id, authority.approval,
                          trust, authority.context, clock=authority.now, fault=fault, accounting_only=accounting_only)
@@ -161,6 +191,7 @@ class CampaignLedger(ExecutionLedger):
             problems.append("the work does not state the frozen checkpoint seed")
         if work.sources != named:
             problems.append("the work is not that of the campaign configuration")
+        problems += self._policy_problems()
         if problems:
             raise AuthorizationRefused(problems)
         self._events: list[dict] = []
@@ -172,8 +203,34 @@ class CampaignLedger(ExecutionLedger):
         self._commits: dict[tuple[str, str], dict] = {}
         self._legacy: set[tuple[str, str]] = set()     # settled with a result before commitments existed
         self.recorded_bytes = 0                        # what this object wrote here
-        self._overhead = ZERO
+        self._overheads: dict[tuple[str, str], Overhead] = {}
+        self._metadata: dict[str, tuple[int, int]] = {}   # attempt id -> (reserved, charged)
+        self._allocated: dict[str, Optional[str]] = {}    # attempt id -> allocation of the machine
+        self._reported: dict[str, tuple[int, int]] = {}   # allocation -> highest (seconds, bill) in the records
+        self._seen: dict[str, tuple[int, int]] = {}       # the same with what this process was told since
+        self.administrative_roots: tuple[Path, ...] = ()  # results of the administration outside this location
+        self.room: Optional[Callable[[str, int], None]] = None  # meter of the running operation
         self._cache: dict[tuple[str, int, int], dict] = {}
+
+    def _policy_problems(self) -> list[str]:
+        """The policy against what the owner signed. The signature names its digest and the phase; no caller does."""
+        named, phase = self.plan.policies.get("resource_policy_sha256"), self.plan.policies.get("campaign_phase")
+        if self.policy is None:
+            if named is not None:
+                return ["the signed plan names a resource policy that was not given"]
+            return [] if self.authority.synthetic else [
+                "no enforced resource policy: a provisional metadata allowance and campaign totals admit no real work"]
+        out = self.policy.nesting_problems(self.configuration)
+        if named != self.policy.sha256:
+            out.append("the signed plan names another resource policy")
+        if phase != self.policy.phase.name:
+            out.append(f"the signed plan is for phase {phase!r}; the approved limits are those of {self.policy.phase.name!r}")
+        if self.phases:
+            out.append("a resource policy states the limits of its phase; no others are added")
+        price = self.plan.policies.get("price_quote_sha256")
+        if (None if self.quote is None else self.quote.sha256) != price:
+            out.append("the signed plan names another price quotation")
+        return out
 
     # -- places
     @property
@@ -232,6 +289,7 @@ class CampaignLedger(ExecutionLedger):
         self.campaign_root.mkdir(parents=True, exist_ok=True)
         with self._campaign_lock():
             self._found_campaign()
+            self._may_open(take_over)
         super().open(take_over=take_over)
         try:
             with self._campaign_lock():
@@ -247,7 +305,9 @@ class CampaignLedger(ExecutionLedger):
         home, content = self.campaign_root / "campaign.json", {
             "campaign_id": self.campaign_id, "configuration": self.configuration.model_dump(mode="json"),
             "configuration_sha256": self.configuration.sha256,
-            "phases": [p.model_dump(mode="json") for p in self.phases]}
+            "phases": [p.model_dump(mode="json") for p in self.phases],
+            **({} if self.policy is None else {"resource_policy": self.policy.model_dump(mode="json"),
+                                               "resource_policy_sha256": self.policy.sha256})}
         members = {self._plain(p).get("execution_id") for p in self.trust.accounting_root.glob("campaign-*/member-*.json")}
         orphans = sorted({p.parent.name for p in (self.trust.accounting_root / "technical").glob("*/reserve-*.json")} - members)
         if orphans:                                    # use that no campaign counts, whichever execution opens now
@@ -266,6 +326,54 @@ class CampaignLedger(ExecutionLedger):
         if any(self.campaign_root.glob("event-*.json")) or any(self.campaign_root.glob("member-*.json")):
             raise CampaignRefused("campaign records without their configuration; owner review required")
         self._put(home, content)
+
+    # -- administrative records (M1, M9, M11, M12)
+    def administrative(self) -> int:
+        """Bytes that no operation and no session reserved: measured, so no restart forgets them."""
+        roots = [self.campaign_root / "campaign.json", *self.campaign_root.glob("member-*.json"), *self.administrative_roots]
+        for k in {self.plan.execution_id, *self._members()}:
+            home = self.trust.accounting_root / "technical" / k
+            roots += [home / "execution.json", *home.glob("session-*.open"), self.trust.accounting_root / k / "registration.json"]
+        return held(roots).metadata
+
+    def _administrative_problem(self, more: int, what: str, *, finishing: bool = False) -> Optional[str]:
+        assert self.policy is not None
+        share = self.policy.phase.administrative_bytes
+        kept = 0 if finishing else RECOVERY_SESSIONS * session_record_bytes()
+        have = self.administrative()
+        if have + more + kept <= share:
+            return None
+        return f"administrative metadata: {what} needs {more} bytes, {have} are used and {kept} kept for recovery, at most {share}"
+
+    def unused_metadata(self, roots: Sequence[Path]) -> int:
+        """Reserved or charged metadata that lies on no disk yet: room for a recovery, which gets no reservation of its own.
+        ``roots`` hold everything outside this location; each file counts once."""
+        homes = [self.trust.accounting_root / "technical" / k for k in {self.plan.execution_id, *self._members()}]
+        there = held([self.campaign_root, *homes, *(self.trust.accounting_root / h.name / "registration.json" for h in homes),
+                      *roots, *self.administrative_roots]).metadata
+        return sum(v[1] for v in self._metadata.values()) + sum(o.metadata for o in self._overheads.values()) - (
+            there - self.administrative())
+
+    def admit_administrative(self, n: int, what: str) -> None:
+        """Before a report, a comparison or a decision is kept. Without a policy nothing is bounded here."""
+        problem = None if self.policy is None else self._administrative_problem(n, what)
+        if problem:
+            raise CampaignRefused(problem)
+
+    def _may_open(self, take_over: Optional[str]) -> None:
+        """A session record is written before anything is replayed, so its room is established first. What is kept for
+        recovery opens sessions that finish earlier work; whether they may start any is decided at each admission."""
+        if self.policy is None:
+            return
+        if take_over is not None and len(take_over) > REASON_CHARACTERS:
+            raise CampaignRefused(f"a session states its reason in at most {REASON_CHARACTERS} characters")
+        new = session_record_bytes()
+        if self.plan.execution_id not in self._members():
+            new += record_bytes({"number": 999_999, "execution_id": self.plan.execution_id, "plan_id": self.plan.plan_id,
+                                 "approval": self.approval.model_dump(mode="json")}) + 2 * 4096
+        problem = self._administrative_problem(new, "another session", finishing=self.accounting_only or take_over is not None)
+        if problem:
+            raise CampaignRefused(problem)
 
     @staticmethod
     def _plain(p: Path) -> dict:
@@ -472,6 +580,8 @@ class CampaignLedger(ExecutionLedger):
             path = self.campaign_root / f"reference-{key}.json"
             if problems or path.exists():
                 raise CampaignRefused(f"{attempt}: no completed reference: {'; '.join(problems) or 'it exists already'}")
+            if self.room is not None:                  # TV-1-P2: its bytes are inside the reservation of the operation
+                self.room("reference completion", record_bytes(record))
             self._hit("before_reference")
             self._put(path, record)
             self._hit("after_reference")
@@ -514,7 +624,8 @@ class CampaignLedger(ExecutionLedger):
     def _replay(self) -> None:
         """Everything again from the records of every member; then the pure rules over all of it."""
         self._events, self._units, self._refs, self._realized, self._unverified = [], {}, {}, [], []
-        self._results, self._commits, self._legacy, self._overhead = {}, {}, set(), ZERO
+        self._results, self._commits, self._legacy = {}, {}, set()
+        self._overheads, self._metadata, self._allocated, self._reported = {}, {}, {}, {}
         members = self._members()
         records = {k: self._records_of(k) for k in members}
         for k in members:
@@ -544,14 +655,27 @@ class CampaignLedger(ExecutionLedger):
         if not isinstance(detail, dict):
             raise CampaignRefused(f"{d.get('key')}: a campaign record without its units")
         if "overhead" in detail:                       # machine time that belongs to no unit
+            amounts = Amounts(**{k: d["amounts"].get(k, 0) for k in LIMIT_DIMENSIONS})
             if kind == "reserve":
-                self._overhead = self._overhead + Amounts(**d["amounts"])
-            else:
-                before = next(x["amounts"] for x in self._events if x["kind"] == "reserve" and x["key"] == d["key"] and
-                              x["execution_id"] == execution)
-                self._overhead = Amounts(**{k: getattr(self._overhead, k) - before.get(k, 0) + d["amounts"].get(k, 0)
-                                            for k in LIMIT_DIMENSIONS})
+                if self.policy is not None and (detail.get("phase"), type(detail.get("metadata"))) != (self.policy.phase.name, int):
+                    raise CampaignRefused(f"{d['key']}: session overhead without its phase and its metadata")
+                self._overheads[(execution, d["key"])] = Overhead(
+                    detail.get("phase"), amounts, detail.get("metadata", 0), detail.get("allocation_id"))
+                if detail.get("observed"):             # what the provider had reported in all, whatever is settled later
+                    _highest(self._reported, detail["allocation_id"], *detail["observed"])
+                    _highest(self._seen, detail["allocation_id"], *detail["observed"])
+            else:                                      # the metadata stays charged as it was reserved
+                self._overheads[(execution, d["key"])] = self._overheads[(execution, d["key"])]._replace(amounts=amounts)
             return
+        metadata = detail.get("metadata") or [None] * len(detail["units"])
+        if self.policy is not None and any(type(m) is not int for m in metadata):
+            raise CampaignRefused(f"{d['key']}: a record without its metadata; it was made without the enforced limits")
+        for raw, m in zip(detail["units"], metadata, strict=True):
+            if m is not None:
+                k = raw["attempt_id"]
+                self._metadata[k] = (m, m) if kind == "reserve" else (self._metadata.get(k, (m, m))[0], m)
+            if kind == "reserve":
+                self._allocated[raw["attempt_id"]] = detail.get("allocation_id")
         for raw, work in zip(detail["units"], detail["references"], strict=True):
             a = UnitAttempt.model_validate(raw)
             mine = self._units.setdefault(a.unit.unit_id, {})
@@ -585,6 +709,8 @@ class CampaignLedger(ExecutionLedger):
         if c is None:
             released = [u for u in detail["units"] for k, v in u["reserved"].items() if k not in ("generation_attempts", "questions")
                         and v is not None and (u["consumed"] or {}).get(k) is not None and u["consumed"][k] < v]
+            released += [u for u in detail["units"] if self._metadata.get(u["attempt_id"], (0, 0))[1] < self._metadata.get(
+                u["attempt_id"], (0, 0))[0]]
             if done or released or detail["commitment_sha256"] or detail["result_sha256"] or not detail["observation"]:
                 raise CampaignRefused(f"{key}: settled with an outcome that its execution never committed to")
             return
@@ -593,6 +719,10 @@ class CampaignLedger(ExecutionLedger):
         kept = [(u["state"], u["failure"], {**u["consumed"], "generation_attempts": None, "questions": None},
                  r if u["state"] == "completed" else None) for u, r in zip(detail["units"], detail["references"])]
         said = [(s, f, {**u, "generation_attempts": None, "questions": None}, r) for s, f, u, r in said]
+        if self._metadata and [self._metadata[x["attempt_id"]][0] if x.get("metadata") is None else x["metadata"] for x in c["settlement"]
+                               if x["attempt_id"] in self._metadata] != [self._metadata[u["attempt_id"]][1] for u in detail["units"]
+                                                                         if u["attempt_id"] in self._metadata]:
+            raise CampaignRefused(f"{key}: settled with other metadata than its execution committed to")
         if (detail["commitment_sha256"], detail["result_sha256"]) != (_sha(c), c["result"]["sha256"]) or said != kept:
             raise CampaignRefused(f"{key}: settled with another outcome than its execution committed to")
         self._results[c["result"]["sha256"]] = (execution, key)
@@ -643,7 +773,152 @@ class CampaignLedger(ExecutionLedger):
 
     @property
     def overhead(self) -> Amounts:
-        return self._overhead
+        return total(o.amounts for o in self._overheads.values()) + self._uncovered()
+
+    def overhead_of(self, phase: str) -> Amounts:
+        """Session overhead that ``phase`` has to answer for. A record of before TV-1-P2 names no phase: nobody knows
+        which one it was, so none may ignore it."""
+        return total(o.amounts for o in self._overheads.values() if o.phase in (None, phase)) + self._uncovered()
+
+    def phase_use(self, phase, retry: Optional[bool] = None, *, ahead: Optional[tuple[str, int]] = None
+                  ) -> tuple[Amounts, ReferenceWork, int]:
+        """(amounts, reference work, metadata) charged to a phase: reservations that nobody settled, unknown use and the
+        overhead of its sessions included, and what a provider reported beyond them. ``retry``: one pool; ``None``: both
+        together. ``ahead``: see :meth:`_uncovered`."""
+        mine = [a for a in self.attempts if a.unit.slot.case_id in phase.case_ids and (retry is None or (a.number == 2) == retry)]
+        over = [] if retry else [o for o in self._overheads.values() if o.phase in (None, phase.name)]
+        used = total([*(a.charge for a in mine), *(o.amounts for o in over), *([] if retry else [self._uncovered(ahead)])])
+        asked = {a.unit.question_id for a in mine if a.number == 1} - {None}
+        return (used.model_copy(update={"questions": len(asked)}), sum((self._refs[a.attempt_id] for a in mine), NONE),
+                sum(self._metadata.get(a.attempt_id, (0, 0))[1] for a in mine) + sum(o.metadata for o in over))
+
+    def allocation_charges(self, allocation: Optional[str], *, without: Optional[tuple[str, str]] = None) -> Amounts:
+        """Everything charged for work and sessions on one allocation of a machine."""
+        return total([*(a.charge for a in self.attempts if allocation and self._allocated.get(a.attempt_id) == allocation), *(
+            o.amounts for k, o in self._overheads.items() if allocation and o.allocation == allocation and k != without)])
+
+    def _uncovered(self, ahead: Optional[tuple[str, int]] = None, *, only: Optional[str] = None) -> Amounts:
+        """What providers reported beyond everything charged on the same allocation (TV-1-P2.1). Of a report and the charges
+        for the same machine the higher one counts, never both, so a settlement that returns a part of its reservation cannot
+        take a report back. ``ahead``: (allocation, seconds) of work that begins now; ``only``: one allocation. Empty without a
+        policy."""
+        seconds = money = 0
+        for allocation, (s, m) in self._seen.items():
+            if only not in (None, allocation):
+                continue
+            more, have = ahead[1] if ahead and ahead[0] == allocation else 0, self.allocation_charges(allocation)
+            seconds += max(s + more - (have.gpu_seconds or 0), 0)
+            money += max(self._cost(s, m) + self._price(more) - (have.money_minor_units or 0), 0)
+        return ZERO.model_copy(update={"gpu_seconds": seconds, "money_minor_units": money})
+
+    def _price(self, seconds: int) -> int:
+        assert self.policy is not None
+        return self.policy.profile.limits.money(seconds)
+
+    def _cost(self, clock: int, bill: int) -> int:
+        """What one allocation costs in all: its bill, or the price of its whole clock where that is higher. In all, because a
+        price for the seconds since the last charge would be added to a bill that contains them already."""
+        return max(self._price(clock) + (0 if self.quote is None or self.quote.unknown else self.quote.surcharge), bill)
+
+    def _note(self, seen: Observation) -> None:
+        """Remember the highest figures of an allocation. A figure that nobody knows adds nothing and removes nothing."""
+        if self.policy is not None and seen.allocation:
+            _highest(self._seen, seen.allocation, seen.known("allocated_seconds") or 0, seen.known("billed_minor_units") or 0)
+
+    def _exceeded(self, ahead: Optional[tuple[str, int]] = None, *, ended: bool = True) -> list[str]:
+        """Signed limits on time and money that the charges and the reports are above. Before further work the time that is kept
+        for the shutdown has to be free too; work that has ended may have used a limit exactly."""
+        assert self.policy is not None
+        phase, out = self.policy.phase, []
+        extra, dimensions = self._uncovered(ahead), ("gpu_seconds", "money_minor_units")
+        kept = {"gpu_seconds": phase.protected_seconds, "money_minor_units": self._price(phase.protected_seconds)}
+        for retry, name in ((False, "primary"), (True, "retry")):
+            used, limit = self.phase_use(phase, retry, ahead=ahead)[0], phase.pool(retry).amounts
+            campaign = self.configuration.allocation.retry_reserve if retry else self.configuration.allocation.primary
+            whole = total([*(a.charge for a in self.attempts if (a.number == 2) == retry), *([] if retry else [
+                *(o.amounts for o in self._overheads.values()), extra])])
+            for k in dimensions:
+                keep = 0 if ended or retry or not getattr(extra, k) else kept[k]
+                if getattr(used, k) + keep > getattr(limit, k):
+                    out.append(f"phase {phase.name}, {name}: {k}: {getattr(used, k)} used" + (
+                        f" and {keep} kept for the shutdown" if keep else "") + f", at most {getattr(limit, k)}")
+                if getattr(whole, k) > (getattr(campaign, k) or 0):
+                    out.append(f"campaign, {name}: {k}: {getattr(whole, k)} used, at most {getattr(campaign, k)}")
+        signed = self.usage()
+        for k in dimensions:
+            used_here = signed[k]["settled"] + signed[k]["outstanding"] + getattr(extra, k)
+            if used_here > signed[k]["limit"]:
+                out.append(f"signed execution: {k}: {used_here} used, at most {signed[k]['limit']}")
+        return out
+
+    def consumption_problem(self, seen: Observation, starting: int = 0, ended: bool = False) -> Optional[str]:
+        """For the guard of a running operation and before a model is loaded: why the provider's own figures end the work.
+        ``starting``: seconds that begin now; ``ended``: the work is done and only has to be within the limits. What no charge
+        covers is written down at once, before anybody can end this process. Without a policy nothing is compared."""
+        if self.policy is None:
+            return None
+        self._note(seen)
+        mine = self._overheads.get((self.plan.execution_id, f"overhead-{self._session:06d}-session"))
+        if mine is None:
+            self._remember_now()
+            return "the machine time of this session was never reserved"
+        if seen.allocation and mine.allocation != seen.allocation:
+            self._remember_now()
+            return f"the allocation is now {seen.allocation}, the session was reserved on {mine.allocation}"
+        ahead = (mine.allocation, starting) if mine.allocation else None
+        problems = self._exceeded(ahead, ended=ended)
+        self._remember_now()
+        if problems:
+            return "the provider reports consumption beyond the approved limits: " + "; ".join(problems)
+        return None
+
+    def _unwritten(self) -> list[str]:
+        """Allocations that cost more than everything charged on them, as far as no record says so yet. The fixed charges of the
+        quotation are due from the first look at a machine, also while its clock is at zero."""
+        out = []
+        for allocation, (s, m) in self._seen.items():
+            more, (rs, rm) = self._uncovered(only=allocation), self._reported.get(allocation, (0, 0))
+            if (more.gpu_seconds or more.money_minor_units) and (allocation not in self._reported or s > rs or m > rm):
+                out.append(allocation)
+        return out
+
+    def _remember(self, seen: Observation) -> None:
+        """What a machine is known to have cost stays charged whatever is decided about the work, also if only its time or only its
+        bill is known: nobody can rely on seeing the same machine again (TV-1-P2.3, R4). The caller holds the accounting."""
+        if self.policy is not None:
+            self._note(seen)
+            self._keep_reports()
+
+    def _reserve_or_remember(self, key: str, need: Amounts, detail: dict, seen: Observation) -> bool:
+        """The signed limits refuse here, after every other check. That is a refusal like the others."""
+        try:
+            return self._reserve(key, need.model_dump(), detail)
+        except (LedgerRefused, AuthorizationRefused):
+            self._remember(seen)
+            raise
+
+    def _remember_now(self) -> None:
+        if self._unwritten():                          # nothing is locked or written while the charges cover the reports
+            with self._changing():
+                self._fresh()
+                self._keep_reports()
+
+    def remember_consumption(self, seen: Observation, *, refused: bool) -> None:
+        """For a caller that looked before any session exists. If it begins nothing, the figures are written down now; otherwise
+        the next decision knows them, also if the provider has become silent by then."""
+        if self.policy is not None:
+            self._note(seen)
+            if refused:
+                self._remember_now()
+
+    def _keep(self, seen: Observation) -> None:
+        """Write down what a provider reported and nothing covers. The caller holds the accounting (:meth:`_changing`), which cannot
+        be taken twice. Without a valid approval nothing new can be reserved; then the settlement of the session carries it,
+        and no other work starts either."""
+        try:
+            self._charge(seen, "reported by the provider")
+        except AuthorizationRefused:
+            pass
 
     def _fresh(self) -> None:
         """Another execution of the campaign may have recorded something since."""
@@ -655,10 +930,14 @@ class CampaignLedger(ExecutionLedger):
     def admission_problems(self, requests: Sequence[UnitRequest], *, realized: Sequence[RealizedSequence] = (),
                            established_by: Optional[str] = None) -> list[str]:
         """Why these units must not start together now. Nothing is recorded."""
+        return self._admission_problems(requests, realized, established_by, observe(self.monitor))
+
+    def _admission_problems(self, requests: Sequence[UnitRequest], realized: Sequence[RealizedSequence],
+                            established_by: Optional[str], seen: Observation) -> list[str]:
         why = self.stop_reason()
         if why is not None:
             return [why[1]]
-        out = missing_safeguards(self.monitor, synthetic=self.authority.synthetic)
+        out = missing_safeguards(self.monitor, synthetic=self.authority.synthetic, seen=seen)
         if self.overruns():
             out.append(f"work used more than its bound: {sorted(self.overruns())}; the bounds are no longer believed")
         if not requests or len({r.unit.unit_id for r in requests}) != len(requests):
@@ -692,15 +971,14 @@ class CampaignLedger(ExecutionLedger):
                 need = need.model_copy(update={"questions": 0})
             left = limit if balance is None else balance.remaining
             if not retry:
-                left = Amounts(**{k: None if getattr(left, k) is None else max(0, getattr(left, k) - getattr(
-                    self._overhead, k)) for k in LIMIT_DIMENSIONS})
+                left = self._after_overhead(left)
             out += [f"{name}: {x}" for x in shortfalls(need, left)]
         for p in self.phases:
             mine, before = [r for r in requests if r.unit.slot.case_id in p.case_ids], [
                 a for a in attempts if a.unit.slot.case_id in p.case_ids]
             if mine:
                 q = {a.unit.question_id for a in before} - {None}
-                used = total(a.charge for a in before).model_copy(update={"questions": len(q)})
+                used = (total(a.charge for a in before) + self.overhead_of(p.name)).model_copy(update={"questions": len(q)})
                 out += [f"phase {p.name}: {x}" for x in shortfalls(self._sum(mine, q) + used, p.limits)]
         if self.phases:
             out += [f"{r.unit.slot.case_id}: no phase limit names this case" for r in requests
@@ -713,7 +991,60 @@ class CampaignLedger(ExecutionLedger):
                                   ("references with retries", first + again + new[0] + new[1], configuration.reference_limit)):
             if have.forwards > limit.forwards or have.tokens > limit.tokens:
                 out.append(f"{name}: {tuple(have)} forwards and tokens, at most {tuple(limit)}")
+        return out + self._pool_problems(requests, seen)
+
+    def _after_overhead(self, left: Amounts) -> Amounts:
+        over = self.overhead
+        return Amounts(**{k: None if getattr(left, k) is None else max(0, getattr(left, k) - getattr(over, k)) for k in LIMIT_DIMENSIONS})
+
+    def _pool_problems(self, requests: Sequence[UnitRequest], seen: Observation) -> list[str]:
+        """The phase and the metadata: charged, outstanding, new and what is kept for finishing, against each limit. The room
+        for the end of an operation lies inside its own reservation, so an outstanding one protects itself."""
+        if self.policy is None:
+            return []
+        phase, out = self.policy.phase, []
+        self._note(seen)
+        mine = self._overheads.get((self.plan.execution_id, f"overhead-{self._session:06d}-session"))
+        if mine is None:
+            out.append("the machine time of this session was never reserved")
+        elif mine.allocation != seen.allocation:
+            out.append(f"the allocation is now {seen.allocation}, the session was reserved on {mine.allocation}")
+        out += [f"{r.unit.slot.case_id}: not a case of {phase.name}" for r in requests if r.unit.slot.case_id not in phase.case_ids]
+        out += [f"{r.unit.slot.case_id}: no metadata bound inside its storage" for r in requests if type(r.metadata) is not int or
+                not 0 <= r.metadata <= (r.bound.storage_bytes or 0)]
+        over = [k for k, (kept, used) in self._metadata.items() if used > kept]
+        if over:
+            out.append(f"operations wrote more metadata than their bound: {sorted(over)[:3]}; the bounds are no longer believed")
+        problem = self._administrative_problem(0, "the campaign")
+        out += [problem] if problem else []
+        out += [f"known consumption is above a limit: {x}" for x in self._exceeded()]
+        if out:
+            return out
+        asked = {a.unit.question_id for a in self.attempts} - {None}
+        for retry in (False, True):
+            mine = [r for r in requests if bool(self._units.get(r.unit.unit_id)) == retry]
+            if mine:
+                need = self._sum(mine, asked).model_copy(update={"questions": 0} if retry else {})
+                out += self._pool(need, sum((r.references for r in mine), NONE), sum(r.metadata or 0 for r in mine), retry)
         return out
+
+    def _pool(self, need: Amounts, references: ReferenceWork, metadata: int, retry: bool) -> list[str]:
+        assert self.policy is not None
+        phase, name = self.policy.phase, "retry" if retry else "primary"
+        pool, (used, refs, meta) = phase.pool(retry), self.phase_use(phase, retry)
+        kept = ZERO if retry else ZERO.model_copy(update={
+            "gpu_seconds": phase.protected_seconds, "money_minor_units": self.policy.profile.limits.money(phase.protected_seconds),
+            "storage_bytes": phase.administrative_bytes})
+        whole, share = need + used + kept, 0 if retry else phase.administrative_bytes
+        out = fits(f"phase {phase.name}, {name}", {k: getattr(whole, k) for k in LIMIT_DIMENSIONS} | {
+            "reference_forwards": refs.forwards + references.forwards, "reference_tokens": refs.tokens + references.tokens,
+            "metadata_bytes": meta + metadata + share}, pool.amounts.model_dump() | {
+                "reference_forwards": pool.reference_forwards, "reference_tokens": pool.reference_tokens, "metadata_bytes": pool.metadata_bytes})
+        everywhere = sum(self._metadata.get(a.attempt_id, (0, 0))[1] for a in self.attempts if (a.number == 2) == retry) + (
+            0 if retry else sum(o.metadata for o in self._overheads.values()))
+        out += fits(f"campaign, {name}", {"metadata_bytes": everywhere + metadata + share}, {
+            "metadata_bytes": self.policy.metadata_limit(retry)})
+        return [str(x) for x in out]
 
     @staticmethod
     def _sum(requests: Sequence[UnitRequest], known: set) -> Amounts:
@@ -726,10 +1057,12 @@ class CampaignLedger(ExecutionLedger):
         """Reserve the complete bound of one operation, durably, before it starts."""
         with self._changing():
             self._fresh()
-            problems = self.admission_problems(requests, realized=realized, established_by=established_by)
+            seen = observe(self.monitor)
+            problems = self._admission_problems(requests, realized, established_by, seen)
             if self.plan.policies.get("technical_execution_sha256") != execution_plan_sha256:
                 problems.append("the execution document is not the signed one")
             if problems:
+                self._remember(seen)
                 raise CampaignRefused("not admitted: " + "; ".join(problems))
             attempts = []
             for r in requests:
@@ -742,12 +1075,15 @@ class CampaignLedger(ExecutionLedger):
             need = total(a.reserved for a in attempts).model_copy(update={
                 "questions": distinct_questions((a.unit for a in attempts), asked)})
             op = Operation("op-" + content_digest(sorted(a.attempt_id for a in attempts))[:24], tuple(attempts),
-                           tuple(ReferenceWork(*r.references) for r in requests))
+                           tuple(ReferenceWork(*r.references) for r in requests),
+                           () if self.policy is None else tuple(int(r.metadata or 0) for r in requests))
             detail = {"units": [a.model_dump(mode="json") for a in attempts], "references": [list(r) for r in op.references],
                       "realized": [r.model_dump(mode="json") for r in realized], "established_by": established_by if realized else
-                      None, "allocation_id": self.monitor.allocation(), "at": self.monitor.now().isoformat()}
-            self._reserve(op.key, need.model_dump(), detail)
+                      None, "allocation_id": seen.allocation, "at": self.monitor.now().isoformat(),
+                      **({"metadata": list(op.metadata)} if op.metadata else {})}
+            self._reserve_or_remember(op.key, need, detail, seen)
             self._record_event("reserve", op.key)
+            self._remember(seen)
             return op
 
     def _record_event(self, kind: str, key: str) -> None:
@@ -786,7 +1122,8 @@ class CampaignLedger(ExecutionLedger):
         return use, {"units": [a.model_dump(mode="json") for a in done], "references": [
             list(r.references if r.state == "completed" else b) for r, b in zip(results, op.references)],
             "result_sha256": commitment["result"]["sha256"] if commitment else None,
-            "commitment_sha256": _sha(commitment) if commitment else None, "observation": observation, "at": at}
+            "commitment_sha256": _sha(commitment) if commitment else None, "observation": observation, "at": at,
+            **({"metadata": [m if r.metadata is None else r.metadata for m, r in zip(op.metadata, results)]} if op.metadata else {})}
 
     def _settle_units(self, op: Operation, results, evidence, commitment=None, observation=None) -> tuple[UnitAttempt, ...]:
         if len(results) != len(op.attempts):
@@ -805,35 +1142,157 @@ class CampaignLedger(ExecutionLedger):
             self._settle(op.key, use.model_dump(), evidence, detail)
             self._hit("after_settle")
             self._record_event("settle", op.key)
+            self._keep_reports()
             return tuple(done)
 
+    def _keep_reports(self) -> None:
+        """Write down every report that no charge covers and no record states, for instance because a settlement returned the part of
+        its reservation that covered it."""
+        for allocation in self._unwritten():
+            self._keep(Observation(Readings(*self._seen[allocation], None, None, None, None, None), allocation, ()))
+
     # -- machine time that belongs to no unit
-    def reserve_overhead(self, name: str, *, gpu_seconds: int, money_minor_units: int) -> str:
-        """Loading, inspection and idle time of this session. It is paid from the primary allocation."""
+    def _phase_of(self, phase: Optional[str]) -> Optional[str]:
+        """The phase that a new overhead belongs to. Under a policy the owner signed it."""
+        if self.policy is not None:
+            known = [self.policy.phase.name]
+        else:
+            known = [p.name for p in self.phases]
+        if phase is None and len(known) == 1:
+            return known[0]
+        if known and phase not in known:
+            raise CampaignRefused(f"not admitted: session overhead belongs to one phase of {known}, not to {phase!r}")
+        return phase if known else None
+
+    def _outside(self, seen: Observation) -> Amounts:
+        """What the machine cost so far beyond everything charged for it: provisioning, idle time between sessions, fees. A
+        clock and a bill are compared with all charges on the same allocation, so no interval counts twice. ``seen`` is the
+        look that the caller judged; nothing is read again (TV-1-P2.1, R1). A figure that it lacks is not zero: the highest known
+        one counts, and the caller has to refuse what depends on the missing one."""
+        assert seen.allocation is not None
+        self._note(seen)
+        before, (clock, bill) = self.allocation_charges(seen.allocation), self._seen[seen.allocation]
+        return ZERO.model_copy(update={"gpu_seconds": max(clock - (before.gpu_seconds or 0), 0),
+                                       "money_minor_units": max(self._cost(clock, bill) - (before.money_minor_units or 0), 0)})
+
+    def _charge(self, seen: Observation, evidence: str) -> Amounts:
+        """Record what ``seen`` shows beyond all charges on its allocation, also above a limit: what the signed limits still hold
+        is reserved, the settlement states all of it. The highest figures stand beside it. Again, it finds only the
+        difference. The record pays for its own bytes, not the operation that happens to run."""
+        outside = self._outside(seen)
+        if not (outside.gpu_seconds or outside.money_minor_units):
+            return outside
+        assert seen.allocation is not None
+        metadata, mark = session_bytes(), self.recorded_bytes
+        need = outside + ZERO.model_copy(update={"storage_bytes": metadata})
+        key, left = f"overhead-{self._session:06d}-allocation-{len(self._overheads)}", self.usage()
+        if self._reserve(key, {k: min(v or 0, left[k]["remaining"]) for k, v in need.model_dump().items()}, {
+                "overhead": "allocation", "at": self.monitor.now().isoformat(), "phase": self._phase_of(None), "metadata": metadata,
+                "allocation_id": seen.allocation, "observed": list(self._seen[seen.allocation])}):
+            self._record_event("reserve", key)
+        self._settle(key, need.model_dump(), evidence, {"overhead": key})
+        self._record_event("settle", key)
+        self.recorded_bytes = mark
+        return outside
+
+    def reserve_overhead(self, name: str, *, gpu_seconds: int, money_minor_units: int, phase: Optional[str] = None) -> str:
+        """Loading, inspection and idle time of this session, before any of it. It is paid from the primary allocation of the
+        campaign and of its phase; a restart, another document or another name of a session pays again."""
         with self._changing():
             self._fresh()
             why = self.stop_reason()
-            problems = [why[1]] if why else missing_safeguards(self.monitor, synthetic=self.authority.synthetic)
-            need = ZERO.model_copy(update={"gpu_seconds": gpu_seconds, "money_minor_units": money_minor_units})
-            left = balances(self.configuration.allocation, self.attempts)[0].remaining
-            left = Amounts(**{k: None if getattr(left, k) is None else max(0, getattr(left, k) - getattr(self._overhead, k))
-                              for k in LIMIT_DIMENSIONS})
-            problems += shortfalls(need, left)
+            phase, seen = self._phase_of(phase), observe(self.monitor)
+            problems = [why[1]] if why else missing_safeguards(self.monitor, synthetic=self.authority.synthetic, seen=seen)
+            need = new = ZERO.model_copy(update={"gpu_seconds": gpu_seconds, "money_minor_units": money_minor_units})
+            detail = {"overhead": name, "at": self.monitor.now().isoformat()}
+            if phase is not None:
+                detail["phase"] = phase
+            if self.policy is not None and not problems:
+                limits: OperationLimits = self.policy.profile.limits
+                problems += quote_problems(self.quote, limits, self.policy.phase, synthetic=self.authority.synthetic,
+                                           currency=self.configuration.allocation.currency)
+                problem = self._administrative_problem(0, "the campaign")
+                problems += [problem] if problem else []
+                if self.overruns():
+                    problems.append(f"work used more than its bound: {sorted(self.overruns())}; the bounds are no longer believed")
+                if not problems:
+                    allocation, metadata = seen.allocation, session_bytes()
+                    outside = self._outside(seen)
+                    need = need + outside + ZERO.model_copy(update={"storage_bytes": metadata})
+                    detail |= {"metadata": metadata, "allocation_id": allocation, "outside": {
+                        k: getattr(outside, k) for k in ("gpu_seconds", "money_minor_units")}}
+                    problems += [f"known consumption is above a limit: {x}" for x in self._exceeded()]
+                    mine = self._uncovered(only=allocation)          # in the charges already, as reported; once is enough
+                    new = need.model_copy(update={k: getattr(need, k) - getattr(mine, k) for k in ("gpu_seconds", "money_minor_units")})
+                    problems += self._pool(new, NONE, metadata, False)
+            problems += shortfalls(new, self._after_overhead(balances(self.configuration.allocation, self.attempts)[0].remaining))
+            for p in self.phases:
+                if p.name == phase:
+                    used, _, _ = self.phase_use(p)
+                    problems += [f"phase {p.name}: {x}" for x in shortfalls(new + used, p.limits)]
             if problems:
+                self._remember(seen)                   # no session begins; what the machine cost stays a fact
                 raise CampaignRefused("not admitted: " + "; ".join(problems))
             key = f"overhead-{self._session:06d}-{name}"
-            if self._reserve(key, need.model_dump(), {"overhead": name, "at": self.monitor.now().isoformat()}):
+            if self._reserve_or_remember(key, need, detail, seen):
                 self._record_event("reserve", key)
             return key
+
+    def charge_allocation(self, evidence: str) -> Amounts:
+        """What the machine cost after the last charge: idle time, the shutdown, a bill that arrives late. It has happened, so
+        it is recorded also where it exceeds a limit, and then nothing further is admitted. Called again, it finds only the
+        difference; the time that is kept for the shutdown is there for this. A clock or a bill that nobody can read is
+        unknown, not zero: the other one is recorded, and the call is refused because the account is not complete."""
+        if self.policy is None or self.quote is None:
+            raise CampaignRefused("only a campaign with a resource policy and a quotation accounts for a machine")
+        with self._changing():
+            self._fresh()
+            seen = observe(self.monitor)
+            unknown = [k for k in ("allocated_seconds", "billed_minor_units") if seen.known(k) is None]
+            outside = self._charge(seen, evidence) if len(unknown) < 2 else ZERO
+            if unknown:
+                raise CampaignRefused(f"no source for {' and '.join(unknown)} of allocation {seen.allocation}: the account is not complete; "
+                                      f"recorded: {outside.gpu_seconds} s, {outside.money_minor_units} minor units")
+            return outside
 
     def settle_overhead(self, key: str, *, gpu_seconds: int, money_minor_units: int, evidence: str) -> None:
         with self._changing():
             self._fresh()
-            self._settle(key, {"gpu_seconds": gpu_seconds, "money_minor_units": money_minor_units}, evidence,
-                         {"overhead": key})
+            use = {"gpu_seconds": gpu_seconds, "money_minor_units": money_minor_units}
+            if self.policy is not None:
+                if any(d["key"] == key for d in self._load()[1].values()):
+                    return                             # the bill may have grown since; the next session charges the difference
+                use = self._session_use(key, **use)
+            self._settle(key, use, evidence, {"overhead": key})
             if not any(e["kind"] == "settle" and e["key"] == key and e["execution_id"] == self.plan.execution_id
                        for e in self._events):
                 self._record_event("settle", key)
+            self._keep_reports()                       # the look may have shown another machine
+
+    def _session_use(self, key: str, gpu_seconds: int, money_minor_units: int) -> dict[str, int]:
+        """With what lay before the session, and never less than clock and bill of the allocation say. A clock or a bill that
+        nobody can read any more is unknown: the reservation stays charged."""
+        d = next((d for d in self._load()[0].values() if d["key"] == key), None)
+        if d is None:
+            raise LedgerRefused(f"{key}: settled without a reservation")
+        seen, allocation = observe(self.monitor), d["detail"]["allocation_id"]
+        self._note(seen)
+        clock, bill = self._seen.get(allocation, (0, 0))
+        highest = clock, self._cost(clock, bill)
+        rest = self.allocation_charges(allocation, without=(self.plan.execution_id, key))
+        # what was written down since the reservation is a part of the same time, not an addition to it (TV-1-P2.3, S5)
+        early = total(o.amounts for (e, k), o in self._overheads.items() if e == self.plan.execution_id and o.allocation == allocation and
+                      k.startswith(f"overhead-{d['session']:06d}-allocation-") and self._number(k) > d["number"])
+        out = {"storage_bytes": d["amounts"]["storage_bytes"]}
+        for i, (k, own, name) in enumerate((("gpu_seconds", gpu_seconds, "allocated_seconds"),
+                                            ("money_minor_units", money_minor_units, "billed_minor_units"))):
+            known = seen.allocation == allocation and seen.known(name) is not None
+            out[k] = max(own + d["detail"]["outside"][k] - (getattr(early, k) or 0), highest[i] - (getattr(rest, k) or 0),
+                         0 if known else d["amounts"][k])
+        return out
+
+    def _number(self, key: str) -> int:
+        return next(n for n, d in self._load()[0].items() if d["key"] == key)
 
     # -- interruptions
     def open_operations(self) -> list[Operation]:
@@ -844,7 +1303,7 @@ class CampaignLedger(ExecutionLedger):
             if e["kind"] == "reserve" and e["execution_id"] == self.plan.execution_id and e["key"] not in settled and \
                     "units" in e["detail"]:
                 out.append(Operation(e["key"], tuple(map(UnitAttempt.model_validate, e["detail"]["units"])),
-                                     tuple(ReferenceWork(*r) for r in e["detail"]["references"])))
+                                     tuple(ReferenceWork(*r) for r in e["detail"]["references"]), tuple(e["detail"].get("metadata") or ())))
         return out
 
     def _reserved(self, op: Operation) -> dict:
@@ -873,7 +1332,13 @@ class CampaignLedger(ExecutionLedger):
                     raise CampaignRefused(f"{path.name}: this observation contradicts the accounting: " + "; ".join(problems) +
                                           "; owner review required")
                 return record["classified_as"], _sha(record), self._used(record)
-            begun, now, told = datetime.fromisoformat(reserve["detail"]["at"]), self.monitor.now(), self.monitor.events() or ()
+            begun, now = datetime.fromisoformat(reserve["detail"]["at"]), self.monitor.now()
+            try:
+                told = self.monitor.events() or ()
+            except Exception:  # noqa: BLE001
+                if reserve["session"] != self._session:
+                    raise                              # a recovery loses nothing by waiting for the source
+                told = ()                              # only this process knows what was used and when the work last went on (TV-1-P2.2, S2)
             went_on = [datetime.fromisoformat(d["at"]) for p in self.campaign_root.glob("reference-*.json")
                        if (d := self._cached(p)).get("operation") == op.key and d.get("execution_id") == self.plan.execution_id]
             until = min(now, begun + timedelta(seconds=reserve["amounts"]["gpu_seconds"]))
@@ -975,5 +1440,24 @@ class CampaignLedger(ExecutionLedger):
                 "events": len(self._events), "attempts": len(self.attempts),
                 "states": {s: sum(a.state == s for a in self.attempts) for s in ("reserved", "completed", "failed")},
                 "primary": primary.model_dump(mode="json"), "retry_reserve": reserve.model_dump(mode="json"),
-                "overhead": self._overhead.model_dump(mode="json"), "results_without_commitment": len(self._legacy),
-                "references": {"first": list(first), "retries": list(again), "limit": list(self.configuration.reference_limit)}}
+                "overhead": self.overhead.model_dump(mode="json"), "results_without_commitment": len(self._legacy),
+                "references": {"first": list(first), "retries": list(again), "limit": list(self.configuration.reference_limit)},
+                **({} if self.policy is None else {"resources": self.resources()})}
+
+    def resources(self) -> dict[str, Any]:
+        """The phase and the metadata by pool: limit, charged, of that outstanding, kept for finishing, available."""
+        assert self.policy is not None
+        phase, out = self.policy.phase, {}
+        open_ = {a.attempt_id for a in self.attempts if a.state == "reserved"}
+        for retry, name in ((False, "primary"), (True, "retry")):
+            pool, (used, refs, meta) = phase.pool(retry), self.phase_use(phase, retry)
+            kept = 0 if retry else phase.administrative_bytes
+            held_open = sum(v[0] for k, v in self._metadata.items() if k in open_ and any(
+                a.attempt_id == k and (a.number == 2) == retry for a in self.attempts))
+            out[name] = {"limits": pool.amounts.model_dump(mode="json"), "charged": used.model_dump(mode="json"),
+                         "references": {"limit": list(pool.references), "charged": list(refs)},
+                         "metadata": {"limit": pool.metadata_bytes, "charged": meta, "of_that_outstanding": held_open, "kept": kept,
+                                      "available": max(pool.metadata_bytes - meta - kept, 0), "overrun": max(meta + kept - pool.metadata_bytes, 0)}}
+        return {"phase": phase.name, "policy_sha256": self.policy.sha256, "pools": out, "administrative_bytes": self.administrative(),
+                "administrative_limit": phase.administrative_bytes,
+                "overhead": self.overhead_of(phase.name).model_dump(mode="json"), "sessions": len(self._overheads)}

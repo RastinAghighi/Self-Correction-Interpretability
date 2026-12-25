@@ -49,7 +49,7 @@ from ...contracts.common import RecordProvenance
 from ...contracts.positions import PositionSet
 from ...contracts.purpose import require_same_scope
 from .artifact import blocks_from_journal, build_and_publish, reconcile_blocks
-from .backend import (ActivationStoreError, CorruptActivationData, LocalActivationStore, PublicationConflict,
+from .backend import (ActivationStoreError, CorruptActivationData, LocalActivationStore, PublicationConflict, _json_bytes,
                       file_sha256)
 from .encoding import decode, sha256
 
@@ -176,10 +176,8 @@ def recover_store(store: LocalActivationStore) -> RecoveryReport:
                 rep.conflicts.append(f"{sid}: published shard without manifest does not match its journal "
                                      f"({len(bad)} unverifiable block(s), {size} bytes vs committed {end}); preserved")
                 continue
-            from .backend import create_exclusive
-
-            create_exclusive(store.shard_manifest_path(sid),
-                             _manifest_from_journal(store, sid, journal, sha, size).model_dump(mode="json"))
+            store._publish("manifest", store.shard_manifest_path(sid), _json_bytes(
+                _manifest_from_journal(store, sid, journal, sha, size).model_dump(mode="json")))
             rep.manifests_rebuilt.append(sid)
     # 3-4: unpublished staging shards
     for sid in store.staging_shards():

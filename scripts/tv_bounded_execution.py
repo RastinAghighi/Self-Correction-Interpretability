@@ -2,10 +2,11 @@
 
     python scripts/tv_bounded_execution.py inspect-tv1 [--out FILE]
     python scripts/tv_bounded_execution.py propose-tv1 --out <new directory outside the repository>
-    python scripts/tv_bounded_execution.py demonstrate --out <new directory outside the repository> [--only execution ...]
+    python scripts/tv_bounded_execution.py demonstrate --out <new directory outside the repository> [--only limits ...]
 
 OFFLINE / SYNTHETIC. ``inspect-tv1`` loads no model and admits nothing: it prints what the first planned stage would run
-and what blocks it. ``propose-tv1`` writes the readiness proposal for review, NOT ADMITTED. ``demonstrate`` uses the production code with a tiny random model that it exports itself, a
+and what blocks it. ``propose-tv1`` writes the readiness proposal and the metadata
+report for review, NOT ADMITTED. ``demonstrate`` uses the production code with a tiny random model that it exports itself, a
 disposable signing key and a simulated provider. Neither can start a pretrained execution, and there is no option for it.
 """
 
@@ -218,7 +219,20 @@ def refusals(root: Path) -> dict:
     return out
 
 
-DEMONSTRATIONS = {"execution": execution, "recovery": recovery, "refusals": refusals, "qualification": qualification}
+def limits(root: Path) -> dict:
+    """TV-1-P2, A-N: the limits of a phase, its sessions, metadata, retries, repairs and provider requirements."""
+    from selfcorr.testing import tv_resource_scenarios as Q
+    from selfcorr.testing.tv_execution_world import SyntheticCampaign
+
+    base = SyntheticCampaign(root / "base", dtype="float32")
+    out = {name: Q.run(base, root, name) for name in Q.SCENARIOS}
+    wrong = [k for k, v in out.items() if not (v["as_expected"] and v["conserved_after_a_restart"])]
+    if wrong:
+        raise SystemExit(f"not as expected: {wrong}")
+    return out
+
+
+DEMONSTRATIONS = {"limits": limits, "execution": execution, "recovery": recovery, "refusals": refusals, "qualification": qualification}
 
 
 def main(argv=None) -> int:
@@ -226,7 +240,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="command", required=True)
     a = sub.add_parser("inspect-tv1")
     a.add_argument("--out", type=Path)
-    c = sub.add_parser("propose-tv1")
+    c = sub.add_parser("propose-tv1", help="the proposal and the metadata report, each for machines and for readers")
     c.add_argument("--out", type=Path, required=True)
     b = sub.add_parser("demonstrate")
     b.add_argument("--out", type=Path, required=True)
@@ -247,7 +261,15 @@ def main(argv=None) -> int:
 
             p = tv1_proposal(m, P.build_plan(m, reference_policy=HYBRID), load_supplement(m), storage=ROOT)
             args.out.mkdir(parents=True, exist_ok=True)
-            for name, text in (("tv1_proposal.json", json.dumps(p, indent=1, sort_keys=True) + "\n"), ("tv1_proposal.md", proposal_text(p))):
+            from selfcorr.validation.technical.campaign import approved_campaign
+            from selfcorr.validation.technical.resources import approved_resources
+            from selfcorr.validation.technical.sizing import metadata_report, metadata_text
+
+            plan, s = P.build_plan(m, reference_policy=HYBRID), load_supplement(m)
+            configuration, calibration = approved_campaign(m, plan, s)
+            r = metadata_report(plan, s, calibration, approved_resources(m, plan, configuration))
+            for name, text in (("tv1_proposal.json", json.dumps(p, indent=1, sort_keys=True) + "\n"), ("tv1_proposal.md", proposal_text(p)),
+                               ("tv_metadata_report.json", json.dumps(r, indent=1, sort_keys=True) + "\n"), ("tv_metadata_report.md", metadata_text(r))):
                 with open(args.out / name, "x", encoding="utf-8", newline="\n") as f:
                     f.write(text)
             print(f"{p['status']}: {p['scope']['cases']['total']} cases, {len(p['needs'])} open items")

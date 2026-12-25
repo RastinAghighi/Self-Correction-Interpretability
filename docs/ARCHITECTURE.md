@@ -659,6 +659,35 @@ signed decisions -> verified -> compared with what the evidence supports now ─
 
 Details: `docs/TV_I2_3_QUALIFICATION_RECONCILIATION_AND_READINESS_REPORT.md`, `docs/TV_1_OFFLINE_READINESS_PROPOSAL.md`.
 
+### Metadata bounds and operation limits (TV-1-P2)
+
+| Module of `validation.technical` | Responsibility |
+|---|---|
+| `metadata` | the twelve families of metadata, a bound for each operation from real canonical records, the meter in front of a write |
+| `resources` | the approved policy beside the unchanged campaign configuration: metadata pools, the allocation of one phase, the operation profile, the scope, the price quotation |
+| `sizing` | the TV-1 figures and the metadata report; it admits nothing |
+
+- *One ledger.* Metadata, phase and allocation of a machine stand in the `detail` of the existing records. The signed plan names the policy, the phase
+  and the quotation. Without a policy a synthetic execution means what it meant; a real one is refused.
+- *Bound, limit, measurement.* The bound assumes a storage block for every row. The limit is the owner's. Only a clean success returns what it did not write.
+- *The end is paid first.* An operation keeps room for its result, its failure and a repair; the phase keeps time for the shutdown. Finishing needs no
+  new capacity and permits no new work.
+- *Paid time.* Clock and bill of an allocation are compared with everything charged on it, so time outside operations is charged once.
+- *One look (TV-1-P2.1).* `monitor.observe` returns the figures together with the machine they are about. Admission, accounting and every poll decide
+  on one such observation. An unknown figure is never zero, and the highest known one is kept.
+- *Enforced while work runs (TV-1-P2.1).* The guard gives its observation to `CampaignLedger.consumption_problem`, which compares the higher of charges
+  and reports with the limits of phase, campaign and signed execution. An overrun is recorded at once and fails the operation. The same comparison,
+  the approval, the machine and the shutdown window are checked directly before a model is loaded.
+- *Permission and account (TV-1-P2.2).* `monitor.observe` asks each source by itself. One that fails is missing and blocks every execution; the
+  figures of the others are still charged, if the machine they are about is certain.
+- *A refusal forgets nothing (TV-1-P2.3).* Every look that a decision was based on goes through one rule (`CampaignLedger._remember`): what a machine
+  is known to have cost beyond its charges is recorded at once, also if only its time or only its bill is known and also below every limit. The record
+  belongs to the campaign, so it binds every other machine, process and document.
+
+Details: `docs/TV_1_P2_METADATA_AND_OPERATION_LIMITS_REPORT.md`,
+`docs/TV_1_P2_1_PROVIDER_ACCOUNTING_AND_RUNTIME_ENFORCEMENT_REPORT.md`, `docs/TV_1_P2_2_PROVIDER_OBSERVATION_FAILURE_ISOLATION_REPORT.md`,
+`docs/TV_1_P2_3_PARTIAL_CONSUMPTION_PRESERVATION_REPORT.md`.
+
 ### Transitional architecture (M1-M8)
 
 | State | Components |

@@ -229,6 +229,8 @@ class LocalActivationStore:
                  namespace: Optional[str] = None):
         self.root = Path(root)
         self.faults = faults or FaultPoints()
+        # TV-1-P2: asked with (kind, exact bytes) before a metadata record is written; it raises where none is left
+        self.room: Optional[Callable[[str, int], None]] = None
         path = self.root / "store.json"
         if not path.exists():
             if not create:
@@ -266,6 +268,11 @@ class LocalActivationStore:
         if record.provenance.namespace != self.namespace:
             raise ActivationStoreError(f"{self.store_id} holds {self.namespace} activations; a record of the "
                                        f"{record.provenance.namespace!r} namespace is refused")
+
+    def _publish(self, kind: str, path: Path, payload: bytes, *, before_link: Optional[Callable[[], None]] = None) -> bool:
+        if self.room is not None:
+            self.room(kind, len(payload))
+        return create_exclusive_bytes(path, payload, before_link=before_link)
 
     # -- layout (store-relative keys only) -------------------------------------------------------------------------
     def _p(self, *parts: str) -> Path:
@@ -316,7 +323,7 @@ class LocalActivationStore:
     def commit_block(self, record: BlockCommitRecord) -> bool:
         """Publish the block's journal entry (after its bytes were fsynced). Identical re-commit is idempotent."""
         path = self.journal_dir(record.shard_id) / f"{record.sequence:08d}.json"
-        return create_exclusive(path, record.model_dump(mode="json"))
+        return self._publish("journal", path, _json_bytes(record.model_dump(mode="json")))
 
     def commit_group(self, record: GroupCommitRecord, *, faults: Optional[FaultPoints] = None) -> bool:
         """Publish ONE group-commit record (P1-D2) with the same exclusive, fsynced, immutable primitive (after every
@@ -324,8 +331,8 @@ class LocalActivationStore:
         ``group_journal_tmp_written`` fault seam lies between the fsynced temporary file and the link."""
         path = self.journal_dir(record.shard_id) / group_file_name(record.first_sequence, record.last_sequence)
         seam = faults or self.faults
-        return create_exclusive_bytes(path, _json_bytes(record.model_dump(mode="json")),
-                                      before_link=lambda: seam("group_journal_tmp_written", path=path))
+        return self._publish("journal", path, _json_bytes(record.model_dump(mode="json")),
+                             before_link=lambda: seam("group_journal_tmp_written", path=path))
 
     def journal(self, shard_id: str) -> list[BlockCommitRecord]:
         """Validated commit records of a shard, by sequence - independent of how they were committed. Per-block files
@@ -393,7 +400,9 @@ class LocalActivationStore:
         return self.publish_staged_file(shard.path, manifest)
 
     def publish_staged_file(self, staged: Path, manifest: ShardManifest) -> ShardManifest:
-        final = self.shard_path(manifest.shard_id)
+        final, entry = self.shard_path(manifest.shard_id), _json_bytes(manifest.model_dump(mode="json"))
+        if self.room is not None:                    # before the link: no shard is published whose manifest has no room
+            self.room("manifest", len(entry))
         final.parent.mkdir(parents=True, exist_ok=True)
         try:
             os.link(staged, final)
@@ -405,7 +414,7 @@ class LocalActivationStore:
 
             raise PublicationUnsupported(f"{final}: exclusive publication needs hard links ({exc})") from exc
         self.faults("after_shard_link", shard_id=manifest.shard_id)
-        create_exclusive(self.shard_manifest_path(manifest.shard_id), manifest.model_dump(mode="json"))
+        create_exclusive_bytes(self.shard_manifest_path(manifest.shard_id), entry)
         self.faults("after_shard_manifest", shard_id=manifest.shard_id)
         self._drop_staging_name(staged, final)
         return manifest
@@ -459,7 +468,7 @@ class LocalActivationStore:
         """Publish the index; returns the SHA-256 of exactly the bytes published (serialized once, O4)."""
         self.require_namespace(index)
         payload, digest = serialized(index.to_dict())
-        create_exclusive_bytes(self.index_path(index.index_id), payload)
+        self._publish("index", self.index_path(index.index_id), payload)
         return digest
 
     def read_index(self, index_id: str) -> tuple[ActivationIndex, str]:
@@ -480,7 +489,7 @@ class LocalActivationStore:
         """Publish the trace-level record; returns the SHA-256 of exactly the bytes published (serialized once)."""
         self.require_namespace(record)
         payload, digest = serialized(record.to_dict())
-        create_exclusive_bytes(self.record_path(record.capture_manifest_id), payload)
+        self._publish("record", self.record_path(record.capture_manifest_id), payload)
         return digest
 
     def read_record(self, capture_manifest_id: str) -> Optional[tuple[ActivationStorageRecord, str]]:
@@ -504,10 +513,12 @@ class LocalActivationStore:
     # -- quarantine (move aside, never delete) -------------------------------------------------------------------------
     def quarantine(self, path: Path, reason: str) -> Path:
         dest = self._p("quarantine", f"{int(time.time() * 1e6)}-{path.name}")
+        note = _json_bytes({"original": str(path.relative_to(self.root)), "reason": reason, "at": _now()})
+        if self.room is not None:                    # before the file moves: it never lies there without its reason
+            self.room("quarantine", len(note))
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(path), dest)
-        create_exclusive(dest.parent / f"{dest.name}.reason.json",
-                         {"original": str(path.relative_to(self.root)), "reason": reason, "at": _now()})
+        create_exclusive_bytes(dest.parent / f"{dest.name}.reason.json", note)
         return dest
 
     def quarantined(self) -> list[str]:

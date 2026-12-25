@@ -119,12 +119,51 @@ def reading_problems(r: Readings, events, allocation: Optional[str]) -> list[str
     return out
 
 
-def missing_safeguards(monitor, *, synthetic: bool) -> list[str]:
+class Observation(NamedTuple):
+    """One look at the machine (TV-1-P2.1, R1). Whoever decides or accounts looks once and uses this for all of it: a second
+    look may find another machine, another bill or nothing."""
+
+    readings: Readings
+    allocation: Optional[str]                          # ``None`` also where it changed while the readings were taken
+    problems: tuple[str, ...]                          # what admission and every poll refuse
+
+    def known(self, name: str) -> Optional[int]:
+        """The figure, or ``None`` where it is absent or no count. Never zero for something that nobody knows."""
+        value = getattr(self.readings, name)
+        return value if type(value) is int and value >= 0 and self.allocation else None
+
+
+def observe(monitor) -> Observation:
+    """The readings and the machine they are about. Each source is asked once and by itself: one that fails is absent and blocks
+    every execution, but takes no figure of another one with it (TV-1-P2.2, R3)."""
+    problems: list[str] = []
+
+    def ask(source: str, what: str, kind: Optional[type] = None):
+        try:
+            value = getattr(monitor, source)()
+            if kind is not None and not isinstance(value, kind):
+                raise TypeError(f"{type(value).__name__} instead of {kind.__name__}")
+            return value
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"{what} cannot be read: {type(exc).__name__}: {exc}")
+            return None
+
+    machine = "the identity of the allocation"
+    before = ask("allocation", machine)
+    r = ask("read", "the monitor", Readings) or Readings(*[None] * len(Readings._fields))
+    events, after = ask("events", "the source of interruption notices"), ask("allocation", machine)
+    problems += reading_problems(r, events, after)
+    if before != after:
+        return Observation(r, None, (*problems, f"the allocation changed from {before} to {after} while it was read"))
+    return Observation(r, after or None, tuple(problems))
+
+
+def missing_safeguards(monitor, *, synthetic: bool, seen: Optional[Observation] = None) -> list[str]:
     """What stands against an execution with this monitor. Under the production identity only :class:`HostMonitor`
-    itself is believed: a class of somebody else could report anything."""
+    itself is believed: a class of somebody else could report anything. ``seen``: the look that the caller already took."""
     if not synthetic and type(monitor) is not HostMonitor:
         return ["only the reviewed monitor reports resources under the production identity"]
-    return reading_problems(monitor.read(), monitor.events(), monitor.allocation())
+    return list((seen or observe(monitor)).problems)
 
 
 StopReason = Literal["owner_stop", "authorization_ended", "resource_ceiling", "execution_time_limit"]
@@ -153,11 +192,16 @@ SHUTDOWN_MARGIN_SECONDS = 120                          # to publish and settle a
 class OperationGuard:
     """``permitted`` returns why no work may go on (an expired approval, an owner stop). It, the readings and the
     external shutdown are asked at both ends and every ``every_seconds`` in between; the time limit before every forward.
+    ``consumed`` compares what the provider reports with the signed limits (TV-1-P2.1, R2); it gets the observation of the
+    poll, the seconds that are about to begin and whether the work has ended.
     A guard that stopped once stays stopped, whatever a later reading says."""
 
     def __init__(self, monitor, bound: OperationBound, permitted: Callable[[], Optional[tuple[StopReason, str]]], *,
-                 every_seconds: float = 5.0):
+                 every_seconds: float = 5.0, margin_seconds: int = SHUTDOWN_MARGIN_SECONDS,
+                 consumed: Optional[Callable[[Observation, int, bool], Optional[str]]] = None):
         self.monitor, self.bound, self._permitted, self.every = monitor, bound, permitted, every_seconds
+        self._consumed = consumed
+        self.margin = max(margin_seconds, SHUTDOWN_MARGIN_SECONDS)
         self.started: Optional[float] = None
         self.stopped: Optional[ExecutionStopped] = None
         self.checked_at: Optional[datetime] = None     # the last poll that found nothing
@@ -171,28 +215,28 @@ class OperationGuard:
             self.stopped = exc
         raise exc
 
-    def _ask(self, outstanding: float) -> None:
+    def _ask(self, outstanding: float, *, ended: bool = False) -> None:
         """``outstanding``: seconds of work that may still follow."""
         self.checks += 1
         now, why = self.monitor.now(), self._permitted()
         if why is not None:
             self._stop(*why)
         b = self.bound
-        try:
-            r = self.monitor.read()
-            allocation = self.monitor.allocation()
-            missing = reading_problems(r, self.monitor.events(), allocation)
-        except Exception as exc:  # noqa: BLE001 - a source that fails is a source that is absent
-            self._stop("resource_ceiling", f"the monitor cannot be read: {type(exc).__name__}: {exc}")
-        if missing:
-            self._stop("resource_ceiling", "a required safeguard is gone: " + "; ".join(missing))
+        seen = observe(self.monitor)
+        r, allocation = seen.readings, seen.allocation
+        # first, so that a known overrun is kept even if another source is gone
+        exceeded = None if self._consumed is None else self._consumed(seen, self.bound.seconds if self.started is None else 0, ended)
+        if seen.problems:
+            self._stop("resource_ceiling", "a required safeguard is gone: " + "; ".join([*seen.problems, *([exceeded] if exceeded else [])]))
+        if exceeded is not None:
+            self._stop("resource_ceiling", exceeded)
         if self._allocation not in (None, allocation):
             self._stop("resource_ceiling", f"the allocation is now {allocation}, the work began on {self._allocation}")
         self._allocation = allocation
         assert r.seconds_until_shutdown is not None
-        if r.seconds_until_shutdown < outstanding + SHUTDOWN_MARGIN_SECONDS:
+        if r.seconds_until_shutdown < outstanding + self.margin:
             self._stop("resource_ceiling", f"{r.seconds_until_shutdown} s until the external shutdown, up to {outstanding:.0f} s "
-                                           f"of work and {SHUTDOWN_MARGIN_SECONDS} s to publish")
+                                           f"of work and {self.margin} s to publish")
         if self.started is None:
             for name, have, need in (("storage", r.storage_free_bytes, b.storage_bytes),
                                      ("host memory", r.host_memory_free_bytes, b.host_memory_bytes),
@@ -236,7 +280,7 @@ class OperationGuard:
         if self.stopped is None and self.started is not None:
             try:
                 self._ended("the work")
-                self._ask(0)
+                self._ask(0, ended=True)
                 self._ended("the last check")          # its time is charged to the operation like all other (R7)
             except ExecutionStopped:
                 pass

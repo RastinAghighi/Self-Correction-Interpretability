@@ -22,13 +22,16 @@ from ..validation.technical import plan as P
 from ..validation.technical import preflight as F
 from ..validation.technical.assignments import TechnicalAssignments
 from ..validation.technical.calibration import build_calibration
+from ..validation.technical.budget import Amounts
 from ..validation.technical.campaign import configure
 from ..validation.technical.campaign_ledger import CampaignLedger
 from ..validation.technical.execution import EnvironmentIdentity, SyntheticExecutionPlan, Workload
 from ..validation.technical.fixture import load_manifest
 from ..validation.technical.monitor import InfrastructureEvent, Readings, session_name
 from ..validation.technical.reference import ReferenceWork
-from ..validation.technical.runner import OperationLimits, TechnicalRunner, dense_policy
+from ..validation.technical.resources import (METADATA_METHOD, METADATA_PRIMARY, METADATA_RETRY, OperationLimits, OperationProfile,
+                                              PhaseAllocation, Pool, PriceQuote, ResourcePolicy, ScopeBinding)
+from ..validation.technical.runner import TechnicalRunner, dense_policy
 from ..validation.technical.work import PlannedWork
 from .m8_authorization import T0, DisposableSigner, plan_for
 from .tv_reference_fixtures import MINI_HYBRID, mini_supplement, model_of, token_streams
@@ -39,6 +42,11 @@ LIMITS = OperationLimits(
     session_seconds=300, base_seconds=60, decode_steps_per_second_floor=10, context_tokens_per_second_floor=100, money_minor_units_per_hour=100,
     metadata_bytes_per_sequence=3 << 20, validator_host_bytes=64 << 20, reference_host_bytes=64 << 20,
     temporary_disk_bytes=64 << 20, host_memory_bytes=8 << 20, device_memory_bytes=1 << 20)
+
+
+QUOTE = PriceQuote(simulated=True, provider="simulated provider", currency="USD", hourly_minor_units=100, storage_minor_units_per_hour=0,
+                   billing_increment_seconds=1, minimum_seconds=0, startup_minor_units=0, transfer_minor_units=0,
+                   shutdown_minor_units=0, commitment_minor_units=0)
 
 
 class SimulatedProvider:
@@ -93,7 +101,7 @@ class SyntheticCampaign:
 
     def __init__(self, root: Path, *, dtype: str = "bfloat16", block_rows: int = 4, limits: OperationLimits = LIMITS,
                  campaign_id: str = "tvc-synthetic", provider: Optional[SimulatedProvider] = None,
-                 reopen: bool = False):
+                 reopen: bool = False, resources: Optional[Callable[["SyntheticCampaign"], ResourcePolicy]] = None):
         from ..activations.store import CaptureStorageConfig, LocalActivationStore
         from ..config.registry import Registry
         from ..generation.prompts import load_generation_config
@@ -119,6 +127,8 @@ class SyntheticCampaign:
                                                               for c in self.plan.cases if c.group == "natural"})
         self.generation_config = load_generation_config()[1]
         self.streams = token_streams(self.supplement, self.tokenizer.tokenizer) if self.supplement else ()
+        self.quote: Optional[PriceQuote] = None if resources is None else QUOTE
+        self.resources: Optional[ResourcePolicy] = None if resources is None else resources(self)
 
     def _frozen(self) -> None:
         """The plan and everything that belongs to it."""
@@ -189,7 +199,8 @@ class SyntheticCampaign:
             workload=workload or Workload(natural_prompt_tokens=300 if natural else 0,
                                           controlled_context_tokens=0 if natural else 300, generated_positions=128,
                                           allocated_context=428, batch_rows=8),
-            environment=env, resource_allocation_sha256=self.limits.bind(self.configuration))
+            environment=env, resource_allocation_sha256=self.limits.bind(self.configuration) if self.resources is None else
+            self.resources.bind(self.limits))
         context = OperationContext(
             operation=operation, infrastructure_track="target_shared_pool", implementation_version=self.commit,             # type: ignore[arg-type]
             execution_scope=f"{self.campaign_id}: {name}", bound=EvidenceBinding(
@@ -198,17 +209,24 @@ class SyntheticCampaign:
         plan = plan_for(context, execution_id=f"exec-{name}", limits=dict(
             questions=32, generation_attempts=1336, generated_tokens=1_000_000, storage_bytes=500 * GIB, gpu_seconds=72_000,
             external_calls=0, money_minor_units=15_000, currency="USD"), policies={**document.policies(
-                campaign_id=self.campaign_id, campaign_configuration_sha256=self.configuration.sha256), **(policies or {})},
+                campaign_id=self.campaign_id, campaign_configuration_sha256=self.configuration.sha256), **self._resource_policies(), **(policies or {})},
             **(over or {}))
         document = document.model_copy(update={"authorization_plan_id": plan.plan_id})
         return document, TechnicalAuthority(self.signer.approve(plan), context, synthetic_trust=self.trust,
                                             clock=self.provider.now, accounting_only=accounting_only)
 
+    def _resource_policies(self) -> dict[str, str]:
+        if self.resources is None:
+            return {}
+        return {"resource_policy_sha256": self.resources.sha256, "campaign_phase": self.resources.phase.name,
+                **({} if self.quote is None else {"price_quote_sha256": self.quote.sha256})}
+
     def observe(self, authority: TechnicalAuthority, attention: str = "sdpa"):
         return F.observe(authority, self.model_dir, self.tokenizer, attention=attention, synthetic_commit=self.commit)
 
     def ledger(self, authority: TechnicalAuthority, *, take_over: Optional[str] = None, **kw) -> CampaignLedger:
-        out = CampaignLedger(authority, self.configuration, self.work, monitor=self.provider, **kw)
+        out = CampaignLedger(authority, self.configuration, self.work, monitor=self.provider, **{
+            "policy": self.resources, "quote": self.quote if self.resources else None, **kw})
         out.open(take_over=take_over)
         self.provider.running = session_name(authority.approval.plan.execution_id, out.session)
         return out
@@ -252,3 +270,35 @@ class SyntheticCampaign:
 
     def plan_case(self, case_id: str) -> P.PlannedCase:
         return next(c for c in self.plan.cases if c.case_id == case_id)
+
+
+def mini_resources(w: SyntheticCampaign, *, primary: Optional[dict[str, int]] = None, retry: Optional[dict[str, int]] = None,
+                   administrative: int = 4 << 20, protected: int = 120, limits: Optional[OperationLimits] = None,
+                   **pools: Any) -> ResourcePolicy:
+    """A resource policy for the miniature smoke. SYNTHETIC figures of its own, not the approved ones: these fixtures have
+    other lengths, dimensions and rates. ``primary`` and ``retry`` replace amounts, ``pools`` such as
+    ``primary_metadata`` or ``retry_reference_forwards`` the rest."""
+    cases = tuple(c.case_id for c in w.plan.cases if c.phase == "TV-1")
+    env = dict(external_calls=0)
+
+    def pool(name: str, amounts: dict[str, int], over: Optional[dict[str, int]]) -> Pool:
+        g = {k: pools.get(f"{name}_{k}", v) for k, v in (("reference_forwards", 400), ("reference_tokens", 100_000), ("metadata_bytes", GIB))}
+        return Pool(amounts=Amounts(**{**env, **amounts, **(over or {})}), **g)
+
+    return ResourcePolicy(
+        predecessor_sha256=w.configuration.sha256, metadata_primary_bytes=pools.get("campaign_primary_metadata", METADATA_PRIMARY),
+        metadata_retry_bytes=pools.get("campaign_retry_metadata", METADATA_RETRY), phase=PhaseAllocation(
+            name="TV-1", case_ids=cases, administrative_bytes=administrative, protected_seconds=protected,
+            primary=pool("primary", dict(questions=4, generation_attempts=22, generated_tokens=580, storage_bytes=6 * GIB,
+                                         gpu_seconds=6000, money_minor_units=1000), primary),
+            retry_reserve=pool("retry", dict(questions=0, generation_attempts=22, generated_tokens=580, storage_bytes=2 * GIB,
+                                             gpu_seconds=3000, money_minor_units=500), retry)),
+        profile=OperationProfile(limits=limits or w.limits, host_free_before_loading_bytes=48 << 20,
+                                 device_free_before_loading_bytes=2 << 20, workspace_free_before_execution_bytes=GIB,
+                                 preferred_host_memory_bytes=64 << 20),
+        scope=ScopeBinding(
+            fixture_sha256=w.manifest.manifest_sha256, technical_plan_sha256=w.plan.plan_sha256, numerical_policy_sha256=N.LIMITS.sha256,
+            reference_policy_sha256=w.plan.checkpoint_policy_sha256, model_id=MODEL, model_revision=REVISION, tokenizer_revision=REVISION,
+            architecture_sha256=F.architecture_digest(w.architecture), precision=w.precision, attention_backends=("eager", "sdpa"),  # type: ignore[arg-type]
+            capture_config_sha256=content_digest(dense_policy().model_dump(mode="json")), storage_config_sha256=w.storage_config.digest(),
+            metadata_method=METADATA_METHOD, max_prompt_tokens=300, max_generated_positions=128, max_batch_rows=8))

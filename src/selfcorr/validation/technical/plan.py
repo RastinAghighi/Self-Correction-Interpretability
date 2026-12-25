@@ -671,14 +671,15 @@ def reference_estimates(plan: TechnicalPlan) -> dict[str, Estimate]:
     return out
 
 
-def reference_envelope(plan: TechnicalPlan, tiers: Sequence[str] = ("required", "target")) -> dict[str, ReferenceWork]:
+def reference_envelope(plan: TechnicalPlan, tiers: Sequence[str] = ("required", "target"), *, phase: Optional[str] = None
+                       ) -> dict[str, ReferenceWork]:
     """A finite ceiling of the reference work wherever storage blocks close. A case under the isolated policy is
     charged every processed position of each of its distinct sequences once (:meth:`CheckpointPolicy.every_prefix`);
     the hybrid cases and single forwards already have a bound that does not depend on that. Repeated runs of a
-    controlled feed share one reference because their token ids are the same."""
+    controlled feed share one reference because their token ids are the same. ``phase`` limits it to one phase."""
     by, out = {c.case_id: c for c in plan.cases}, defaultdict(lambda: ReferenceWork(0, 0))
     for c in plan.cases:
-        if c.requirement not in tiers or not c.reference_forwards:
+        if c.requirement not in tiers or not c.reference_forwards or phase not in (None, c.phase):
             continue
         kind, work = c.group, ReferenceWork(c.reference_forwards, c.reference_tokens)
         if c.group == "cache_free":

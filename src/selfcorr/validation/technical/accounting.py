@@ -220,8 +220,9 @@ def admission_items(plan: TechnicalPlan, supplement: Optional[LongDecodeSuppleme
          "no source of billing, allocation time, external shutdown or interruption notices exists; without one the "
          "ledger admits nothing under the production identity"),
         ("peak device memory", "measurement", "open", ALL,
-         "known tensor parts only; smoke needs an approved reserve and is what measures the peak"),
-        ("storage metadata bound", "measurement", "open", ALL, "the 10 GiB allowance is no bound"),
+         "known tensor parts only; the approved free memory (TV-1-P2) protects the smoke, which measures the peak"),
+        ("storage metadata bound", "measurement", "open", ALL, "each operation is bounded and the pools are enforced (TV-1-P2); the size of real records was never "
+         "measured, and the bound of the whole campaign exceeds its pool"),
         ("real prompt lengths", "binding", "open", ALL, "planned lengths are upper bounds from the text size"),
         ("model and tokenizer files", "binding", "open", ALL, "no file hash was observed"),
         ("composition of the controlled prefixes", "binding", "open", ALL[1:], "to be frozen with verified ids"),

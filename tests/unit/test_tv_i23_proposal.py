@@ -33,14 +33,24 @@ def test_the_scope_is_the_planned_smoke(world):
     assert [a["case_id"] for a in p["scope"]["assignments"]] == [c.case_id for c in plan.cases if c.phase == "TV-1"]
     b = p["bounds"]
     assert (b["sampled_tokens"], b["reference_forwards"], b["reference_tokens"], b["stored_positions"]) == (580, 56, 9430, 723)
-    assert b["raw_activation_bytes"] == sum(a["raw_activation_bytes"] for a in p["scope"]["assignments"]) and b["metadata_bound_bytes"] is None
+    assert b["raw_activation_bytes"] == sum(a["raw_activation_bytes"] for a in p["scope"]["assignments"])
+    # TV-1-P2: the metadata is bounded, and the planned checkpoints stay apart from what early closure of storage costs
+    assert b["metadata_bound_bytes"] == b["metadata"]["metadata_bytes"] < b["metadata"]["primary_limit_bytes"]
+    assert {k: tuple(v.values()) for k, v in b["reference_workload"].items()} == {
+        "at the planned checkpoints": (56, 9430), "conservative, blocks closed early": (128, 21276),
+        "conservative with one conditional retry of each": (256, 42552)}
+    assert (b["processed_tokens_at_planned_checkpoints"], b["processed_tokens_at_most"]) == (3851 + 9430, 3851 + 21276)
+    assert b["with_one_retry_each"] == {"sampled_tokens": 1160, "reference_forwards": 256, "reference_tokens": 42552, "basis": "conservative"}
     assert b["campaign_limits"]["primary"]["money_minor_units"] + b["campaign_limits"]["retry_reserve"]["money_minor_units"] == 15_000
 
 
 def test_it_is_not_admitted_and_no_executable_document(world, monkeypatch):
     p = world[2]
     assert (p["status"], p["admitted"], p["executable"], p["permits"]) == ("NOT ADMITTED", False, False, [])
-    assert all(n["state"] == "open" for n in p["needs"]) and p["blockers"]["owner identity"]
+    decided = {n["item"]: n["state"] for n in p["needs"] if n["state"] != "open"}
+    assert set(decided) == {"metadata bound (G6)", "operation limits"} and all("awaits the review" in v for v in decided.values())
+    assert not set(decided) & set(p["owner_decisions"]) and p["blockers"]["owner identity"]
+    assert "admit nothing" in p["resources"]["status"] and "ceiling" in p["resources"]["price_ceiling"]
     for model in (ExecutionPlan, EvidenceDecision, PretrainedExecutionPlan):
         with pytest.raises(ValueError):
             model.model_validate(p)

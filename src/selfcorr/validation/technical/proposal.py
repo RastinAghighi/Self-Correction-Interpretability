@@ -15,9 +15,11 @@ from . import numerics as N
 from .accounting import admission_items
 from .campaign import approved_campaign
 from .fixture import FixtureManifest
-from .inspection import SMOKE, inspect_smoke, smoke_cases
+from .inspection import SMOKE, inspect_smoke, smoke_cases, smoke_references
 from .plan import POSITION_BYTES, TechnicalPlan, async_transfer_decision, resource_notes
 from .qualification import PROCEDURE_SHA256
+from .resources import OBSERVED_LATER, approved_resources
+from .sizing import price_scenarios, smoke_metadata, smoke_operations, time_scenarios
 from .supplement import LongDecodeSupplement
 
 STATUS = "NOT ADMITTED"
@@ -43,11 +45,12 @@ NEEDS = (
     Need("owner identity and trust", ("independent closure review",), "owner decision",
          "production trust directory outside the checkout, not writable by the executing account, with one enrolled signer",
          "enrolment by the owner"),
-    Need("metadata bound (G6)", ("independent closure review",), "owner decision",
-         "a decision whether the 10 GiB planning allowance is accepted as an enforced stop or a computed bound is required", "the owner"),
-    Need("operation limits", ("independent closure review",), "owner decision",
-         "values for `OperationLimits`: rate floors, base and session seconds, host and device memory, temporary disk, metadata, "
-         "hourly price ceiling. They are stops, not predictions", "the owner"),
+    Need("metadata bound (G6)", ("independent closure review",), "offline",
+         "the review of the enforced pools and computed bounds; the signed plan then names the digest of the resource policy", "the owner approved "
+         "the limits (TV-1-P2 D1, option C)"),
+    Need("operation limits", ("independent closure review",), "offline",
+         "the review of the operation profile and the limits of TV-1. They are stops, not predictions; the smoke calibrates them", "the owner "
+         "approved the values (TV-1-P2 D2, option C)"),
     Need("standard storage boundary", ("independent closure review",), "owner decision",
          "a configured index, or the decision that none applies to the smoke", "the owner"),
     Need("approval of the criteria", ("clean implementation commit", "owner identity and trust"), "owner decision",
@@ -58,7 +61,8 @@ NEEDS = (
          "inventory and SHA-256 of every file, special tokens, template digest, architecture check (`preflight`)", "none beyond the acquisition"),
     Need("real prompt lengths", ("file identities",), "offline", "`measure_prompts` within the planned upper bounds", "none beyond the acquisition"),
     Need("provider and price", ("operation limits",), "owner decision",
-         "a chosen provider, a quoted price and a conservative cost inside USD 150", "the owner"),
+         "a chosen provider and a quotation in which every charge is known (`PriceQuote`): at most USD 8.00 per hour in total, with fixed and minimum "
+         "charges that leave the smoke inside USD 7.00, and USD 3.00 for retries", "the owner"),
     Need("safeguard sources", ("provider and price",), "separately authorized provisioning",
          "an implemented and tested source for billing, allocation time, armed external shutdown, its deadline, allocation identity and "
          "interruption notices", "a separate approval; account data are the owner's"),
@@ -72,9 +76,17 @@ NEEDS = (
     Need("clear incident record", ("signed execution authorization",), "offline",
          "no open incident of an earlier attempt or campaign (`reconciliation.open_incidents`)", "the owner where one has to be settled"))
 
+# What the owner has decided. It is implemented and still waits for the review, so it is not closed.
+DECIDED = {"metadata bound (G6)": "limits approved and enforced offline; awaits the review",
+           "operation limits": "limits approved and enforced offline; awaits the review"}
+
 # Bounds, estimates and measurements are different things (brief of TV-I2.3, 10C)
 QUANTITIES: tuple[tuple[str, Kind, str], ...] = (
-    ("cases, prompts, seeds, caps, reference work", "verified fact", "frozen plan and fixture, checked by digest"),
+    ("cases, prompts, seeds, caps, planned reference work", "verified fact", "frozen plan and fixture, checked by digest"),
+    ("reference work if storage closes blocks early", "enforceable bound", "every processed position as an isolated prefix; reserved and quoted, never "
+     "mixed with the planned checkpoints"),
+    ("metadata", "enforceable bound", "largest canonical records times largest counts, with one row in every block; the limits of the pools are checked "
+     "before each write"),
     ("attempts, tokens, bytes, seconds, money", "enforceable bound", "reserved before every operation and checked during it; time is checked "
      "between forwards, never inside one"),
     ("time of one forward", "planning estimate", "a conservative estimate from the approved rate floors decides whether a forward may start: it "
@@ -83,8 +95,9 @@ QUANTITIES: tuple[tuple[str, Kind, str], ...] = (
     ("activation bytes", "planning estimate", "raw size of the planned positions at their upper bounds"),
     ("device memory of model, cache and capture", "planning estimate", "known tensors only; workspace and allocator are not included"),
     ("throughput and duration", "measured in the smoke", "no value is required before; a floor bounds what an unknown one may cost"),
-    ("peak device memory", "measured in the smoke", "before it, only the approved reserve and the free memory check protect the run"),
-    ("metadata bytes of real sequences", "measured in the smoke", "observed per operation; the allowance stops, and is no bound"),
+    ("peak device memory", "measured in the smoke", "before it, only the approved free memory protects the run: 64 GiB before loading, 32 GiB before "
+     "each operation"),
+    ("metadata bytes of real sequences", "measured in the smoke", "observed per operation beside its bound; no size of a real record is known"),
     ("overhead of synchronous capture", "measured in a later phase", "TV-3, against inference alone (H13)"),
     ("batch and context limits", "measured in a later phase", "TV-3 profiling"),
     ("equivalence of the hybrid reference (RP11)", "measured in a later phase", "calibration; the smoke uses isolated prefixes as the main method"),
@@ -93,10 +106,10 @@ QUANTITIES: tuple[tuple[str, Kind, str], ...] = (
 
 # Planning items that name a measurement: what has to exist BEFORE the smoke instead of its own result (no circle)
 INSTEAD = {
-    "GPU time": "approved rate floors and the enforced limits of allocation; the duration itself is measured by the smoke",
+    "GPU time": "approved rate floors and the enforced limits of the phase; the duration itself is measured by the smoke",
     "financial cost": "the quoted price times the enforced seconds; the bill is observed during the smoke",
-    "peak device memory": "an approved reserve above the known tensors and the free-memory check; the peak is measured by the smoke",
-    "storage metadata bound": "the owner's decision G6; the smoke measures the metadata of real sequences",
+    "peak device memory": "the approved free memory before loading and before each operation; the peak is measured by the smoke",
+    "storage metadata bound": "the computed bound of each operation and the enforced pools; the smoke measures the metadata of real sequences",
     "real prompt lengths": "tokenization of the verified files, without a model",
     "resource figures for the final plan": "figures priced again with the measured prompt lengths and the quoted price"}
 
@@ -132,28 +145,47 @@ def tv1_proposal(m: FixtureManifest, plan: TechnicalPlan, supplement: LongDecode
     positions = sum(c.stored_positions * c.runs for c in counted)
     order = resolution_order()
     by = {n.item: n for n in NEEDS}
-    refs = {k: sum(getattr(c, k) * c.runs for c in counted) for k in ("reference_forwards", "reference_tokens")}
+    refs, tokens = smoke_references(plan), sum((c.natural_prompt_tokens + c.sampled_tokens) * c.runs for c in counted)
+    policy = approved_resources(m, plan, configuration)
+    ops = smoke_operations(plan, policy.profile.limits)
+    metadata, time = smoke_metadata(plan, policy), time_scenarios(ops, policy)
     unknown = [q for q, kind, _ in QUANTITIES if kind.startswith("measured")]
     return {
-        "banner": BANNER, "document": "tv1-readiness-proposal/1", "status": STATUS, "admitted": False, "executable": False,
+        "banner": BANNER, "document": "tv1-readiness-proposal/2", "status": STATUS, "admitted": False, "executable": False,
         "permits": [], "phase": SMOKE, "phases": PHASES,
         "identities": {"plan_sha256": plan.plan_sha256, "fixture_sha256": m.manifest_sha256, "numerical_policy_sha256": N.LIMITS.sha256,
                        "reference_policy_sha256": plan.checkpoint_policy_sha256, "procedure_sha256": PROCEDURE_SHA256,
-                       "campaign_configuration_sha256": view["campaign_configuration_sha256"]},
+                       "campaign_configuration_sha256": view["campaign_configuration_sha256"], "resource_policy_sha256": policy.sha256},
         "scope": {"cases": view["cases"], "prompts": view["prompts"], "partition": view["partition"], "assignments": rows},
         "bounds": {
-            **view["work"], "with_one_retry_each": {"sampled_tokens": 2 * view["work"]["sampled_tokens"], **{k: 2 * v for k, v in refs.items()}},
-            "processed_tokens_at_most": sum((c.natural_prompt_tokens + c.sampled_tokens) * c.runs for c in counted) + refs["reference_tokens"],
+            **view["work"], "reference_workload": {
+                "at the planned checkpoints": refs["regular"]._asdict(), "conservative, blocks closed early": refs["conservative"]._asdict(),
+                "conservative with one conditional retry of each": refs["conservative_with_one_retry"]._asdict()},
+            "with_one_retry_each": {"sampled_tokens": 2 * view["work"]["sampled_tokens"],
+                                    "reference_forwards": refs["conservative_with_one_retry"].forwards,
+                                    "reference_tokens": refs["conservative_with_one_retry"].tokens, "basis": "conservative"},
+            "processed_tokens_at_planned_checkpoints": tokens + refs["regular"].tokens,
+            "processed_tokens_at_most": tokens + refs["conservative"].tokens,
             "raw_activation_bytes": positions * POSITION_BYTES, "bytes_per_position": POSITION_BYTES,
-            "metadata_allowance_bytes": notes["storage"]["metadata_planning_allowance_bytes"], "metadata_bound_bytes": None,
+            "metadata_allowance_bytes": notes["storage"]["metadata_planning_allowance_bytes"], "metadata_bound_bytes": metadata["metadata_bytes"],
             "temporary_bytes": notes["storage"]["temporary_peak_bytes"], "campaign_limits": configuration.allocation.model_dump(mode="json"),
-            "campaign_units": view["campaign"]["units"], "smoke_limit": "none of its own is approved; the campaign limits apply"},
+            "campaign_units": view["campaign"]["units"], "smoke_limit": policy.phase.model_dump(mode="json", exclude={"case_ids"}),
+            "metadata": {k: v for k, v in metadata.items() if k != "rows"}},
+        "resources": {
+            "policy": policy.model_dump(mode="json"), "status": "approved limits (TV-1-P2 D1-C, D2-C); they admit nothing", "observed_later": list(OBSERVED_LATER),
+            "time": time, "price": price_scenarios(ops, policy), "price_ceiling": "USD 8.00 per hour is a ceiling, no observed price; USD 10.00 for the "
+            "phase is no permission to spend", "largest_operations": sorted(({"case_id": o.case_id, "seconds": o.seconds_conservative,
+                "metadata_bytes": o.need.total, "storage_bytes": o.storage_bytes} for o in ops), key=lambda x: -x["metadata_bytes"])[:4],
+            "sessions": "each session reserves its own seconds before it loads; time that the allocation cost before it is charged with it. All of it comes "
+                        "from the primary limits of the campaign and of TV-1; a restart renews nothing",
+            "protected": "time to shut down, the administrative share, and inside each reservation the bytes that record its own end and its repair",
+            "termination": "the guard cannot interrupt a running kernel; an external shutdown that does not depend on this process is required"},
         "retention": {"original activations and evidence": "A, kept; nothing is deleted automatically", "diagnostics": "B",
                       "reference states": "C, releasable only after the obligations closed and the owner accepted the verdict",
                       "recovery": "transactional store and trusted ledger; one local copy, and every case is durable before its reference starts"},
         "blockers": view["blockers"], "documents": view["documents"],
         "planning_items": [{**i.model_dump(mode="json"), "before_the_smoke": INSTEAD.get(i.item)} for i in admission_items(plan, supplement) if i.status == "open"],
-        "needs": [{**by[k]._asdict(), "needs": list(by[k].needs), "position": n + 1, "state": "open"} for n, k in enumerate(order)],
+        "needs": [{**by[k]._asdict(), "needs": list(by[k].needs), "position": n + 1, "state": DECIDED.get(k, "open")} for n, k in enumerate(order)],
         "quantities": [{"quantity": a, "kind": b, "basis": c} for a, b, c in QUANTITIES], "unknown": unknown + ["price of the machine"],
         "hardware": {
             "primary": "one H200 SXM (candidate; not chosen, not provisioned)", "comparison": "B300, optional, for performance only, scoped apart",
@@ -166,6 +198,42 @@ def tv1_proposal(m: FixtureManifest, plan: TechnicalPlan, supplement: LongDecode
         "owner_decisions": [n.item for n in (by[k] for k in order) if n.where != "offline"],
         "after": "each later phase needs its own documents and signature; TV-4 additionally the owner's review of the calibration (TV-R); "
                  "scientific execution is a separate decision and stays NO-GO"}
+
+
+def _resources_text(p: dict[str, Any]) -> list[str]:
+    r, b = p["resources"], p["bounds"]
+    t, x, a, meta = r["time"], r["policy"]["profile"], b["smoke_limit"], b["metadata"]
+    g, amounts = 1 << 30, [k for k in a["primary"]["amounts"] if k != "schema_version"]
+    money = t["money_minor_units"]
+    return [
+        "### Limits of TV-1", "", f"Resource policy `{p['identities']['resource_policy_sha256']}`, {r['status']}. Predecessor: campaign configuration "
+        f"`{r['policy']['predecessor_sha256']}`, unchanged. Observed only later: {', '.join(r['observed_later'])}.", "",
+        "| Limit | Primary | Retry reserve |", "|---|---|---|",
+        *(f"| {k.replace('_', ' ')} | {a['primary']['amounts'][k]} | {a['retry_reserve']['amounts'][k]} |" for k in amounts),
+        *(f"| {k.replace('_', ' ')} | {a['primary'][k]} | {a['retry_reserve'][k]} |" for k in ("reference_forwards", "reference_tokens", "metadata_bytes")),
+        "", f"Sessions: {r['sessions']}.", "", f"Kept: {r['protected']}. {a['protected_seconds']} s and {a['administrative_bytes']} bytes.", "",
+        "### Time and money at the rate floors", "", "| Group | Operations | Seconds, planned checkpoints | Seconds, conservative |", "|---|---|---|---|",
+        *(f"| {k} | {v['operations']} | {v['regular']} | {v['conservative']} |" for k, v in t["groups"].items()),
+        f"| all | {t['operations']} | {t['regular_seconds']} | {t['conservative_seconds']} |", "",
+        f"With {t['sessions']} sessions of {x['limits']['session_seconds']} s: {t['combined_seconds']} of {t['primary_limit_seconds']} s, {t['left_seconds']} s "
+        f"left, {t['left_after_protection_seconds']} s of them after the time to shut down. Largest reference operation: "
+        f"{t['largest_reference_operation_seconds']} s. At the ceiling price: {money['conservative']} + {money['sessions']} + {money['protected']} cents, "
+        f"before any charge of a provider beside the hours. Basis: {t['basis']}. {r['price_ceiling']}.", "",
+        "| Invented tariff | Reserved, cents | Fits | Why not |", "|---|---|---|---|",
+        *(f"| {q['scenario']} | {q['reserved_minor_units']} | {q['fits']} | {'; '.join(q['why_not']) or '-'} |" for q in r["price"]), "",
+        "### Metadata and storage", "", "| Quantity | Needed at the bound | Limit |", "|---|---|---|",
+        f"| metadata, primary | {meta['primary_needed_bytes']} | {meta['primary_limit_bytes']} |",
+        f"| metadata, one retry of everything | {meta['retry_needed_bytes']} | {meta['retry_limit_bytes']} |",
+        f"| storage, primary | {meta['storage']['primary_needed_bytes']} | {meta['storage']['primary_limit_bytes']} |",
+        f"| storage, one retry of everything | {meta['storage']['retry_needed_bytes']} | {meta['storage']['retry_limit_bytes']} |", "",
+        f"Every operation can be retried alone; the retry pool holds {meta['retries_that_fit']['of_the_largest_at_the_bound']} of the largest at once. "
+        f"{meta['allowance_per_sequence']['operations_that_need_more']} of {meta['operations']} operations need more than the starting value of "
+        f"{meta['allowance_per_sequence']['bytes']} bytes, because {meta['allowance_per_sequence']['why']}.", "",
+        "### Machine", "", "| Condition | Before loading | Before an operation |", "|---|---|---|",
+        f"| free device memory | {x['device_free_before_loading_bytes'] // g} GiB | {x['limits']['device_memory_bytes'] // g} GiB |",
+        f"| free host memory | {x['host_free_before_loading_bytes'] // g} GiB | {x['limits']['host_memory_bytes'] // g} GiB |",
+        f"| free workspace | {x['workspace_free_before_execution_bytes'] // g} GiB | its reservation and {x['limits']['temporary_disk_bytes'] // g} GiB |", "",
+        f"Preferred, no condition: {x['preferred_host_memory_bytes'] // g} GiB of host memory. {r['termination'][0].upper()}{r['termination'][1:]}."]
 
 
 def proposal_text(p: dict[str, Any], *, title: Optional[str] = None) -> str:
@@ -181,15 +249,17 @@ def proposal_text(p: dict[str, Any], *, title: Optional[str] = None) -> str:
             f"{a['sequences']} | {a['prompt_tokens_at_most']} | {a['cap']} | {a['reference_forwards']} / {a['reference_tokens']} | "
             f"{a['stored_positions']} | {a['raw_activation_bytes']} |" for a in p["scope"]["assignments"]]
     out += ["", "## Bounds", "", "| Quantity | Value |", "|---|---|", *(f"| {k.replace('_', ' ')} | {b[k]} |" for k in (
-        "sampled_tokens", "generation_sequences", "reference_forwards", "reference_tokens", "stored_positions", "processed_tokens_at_most",
-        "raw_activation_bytes", "temporary_bytes", "metadata_allowance_bytes", "metadata_bound_bytes", "smoke_limit")),
-        f"| with one retry of everything | {b['with_one_retry_each']} |", "", "| Campaign limit | Primary | Shared retry reserve |", "|---|---|---|",
+        "sampled_tokens", "generation_sequences", "stored_positions", "processed_tokens_at_planned_checkpoints", "processed_tokens_at_most",
+        "raw_activation_bytes", "temporary_bytes", "metadata_bound_bytes")),
+        f"| sampled tokens with one retry of everything | {b['with_one_retry_each']['sampled_tokens']} |", "", "| Reference work | Forwards | Tokens |",
+        "|---|---|---|", *(f"| {k} | {v['forwards']} | {v['tokens']} |" for k, v in b["reference_workload"].items()), "", *_resources_text(p), "",
+        "| Campaign limit | Primary | Shared retry reserve |", "|---|---|---|",
         *(f"| {k.replace('_', ' ')} | {v} | {b['campaign_limits']['retry_reserve'][k]} |" for k, v in b["campaign_limits"]["primary"].items()
           if k != "schema_version")]
     out += ["", "## What is known, bounded, estimated and unknown", "", "| Quantity | Kind | Basis |", "|---|---|---|",
             *(f"| {q['quantity']} | {q['kind']} | {q['basis']} |" for q in p["quantities"])]
-    out += ["", "## Open items in the order in which they can be closed", "", "| # | Item | After | Where | Evidence that closes it | Authority |",
-            "|---|---|---|---|---|---|", *(f"| {n['position']} | {n['item']} | {'; '.join(n['needs']) or '-'} | {n['where']} | {n['evidence']} | "
+    out += ["", "## Open items in the order in which they can be closed", "", "| # | Item | State | After | Where | Evidence that closes it | Authority |",
+            "|---|---|---|---|---|---|---|", *(f"| {n['position']} | {n['item']} | {n['state']} | {'; '.join(n['needs']) or '-'} | {n['where']} | {n['evidence']} | "
                                            f"{n['authority']} |" for n in p["needs"])]
     out += ["", "## What the execution path answers today", ""]
     for k, v in p["blockers"].items():

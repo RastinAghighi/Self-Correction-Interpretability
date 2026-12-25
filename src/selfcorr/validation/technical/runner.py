@@ -25,7 +25,7 @@ from pydantic import Field, model_validator
 
 from ...contracts.base import ContractModel
 from ...contracts.capture import CaptureManifest, PositionPolicy
-from ...contracts.common import NonNegStrictInt, PosStrictInt, Sha256Hex
+from ...contracts.common import NonNegStrictInt, Sha256Hex
 from ...contracts.purpose import ExecutionIdentity
 from ...errors import SafetyGateError, SchemaError
 from ...storage.ids import content_digest
@@ -37,57 +37,25 @@ from .bounded import (BoundedStates, OriginalObserver, Replay, Spill, Watched, b
                       verify_store)
 from .budget import Amounts
 from .calibration import EquivalenceCalibration, changed_suffix_input
-from .campaign import CampaignConfiguration
 from .campaign_ledger import LATEST, NONE, CampaignLedger, Operation, UnitRequest, results_of
 from .compare import Distribution, LayerComparison, Tally, sequence_outcomes
 from .execution import ObservedEnvironment, PretrainedExecutionPlan, require_executable
 from .fixture import FixtureManifest
-from .monitor import ExecutionStopped, OperationBound, OperationGuard
+from .metadata import (LONGEST_TOKEN, RECOVERY_COPIES, MetadataMeter, Need, SequenceShape, control_need, ending_of, generation_need, header_bytes,
+                       held, reference_need)
+from .monitor import ExecutionStopped, OperationBound, OperationGuard, observe
 from .outputs import Finding, findings, publish, timings, work_items
 from .plan import PlannedCase, TechnicalPlan
 from .reader import CampaignReader, Established
 from .records import DirectComparison, SequenceEvidence
 from .reference import (CHECKPOINTS, METHODS, STORAGE_EVENTS, CacheFreeState, ReferenceWork, SequenceFacts,
                         compaction_events, hybrid_coverage, select_checkpoints)
+from .resources import METADATA_METHOD, OperationLimits, loading_problems
 from .results import ReferenceStore, Result, ResultStore
 from .work import PlannedWork, RealizedSequence
 
 
 WIDE = 10**18 - 1                                      # no byte count of a disk has more digits
-
-
-class OperationLimits(ContractModel):
-    """What the owner approves one operation to take at most. The rates are FLOORS below which an operation is stopped,
-    not measured throughput: nothing here predicts performance, so a first run does not wait for its own result."""
-
-    version: str = "tv-operation-limits/1"
-    session_seconds: PosStrictInt                      # loading, checks and idle time of one session, beside all operations
-    base_seconds: PosStrictInt
-    decode_steps_per_second_floor: PosStrictInt
-    context_tokens_per_second_floor: PosStrictInt
-    money_minor_units_per_hour: NonNegStrictInt
-    metadata_bytes_per_sequence: PosStrictInt          # an allowance; more is an overrun that stops the campaign
-    validator_host_bytes: PosStrictInt                 # original logits and final states held while generating
-    reference_host_bytes: PosStrictInt                 # selected states of one reference forward
-    temporary_disk_bytes: PosStrictInt                 # one spilled complete forward
-    host_memory_bytes: PosStrictInt                    # free before an operation starts
-    device_memory_bytes: PosStrictInt
-
-    def seconds(self, *, steps: int = 0, tokens: int = 0) -> int:
-        return self.base_seconds + math.ceil(steps / self.decode_steps_per_second_floor) + math.ceil(
-            tokens / self.context_tokens_per_second_floor)
-
-    def forward_seconds(self, rows: int, columns: int) -> float:
-        """The longest that one forward may take at these floors: a decode step, or a prefill or reference by its
-        columns. :meth:`seconds` of an operation covers the sum over all its forwards."""
-        return 1 / self.decode_steps_per_second_floor if columns == 1 else rows * columns / self.context_tokens_per_second_floor
-
-    def money(self, seconds: int) -> int:
-        return math.ceil(seconds * self.money_minor_units_per_hour / 3600)
-
-    def bind(self, configuration: CampaignConfiguration) -> str:
-        """``resource_allocation_sha256`` of the execution document."""
-        return content_digest({"campaign": configuration.sha256, "operation": self.model_dump(mode="json")})
 
 
 def dense_policy(scope: str = "generated_processed", *, status: str = "test") -> PositionPolicy:
@@ -202,7 +170,9 @@ class TechnicalRunner(CampaignReader):
                  supplement: Optional[S.LongDecodeSupplement] = None, calibration: Optional[EquivalenceCalibration] = None,
                  fault: Optional[Callable[[str], None]] = None, decisions: Sequence[Any] = ()):
         require_executable(document, observed, authority)
-        want = {"resource allocation": (document.resource_allocation_sha256, limits.bind(ledger.configuration)),
+        policy = ledger.policy
+        want = {"resource allocation": (document.resource_allocation_sha256, limits.bind(ledger.configuration) if policy is None
+                                        else policy.bind(limits)),
                 "numerical policy": (document.numerical_policy_sha256, N.LIMITS.sha256),
                 "capture configuration": (document.capture_config_sha256, content_digest(dense_policy().model_dump(mode="json"))),
                 "reference policy": (document.reference_policy_sha256, plan.checkpoint_policy_sha256),
@@ -211,6 +181,13 @@ class TechnicalRunner(CampaignReader):
         wrong = [k for k, (a, b) in want.items() if a != b]
         if wrong or ledger.authority is not authority or assignments.document != document:
             raise SafetyGateError(f"the execution document names another {', '.join(wrong) or 'authority or assignment set'}")
+        if policy is not None:
+            problems = policy.scope_problems(document, fixture_sha256=manifest.manifest_sha256, plan=plan,
+                                             storage_sha256=storage_config.digest(), phase=ledger.plan.policies["campaign_phase"])
+            if limits != policy.profile.limits:
+                problems.append("other operation limits than the approved profile")
+            if problems:
+                raise SafetyGateError("outside the approved resources: " + "; ".join(problems))
         row = int(architecture["hidden_size"]) * {"bf16": 2, "fp32": 4}[document.precision]
         if supplement is not None and supplement.block_rows != storage_config.rows_per_block(row):
             raise SafetyGateError(f"the supplement was planned for blocks of {supplement.block_rows} rows, the store writes "
@@ -223,17 +200,25 @@ class TechnicalRunner(CampaignReader):
                                          completed=ledger.reference)
         self.monitor, self.supplement, self.calibration, self._fault = monitor, supplement, calibration, fault
         self.cases = {c.case_id: c for c in plan.cases}
-        self.decisions = tuple(decisions)
+        self.decisions, self.policy = tuple(decisions), policy
         self._frozen = self._content()
         if assignments.plan is not plan or assignments.manifest is not manifest or type(plan).model_validate(
                 plan.model_dump(mode="json")) != plan or manifest.manifest_sha256 != plan.fixture_sha256:
             raise SafetyGateError("the plan and its fixture are not the frozen ones, or the assignments use others")
+        if policy is not None:
+            ledger.administrative_roots = (store.root / "store.json", *(Path(results) / k for k in ("comparisons", "decisions")))
+            longest = max(len(t.encode("utf-8")) for t in tokenizer.get_vocab())
+            if longest > LONGEST_TOKEN:
+                raise SafetyGateError(f"a token of {longest} bytes; the metadata bound assumes at most {LONGEST_TOKEN}")
+            self._before_loading()                     # nothing is reserved for a session that cannot load
         self._spent, self._charged = 0, 0              # seconds and money of the operations of this session
         self._key = ledger.reserve_overhead("session", gpu_seconds=limits.session_seconds,
                                             money_minor_units=limits.money(limits.session_seconds))
-        self._begun, self._billed = monitor.clock(), monitor.read().billed_minor_units
+        self._begun, self._billed = monitor.clock(), None if policy is not None else observe(monitor).known("billed_minor_units")
         self._initialization: Optional[float] = None
         try:
+            if policy is not None:
+                self._before_loading(reserved=True)    # the machine may have changed while the capacity was reserved
             self.model = model = self._load(model_dir, architecture, parameters)
             self._initialization = monitor.clock() - self._begun
         except BaseException:
@@ -246,6 +231,27 @@ class TechnicalRunner(CampaignReader):
         self.eos = document.environment.special_tokens.eos_ids                                         # type: ignore[union-attr]
         self.transform = Distribution(manifest.sampling["temperature"], manifest.sampling["top_p"])
         self.block_rows = storage_config.rows_per_block(self.hidden * self.element)
+
+    def _before_loading(self, *, reserved: bool = False) -> None:
+        """The memory and the workspace before any weight is read (OL12, OL13, OL16). With the session ``reserved``, directly before
+        the loading, also everything the reservation rested on: approval, sources, the same machine, an armed shutdown that is
+        far enough away for what is left of the approved session, and the reported use (TV-1-P2.1, R2)."""
+        assert self.policy is not None
+        seen = observe(self.monitor)
+        problems = loading_problems(self.policy.profile, seen.readings,
+                                    device_memory_bytes=self.document.environment.device_memory_bytes)
+        if reserved:
+            left = self.limits.session_seconds - math.ceil(self.monitor.clock() - self._begun)
+            exceeded, why = self.ledger.consumption_problem(seen, max(left, 0)), self.ledger.stop_reason()
+            until, margin = seen.known("seconds_until_shutdown"), self.policy.profile.shutdown_margin_seconds
+            problems += [*seen.problems, *([exceeded] if exceeded else []), *([why[1]] if why else [])]
+            if left <= 0:
+                problems.append(f"the {self.limits.session_seconds} s of this session are used up")
+            if until is not None and until < max(left, 0) + margin:
+                problems.append(f"{until} s until the external shutdown, up to {max(left, 0)} s of loading and {margin} s to publish")
+        self.ledger.remember_consumption(seen, refused=bool(problems))                # TV-1-P2.3, R4
+        if problems:
+            raise ExecutionStopped("resource_ceiling", "no model is loaded: " + "; ".join(problems))
 
     def _load(self, model_dir: Path, architecture: Mapping[str, Any], parameters: Optional[int]):
         from ...generation.authority import verify_weights
@@ -261,10 +267,18 @@ class TechnicalRunner(CampaignReader):
         return max(math.ceil(self.monitor.clock() - self._begun) - self._spent, 0)
 
     def _account(self) -> None:
-        """The provider's bill counts where it is higher than the calculated price."""
-        seconds, now = self.session_overhead, self.monitor.read().billed_minor_units
-        billed = None if now is None or self._billed is None else now - self._billed - self._charged
-        self.ledger.settle_overhead(self._key, gpu_seconds=seconds, money_minor_units=max(self.limits.money(seconds), billed or 0),
+        """The provider's bill counts where it is higher than the calculated price. With a resource policy the ledger itself compares
+        clock and bill, in one look. Without one, a bill that nobody can read keeps the money of the reservation."""
+        seconds, billed = self.session_overhead, None
+        money = self.limits.money(seconds)
+        if self.policy is None:
+            now = observe(self.monitor).known("billed_minor_units")
+            if now is None or self._billed is None:
+                money = max(money, self.limits.money(self.limits.session_seconds))
+            else:
+                billed = now - self._billed - self._charged
+                money = max(money, billed)
+        self.ledger.settle_overhead(self._key, gpu_seconds=seconds, money_minor_units=money,
                                     evidence=f"session clock {seconds} s beside {self._spent} s of operations; billed beyond "
                                              f"them: {billed}")
 
@@ -326,7 +340,10 @@ class TechnicalRunner(CampaignReader):
                                                        f"at most {self.limits.session_seconds} were reserved")
         _device_peak(self.model, reset=True)
         return OperationGuard(self.monitor, OperationBound(seconds, storage, self.limits.host_memory_bytes,
-                                                           self.limits.device_memory_bytes), self.ledger.stop_reason)
+                                                           self.limits.device_memory_bytes), self.ledger.stop_reason,
+                              **({} if self.policy is None else {"every_seconds": self.policy.profile.poll_seconds,
+                                                                 "consumed": self.ledger.consumption_problem,
+                                                                 "margin_seconds": self.policy.profile.shutdown_margin_seconds}))
 
     @contextmanager
     def _watched(self, guard: OperationGuard) -> Iterator[None]:
@@ -343,11 +360,32 @@ class TechnicalRunner(CampaignReader):
         finally:
             h.remove()
 
-    def _usage(self) -> dict[str, Any]:
+    def _usage(self, need: Optional[Need] = None) -> dict[str, Any]:
         """Bytes on disk by area, what the ledger recorded, and the processor time of this process."""
         return {"areas": {**self.store.disk_usage(), "results": self.results.bytes(),
                           "references": ResultStore(self.references.root).bytes()},
-                "trusted": self.ledger.recorded_bytes, "cpu": time.process_time()}
+                "trusted": self.ledger.recorded_bytes, "cpu": time.process_time(), "need": need, "metadata": None if
+                self.policy is None else held([self.store.root, self.results.root, self.references.root]).metadata}
+
+    @contextmanager
+    def _metered(self, need: Optional[Need]) -> Iterator[None]:
+        """Records of the activation store and of finished references are refused before they are written if they do not fit
+        beside the result and what the operation keeps for its own end."""
+        if need is None:
+            yield
+            return
+        room = {"store": sum(need.families[k] for k in need.families if k[:3] in ("M2 ", "M3 ", "M4 ", "M5 ")),
+                "references": sum(need.families[k] for k in need.families if k.startswith("M7 "))}
+        self.store.room, self.ledger.room = (MetadataMeter(room[k], f"the {k} of this operation") for k in ("store", "references"))
+        try:
+            yield
+        except Exception as exc:
+            refused = next((m.refused for m in (self.store.room, self.ledger.room) if m.refused), None)
+            if refused is not None:                    # a writer reports its own class for whatever stopped it
+                raise ExecutionStopped("resource_ceiling", refused) from exc
+            raise
+        finally:
+            self.store.room = self.ledger.room = None
 
     def _accounting(self, content: Mapping[str, Any], before: Mapping[str, Any], guard: OperationGuard) -> dict[str, Any]:
         """Consumption by kind. The metadata is what THIS operation left behind; it bounds nothing."""
@@ -357,7 +395,10 @@ class TechnicalRunner(CampaignReader):
                            temporary=int(content.get("temporary_disk_bytes") or 0))
         return {"work": [w.model_dump(mode="json") for w in items], "growth_bytes": grown,
                 "observed_metadata_bytes": sum(grown[k] for k in ("journal", "indexes", "records")),
-                "metadata_bound": None, "allocation_seconds": guard.seconds, "cpu_seconds": now["cpu"] - before["cpu"],
+                "metadata_bound": None if (need := before["need"]) is None else {
+                    "bound_bytes": need.total, "kept_for_the_end_bytes": need.ending, "kept_for_recovery_bytes": need.recovery,
+                    "families": {k.split()[0]: v for k, v in need.families.items() if v}, "method": METADATA_METHOD},
+                "allocation_seconds": guard.seconds, "cpu_seconds": now["cpu"] - before["cpu"],
                 "device_peak_bytes": _device_peak(self.model)}
 
     def _case(self, case_id: str) -> PlannedCase:
@@ -444,23 +485,30 @@ class TechnicalRunner(CampaignReader):
 
     def _batch(self, batch: Sequence[AssignedSequence], capture: Optional[str], *, natural: bool, observe: bool = True,
                durable: bool = True) -> Result:
-        seconds, stored, held = self.generation_bound(batch, capture, observe, durable)
+        seconds, stored, host = self.generation_bound(batch, capture, observe, durable)
         self._workload(batch)
+        need = self._generation_need(batch, capture, observe, durable)
         if capture is not None and not durable:        # everything stays in host memory until the operation ends
             held_rows = sum(a.cap - 1 + (len(a.prompt) if capture.startswith("prompt") else 0) for a in batch) * self.layers
             if held_rows * self.hidden * self.element > self.limits.host_memory_bytes:
                 raise SafetyGateError(f"{held_rows * self.hidden * self.element} bytes of activations in host memory, at most "
                                       f"{self.limits.host_memory_bytes} are approved")
         shares = self._amounts(seconds=seconds, storage=0, tokens=0, n=len(batch))
-        requests = [UnitRequest(a.unit, s.model_copy(update={"storage_bytes": b, "generated_tokens": a.cap}))
-                    for a, s, b in zip(batch, shares, stored)]
+        meta = _split(None if need is None else need.total, len(batch))
+        if need is not None:                           # tensors with their headers, the copies of repairs, metadata
+            extra = _split(header_bytes(2 * len(batch)) + (
+                RECOVERY_COPIES * len(batch) * self.storage_config.shard_max_bytes if capture and durable else 0), len(batch))
+            stored = [b - self.limits.metadata_bytes_per_sequence + (x or 0) + (m or 0) for b, x, m in zip(stored, extra, meta)]
+        requests = [UnitRequest(a.unit, s.model_copy(update={"storage_bytes": b, "generated_tokens": a.cap}), metadata=m)
+                    for a, s, b, m in zip(batch, shares, stored, meta)]
         self._unchanged()
         with self.ledger.working():
-            guard, before = self._guard(seconds=seconds, storage=sum(stored)), self._usage()
+            guard, before = self._guard(seconds=seconds, storage=sum(stored)), self._usage(need)
             op = self.ledger.admit(requests, execution_plan_sha256=self.document.binding_sha256)
             self._hit("admitted")
             try:
-                content, states = self._generate(op, batch, capture, natural, observe, durable, held, guard)
+                with self._metered(need):
+                    content, states = self._generate(op, batch, capture, natural, observe, durable, host, guard)
                 made = [self._facts(content, i) for i, f in enumerate(states) if f is None]
             except Exception as exc:  # noqa: BLE001 - every failure is recorded with its class
                 self._failed(op, exc, guard, before)
@@ -483,14 +531,19 @@ class TechnicalRunner(CampaignReader):
         seconds = max(guard.seconds, 1)
         shares = self._amounts(seconds=seconds, storage=0, tokens=0, n=n)
 
-        def build(basis: Mapping[str, int], stored: Sequence[int]) -> dict[str, Any]:
+        def build(basis: Mapping[str, int], stored: Sequence[int], metadata: Optional[Sequence[dict]] = None) -> dict[str, Any]:
             return {**content, "accounting": {**accounting, "storage": dict(basis)}, "settlement": [
                 {"attempt_id": a.attempt_id, "state": "failed" if f else "completed", "failure": f, "consumed": s.model_copy(
-                    update={"generated_tokens": t, "storage_bytes": b}).model_dump(mode="json"), "references": list(r)}
-                for a, f, s, t, r, b in zip(op.attempts, failures, shares, tokens, references or [NONE] * n, stored, strict=True)]}
+                    update={"generated_tokens": t, "storage_bytes": b}).model_dump(mode="json"), "references": list(r), **m}
+                for a, f, s, t, r, b, m in zip(op.attempts, failures, shares, tokens, references or [NONE] * n, stored, metadata or [{}] * n,
+                                               strict=True)]}
 
-        basis, final = self._sized(op, build, self._written(before), self._payloads(content), made)
-        if basis["total_bytes"] > basis["reserved_bytes"]:
+        # only a success without a finding returns metadata: every other outcome has incidents that are still to be written
+        clean = not any(failures) and all(x["successful"] for x in content["sequences"])
+        need = before["need"]
+        basis, final = self._sized(op, build, self._written(before), self._payloads(content), made, **({} if need is None else {
+            "metadata": self._metadata_written(before), "clean": clean}))
+        if basis["total_bytes"] > basis["reserved_bytes"] or need is not None and basis["metadata_bytes"] > need.work:
             self._failed(op, ExecutionStopped("resource_ceiling", f"the finished operation needs {basis['total_bytes']} bytes, "
                                                                   f"{basis['reserved_bytes']} were reserved: {basis}"), guard, before)
         self._spent, self._charged = self._spent + seconds, self._charged + self.limits.money(seconds)
@@ -506,26 +559,34 @@ class TechnicalRunner(CampaignReader):
         now = self._usage()
         return sum(max(v - before["areas"][k], 0) for k, v in now["areas"].items()) + now["trusted"] - before["trusted"]
 
-    def _sized(self, op: Operation, build: Callable[[Mapping[str, int], Sequence[int]], dict[str, Any]], measured: int,
-               payloads, made) -> tuple[dict[str, int], dict[str, Any]]:
+    def _metadata_written(self, before: Mapping[str, Any]) -> int:
+        now = self._usage()
+        return max(now["metadata"] - before["metadata"], 0) + now["trusted"] - before["trusted"]
+
+    def _sized(self, op: Operation, build: Callable[..., dict[str, Any]], measured: int, payloads, made, *,
+               metadata: Optional[int] = None, clean: bool = False) -> tuple[dict[str, int], dict[str, Any]]:
         """(storage by kind, final content). The size of a result is part of the result. So everything that is still to
         be written is serialized once with :data:`WIDE` for each number that depends on a size. The real numbers have at
         most as many digits and nothing else differs, so the real bytes are at most these. Exact is what was measured,
-        proven bounds are the three sizes that follow. The staged and the published result are one file."""
+        proven bounds are the three sizes that follow. The staged and the published result are one file. ``metadata``
+        is what was measured of it; it is sized in the same way and returns to its pool only from a ``clean`` operation."""
         reserved = sum(a.reserved.storage_bytes or 0 for a in op.attempts)
         names, n = ("measured_bytes", "result_bytes_bound", "commitment_bytes_bound", "settlement_bytes_bound", "total_bytes",
-                    "reserved_bytes"), len(op.attempts)
+                    "reserved_bytes", *(() if metadata is None else ("metadata_bytes", "metadata_reserved_bytes"))), len(op.attempts)
+        said = lambda x: () if metadata is None else ([{"metadata": y} for y in x],)  # noqa: E731 - no argument without a policy
         whole = lambda c: {**c, "execution_sha256": self.document.binding_sha256}  # noqa: E731
-        draft = whole(build(dict.fromkeys(names, WIDE), [WIDE] * n))
+        draft = whole(build(dict.fromkeys(names, WIDE), [WIDE] * n, *said([WIDE] * n)))
         size = len(self.results.serialize(op.key, draft))
         record = self.ledger.commitment(op, results_of(draft["settlement"], "0" * 64), result_sha256="0" * 64, result_bytes=WIDE,
                                         payloads=payloads, sequences=made, at=LATEST)
         commitment, settlement = self.ledger.closing_bytes(op, record)
         amount = measured + size + commitment + settlement
-        basis = dict(zip(names, (measured, size, commitment, settlement, amount, reserved)))
+        meta = None if metadata is None else metadata + size + commitment + settlement
+        basis = dict(zip(names, (measured, size, commitment, settlement, amount, reserved, meta, sum(op.metadata))))
         if max(basis.values()) > WIDE:
             raise SafetyGateError("an impossible size")
-        return basis, whole(build(basis, [x or 0 for x in _split(amount, n)]))
+        stated = _split(meta if clean or meta is not None and meta > sum(op.metadata) else None, n)
+        return basis, whole(build(basis, [x or 0 for x in _split(amount, n)], *said(stated)))
 
     def _conclude(self, op: Operation, content: Mapping[str, Any], basis: Mapping[str, int], payloads, made) -> Result:
         """Stage, commit, publish, settle. The outcome is in the commitment, so a process that ends after it loses
@@ -555,28 +616,29 @@ class TechnicalRunner(CampaignReader):
         if self.ledger.commitment_of(op) is not None:  # only what follows the commitment failed. Recovery completes it
             raise exc
         self._spent, self._charged = self._spent + seconds, self._charged + self.limits.money(seconds)
-        held = [sum(getattr(a.reserved, k) or 0 for a in op.attempts) for k in ("gpu_seconds", "money_minor_units", "storage_bytes")]
-        over = {k: _split(x, n) for k, x, y in zip(("gpu_seconds", "money_minor_units"), (seconds, self.limits.money(seconds)), held)
+        kept = [sum(getattr(a.reserved, k) or 0 for a in op.attempts) for k in ("gpu_seconds", "money_minor_units", "storage_bytes")]
+        over = {k: _split(x, n) for k, x, y in zip(("gpu_seconds", "money_minor_units"), (seconds, self.limits.money(seconds)), kept)
                 if x > y}
 
         def used(stored: Sequence[Optional[int]]) -> list[Amounts]:
             return [Amounts(storage_bytes=b, **{k: v[i] for k, v in over.items()}) for i, b in enumerate(stored)]
 
-        def build(basis: Mapping[str, int], stored: Sequence[int]) -> dict[str, Any]:
+        def build(basis: Mapping[str, int], stored: Sequence[int], metadata: Optional[Sequence[dict]] = None) -> dict[str, Any]:
             return {"kind": "failure", "sequences": [], "failure": {
                 "class": kind, "message": f"{type(exc).__name__}: {exc}"[:2000], "started": guard.started is not None},
                 "accounting": {"storage": dict(basis), "allocation_seconds": seconds}, "settlement": [
                     {"attempt_id": a.attempt_id, "state": "failed", "failure": kind, "consumed": u.model_dump(mode="json"),
-                     "references": list(NONE)}
-                    for a, u in zip(op.attempts, used(stored if basis["total_bytes"] > held[2] else [None] * n))]}
+                     "references": list(NONE), **m}
+                    for a, u, m in zip(op.attempts, used(stored if basis["total_bytes"] > kept[2] else [None] * n), metadata or [{}] * n)]}
 
         written = self._written(before)
         if kind == "runtime_exception":
             done = self.ledger.interrupted(op, progressed_at=guard.checked_at, used=used(
-                _split(written, n) if written > held[2] else [None] * n))
+                _split(written, n) if written > kept[2] else [None] * n))
             kind = str(done[0].failure)
         else:
-            basis, content = self._sized(op, build, written, (), ())
+            basis, content = self._sized(op, build, written, (), (), **({} if before["need"] is None else {
+                "metadata": self._metadata_written(before)}))
             self._conclude(op, content, basis, (), ())
         raise OperationFailed(op.key, kind, str(exc)[:500]) from exc
 
@@ -806,19 +868,19 @@ class TechnicalRunner(CampaignReader):
         self.references.save(name, s, attempt)
         return s.state(len(ids) - 1), ReferenceWork(1, len(ids))
 
-    def _operation(self, requests: Sequence[UnitRequest], *, seconds: int, realized=(), established_by=None,
+    def _operation(self, requests: Sequence[UnitRequest], *, seconds: int, need: Optional[Need], realized=(), established_by=None,
                    work: Callable[[Operation], tuple[dict[str, Any], list[Optional[str]], list[ReferenceWork]]]) -> Result:
         self._unchanged()
         with self.ledger.working():
             storage = sum(r.bound.storage_bytes or 0 for r in requests) + self.limits.temporary_disk_bytes
-            guard, before = self._guard(seconds=seconds, storage=storage), self._usage()
+            guard, before = self._guard(seconds=seconds, storage=storage), self._usage(need)
             op = self.ledger.admit(requests, execution_plan_sha256=self.document.binding_sha256, realized=realized,
                                    established_by=established_by)
             self._hit("admitted")
             try:
                 guard.before()
                 started = time.perf_counter()
-                with self._watched(guard):
+                with self._watched(guard), self._metered(need):
                     content, failures, done = work(op)
                 content = {**content, "timing_seconds": {"reference": time.perf_counter() - started, "note":
                            "forwards, comparison and reading of the originals"}}
@@ -826,14 +888,29 @@ class TechnicalRunner(CampaignReader):
                 self._failed(op, exc, guard, before)
             return self._finish(op, content, failures, guard, before, tokens=[0] * len(requests), references=done)
 
-    def _requests(self, units, sizes: Sequence[int], stored: Sequence[int]) -> tuple[list[UnitRequest], int]:
+    def _requests(self, units, sizes: Sequence[int], tensors: Sequence[int], positions: int
+                  ) -> tuple[list[UnitRequest], int, Optional[Need]]:
+        """``tensors``: payload that each unit may store; ``positions``: judged indices."""
         seconds = self.limits.seconds(tokens=sum(sizes))
         shares = self._amounts(seconds=seconds, storage=0, tokens=0, n=len(units))
-        return [UnitRequest(u, s.model_copy(update={"storage_bytes": b}), ReferenceWork(1, n))
-                for u, s, b, n in zip(units, shares, stored, sizes)], seconds
+        need = None if self.policy is None else reference_need(
+            units, positions=positions, cases=1 + any(u.slot.method == "complete_causal" for u in units))
+        meta = _split(None if need is None else need.total, len(units))
+        stored = [b + (self.limits.metadata_bytes_per_sequence if m is None else m) for b, m in zip(tensors, meta)]
+        return [UnitRequest(u, s.model_copy(update={"storage_bytes": b}), ReferenceWork(1, n), m)
+                for u, s, b, n, m in zip(units, shares, stored, sizes, meta)], seconds, need
+
+    def _generation_need(self, batch: Sequence[AssignedSequence], capture: Optional[str], observe: bool, durable: bool
+                         ) -> Optional[Need]:
+        if self.policy is None:
+            return None
+        return generation_need([a.unit for a in batch], [SequenceShape(
+            len(a.prompt), a.cap, 0 if capture is None or not durable else a.cap - 1 + (len(a.prompt) if capture.startswith("prompt") else 0),
+            a.cap - 1 if observe else 0, len((a.prompt_text or "").encode("utf-8")) + a.cap * LONGEST_TOKEN) for a in batch],
+            layers=self.layers, hidden=self.hidden, dtype=self.dtype, element=self.element, config=self.storage_config)
 
     def _stored_reference(self) -> int:
-        return selected_bytes(self.model, 1) + self.limits.metadata_bytes_per_sequence
+        return selected_bytes(self.model, 1) + (0 if self.policy is None else header_bytes(self.layers + 3))
 
     def _reference_sequence(self, e: Established, cases: Mapping[str, PlannedCase]) -> Result:
         """B at every selected prefix and, for the hybrid candidate, C once over the processed sequence; then all pairs."""
@@ -855,12 +932,12 @@ class TechnicalRunner(CampaignReader):
                 case_id=cases["complete_causal"].case_id, method="complete_causal", ids=ids, planned_by=self.plan.plan_sha256,
                 sequence_index=e.index))
             sizes.append(len(ids))
-            stored.append(self.limits.metadata_bytes_per_sequence)
+            stored.append(0)
         rows = [{"case_id": c.case_id, "run_index": 0, "sequence_index": e.index, "successful": False} for c in cases.values()]
         if not units:
             raise SafetyGateError(f"{e.case_id} sequence {e.index}: no processed position, so there is no reference to "
                                   "compute and nothing is verified")
-        requests, seconds = self._requests(units, sizes, stored)
+        requests, seconds, need = self._requests(units, sizes, stored, len(selection["required"]))
 
         def work(op: Operation):
             states: dict[str, dict[int, CacheFreeState]] = {"isolated_prefix": {}}
@@ -885,7 +962,7 @@ class TechnicalRunner(CampaignReader):
                        "realized": mine.model_dump(mode="json"), "reused_forwards": reused, "peak_host_bytes": peak, **judged}
             return content, [None] * len(units), [done[u.unit_id] for u in units]
 
-        return self._operation(requests, seconds=seconds, realized=real, established_by=e.result_sha256, work=work)
+        return self._operation(requests, seconds=seconds, need=need, realized=real, established_by=e.result_sha256, work=work)
 
     def _judge(self, e: Established, real: RealizedSequence, policy, selection, references, attempt: str) -> dict[str, Any]:
         """Direct comparisons and the evidence record, judged by its own rules from the authoritative facts."""
@@ -963,8 +1040,7 @@ class TechnicalRunner(CampaignReader):
             whole[:p + i + 1], "isolated_prefix", f"{e.case_id}#0")) is None]
         units = [u for _, u in fresh] + [unit("complete_causal", whole, regime=cap), unit("changed_suffix", changed.logical_ids, regime=cap)]
         sizes = [p + i + 1 for i, _ in fresh] + [len(whole), len(changed.logical_ids)]
-        requests, seconds = self._requests(units, sizes, [self._stored_reference()] * len(fresh) + [
-            self.limits.metadata_bytes_per_sequence] * 2)
+        requests, seconds, need = self._requests(units, sizes, [self._stored_reference()] * len(fresh) + [0] * 2, len(selection["required"]))
 
         def work(op: Operation):
             attempts = {u.unit_id: a.attempt_id for u, a in zip(units, op.attempts)}
@@ -987,7 +1063,7 @@ class TechnicalRunner(CampaignReader):
                        "peak_host_bytes": c.held_bytes, "temporary_disk_bytes": spilled, **judged}
             return content, [None] * len(units), [ReferenceWork(1, x) for x in sizes]
 
-        return self._operation(requests, seconds=seconds, realized=real, established_by=e.result_sha256, work=work)
+        return self._operation(requests, seconds=seconds, need=need, realized=real, established_by=e.result_sha256, work=work)
 
     def _judge_regime(self, e, mine, policy, selection, references, attempt) -> dict[str, Any]:
         states, exact = self.original_states(e, [r["index"] for r in selection["required"]])
@@ -1032,7 +1108,7 @@ class TechnicalRunner(CampaignReader):
         control = changed_suffix_input(e.facts, donor, special_ids=self.assignments.special.all_special_ids)
         units = [self.assignments.reference(case_id=cal.calibration_id, method=m, ids=x, planned_by=cal.sha256, sequence_index=index)
                  for m, x in (("complete_causal", ids), ("changed_suffix", control.ids))]
-        requests, seconds = self._requests(units, [len(ids)] * 2, [self.limits.metadata_bytes_per_sequence] * 2)
+        requests, seconds, need = self._requests(units, [len(ids)] * 2, [0] * 2, len(coordinates))
 
         def work(op: Operation):
             c, tally, spilled = self._suffix(ids, control.ids, control.last_equal_position, positions=[p + i for i in coordinates])
@@ -1056,7 +1132,7 @@ class TechnicalRunner(CampaignReader):
                         **tally.report(), "shared_positions": control.last_equal_position + 1}, "temporary_disk_bytes": spilled,
                     "reference_method_status": "unqualified candidate"}, [None, None], [ReferenceWork(1, len(ids))] * 2
 
-        return self._operation(requests, seconds=seconds, work=work)
+        return self._operation(requests, seconds=seconds, need=need, work=work)
 
     # -- technical controls
     def _hidden_states(self, c: PlannedCase) -> Result:
@@ -1064,7 +1140,7 @@ class TechnicalRunner(CampaignReader):
         e = self.establish(c.compare_with[0], 0)
         unit = self.assignments.reference(case_id=c.case_id, method="hidden_states", ids=e.facts.logical_ids,
                                           planned_by=self.plan.plan_sha256)
-        requests, seconds = self._requests([unit], [len(e.facts.logical_ids)], [self.limits.metadata_bytes_per_sequence])
+        requests, seconds, need = self._requests([unit], [len(e.facts.logical_ids)], [0], 1)
 
         def work(op: Operation):
             problems = hidden_state_digest_problems(self.model, e.facts.logical_ids)
@@ -1072,7 +1148,7 @@ class TechnicalRunner(CampaignReader):
                 {"case_id": c.case_id, "run_index": 0, "sequence_index": 0, "successful": not problems}]}, [None], [
                 ReferenceWork(1, len(e.facts.logical_ids))]
 
-        return self._operation(requests, seconds=seconds, work=work)
+        return self._operation(requests, seconds=seconds, need=need, work=work)
 
     def _hf_generate(self, c: PlannedCase, run: int) -> Result:
         """``model.generate`` on the same prompt and seed. Its ids are the reference for the engine's trajectory."""
@@ -1080,7 +1156,9 @@ class TechnicalRunner(CampaignReader):
 
         a = self.assignments.natural(c.case_id, run)[0]
         source = self.successful(c.compare_with[0])[0].content["facts"][0]
-        seconds, stored = self.limits.seconds(steps=a.cap, tokens=len(a.prompt)), self.limits.metadata_bytes_per_sequence
+        need = None if self.policy is None else control_need(a.unit, tokens=a.cap)
+        seconds, stored = self.limits.seconds(steps=a.cap, tokens=len(a.prompt)), (
+            self.limits.metadata_bytes_per_sequence if need is None else need.total)
         share = self._amounts(seconds=seconds, storage=stored, tokens=a.cap, n=1)[0]
 
         def work(op: Operation):
@@ -1103,8 +1181,8 @@ class TechnicalRunner(CampaignReader):
 
         self._unchanged()
         with self.ledger.working():
-            guard, before = self._guard(seconds=seconds, storage=stored), self._usage()
-            op = self.ledger.admit([UnitRequest(a.unit, share)], execution_plan_sha256=self.document.binding_sha256)
+            guard, before = self._guard(seconds=seconds, storage=stored), self._usage(need)
+            op = self.ledger.admit([UnitRequest(a.unit, share, metadata=None if need is None else need.total)], execution_plan_sha256=self.document.binding_sha256)
             try:
                 guard.before()
                 with self._watched(guard):
@@ -1115,25 +1193,39 @@ class TechnicalRunner(CampaignReader):
 
     # -- after an interruption
     def recover(self) -> dict[str, str]:
-        """Operations of an ended process: complete those whose execution committed to an outcome, hand the others to the
-        ledger. Returns operation -> what happened. Nothing is executed and nothing is retried here. A committed result
-        that is not there or not the committed one stops the recovery: its reservation stays charged."""
-        from ...activations.store.recovery import recover_store
+        """:func:`finish_interrupted` for this execution."""
+        return finish_interrupted(self.ledger, self.store, self.results, self.document)
 
-        out = {}
-        for op in self.ledger.open_operations():
-            c = self.ledger.commitment_of(op)
-            if c is None:
-                recover_store(self.store)              # committed blocks stay evidence; unfinished ones are never data
-                found = self.results.found(op.key)
-                done = self.ledger.recover(op, uncommitted=found)
-                out[op.key] = f"failed: {done[0].failure}" + (" (a result without a commitment was not used)" if found else "")
-                continue
-            self.results.check_payloads(op.key, c["payloads"])
-            result = self.results.publish(op.key, c["result"]["sha256"], c["result"]["bytes"])
-            if result.content["settlement"] != c["settlement"] or \
-                    result.content["execution_sha256"] != self.document.binding_sha256:
-                raise SchemaError(f"{op.key}: the durable result belongs to other work")
-            self.ledger.recover(op, result.sha256)
-            out[op.key] = "continued from its durable result"
-        return out
+
+def finish_interrupted(ledger: CampaignLedger, store, results: ResultStore, document: PretrainedExecutionPlan) -> dict[str, str]:
+    """Operations of an ended process: complete those whose execution committed to an outcome, hand the others to the
+    ledger. Returns operation -> what happened. Nothing is executed and nothing is retried here. A committed result
+    that is not there or not the committed one stops the recovery: its reservation stays charged.
+
+    It needs no model and no new capacity, so it also works with an ``accounting_only`` ledger when every pool is used up:
+    permission to finish is no permission to compute (MB11). What a repair of the store writes has to fit into metadata that
+    was reserved and never written."""
+    from ...activations.store.recovery import recover_store
+
+    out = {}
+    for op in ledger.open_operations():
+        c = ledger.commitment_of(op)
+        if c is None:
+            if ledger.policy is not None:
+                kept = ending_of([a.unit for a in op.attempts], max(a.reserved.generated_tokens or 0 for a in op.attempts))
+                store.room = MetadataMeter(max(ledger.unused_metadata([results.root.parent, store.root]) - kept, 0), "this recovery")
+            try:
+                recover_store(store)                   # committed blocks stay evidence; unfinished ones are never data
+            finally:
+                store.room = None
+            found = results.found(op.key)
+            done = ledger.recover(op, uncommitted=found)
+            out[op.key] = f"failed: {done[0].failure}" + (" (a result without a commitment was not used)" if found else "")
+            continue
+        results.check_payloads(op.key, c["payloads"])
+        result = results.publish(op.key, c["result"]["sha256"], c["result"]["bytes"])
+        if result.content["settlement"] != c["settlement"] or result.content["execution_sha256"] != document.binding_sha256:
+            raise SchemaError(f"{op.key}: the durable result belongs to other work")
+        ledger.recover(op, result.sha256)
+        out[op.key] = "continued from its durable result"
+    return out
