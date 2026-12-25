@@ -14,6 +14,11 @@ the signature arithmetic of an unchanged text is not repeated. There are two ide
 * synthetic test: a disposable identity. It verifies ``synthetic_test`` plans only and can execute nothing except an
   unchanged random-weight fixture, on the CPU, within the offline limits.
 
+A third way to hold one exists since TV-1-P3: ``workspace``, the directory of a researcher who launched exactly this plan
+(:mod:`selfcorr.authorization.researcher`). It needs no signature and no machine-wide identity; the period, the withdrawal,
+the context and every later check are the same. Whether it is synthetic follows from the workspace itself, never from an
+argument, and a workspace never verifies a signed plan nor a trust directory a launch.
+
 This constrains the supported interfaces. Code with unrestricted access to the process can bypass any check inside it."""
 
 from __future__ import annotations
@@ -22,11 +27,12 @@ import hashlib
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence, Union
 
-from ..authorization.trust import TrustConfiguration, load_production_trust, load_synthetic_trust
+from ..authorization.researcher import ResearcherWorkspace, load_workspace
+from ..authorization.trust import TrustConfiguration, TrustRefused, load_production_trust, load_synthetic_trust
 from ..authorization.verify import AuthorizationRefused, context_problems, validity_problems, verify_approval
-from ..contracts.execution_plan import ExecutionPlan, SignedApproval, signing_text
+from ..contracts.execution_plan import RESEARCHER, ExecutionPlan, ResearcherLaunch, SignedApproval, signing_text
 from ..contracts.operation_readiness import OperationContext
 from ..errors import SafetyGateError
 from .models import authorize_offline_model
@@ -39,12 +45,18 @@ TECHNICAL_WORKLOAD_LIMITS = {"max_batch_rows": 32, "max_new_tokens": 32768, "max
 
 class TechnicalAuthority:
     """``synthetic_trust`` names a disposable test identity; without it only the production identity counts.
-    ``clock`` is a test seam that the production identity ignores. ``accounting_only`` identifies an execution whose
+    ``workspace`` names the directory of researcher-controlled execution instead; both together are refused.
+    ``clock`` is a test seam that every real execution ignores. ``accounting_only`` identifies an execution whose
     approval has ended, so that finished work can still be accounted for; it permits nothing."""
 
-    def __init__(self, approval: SignedApproval, context: OperationContext, *, synthetic_trust: Optional[Path] = None,
-                 clock: Optional[Callable[[], datetime]] = None, accounting_only: bool = False):
-        self._approval, self._directory, self._clock = approval, synthetic_trust, clock
+    def __init__(self, approval: Union[SignedApproval, ResearcherLaunch], context: OperationContext, *,
+                 synthetic_trust: Optional[Path] = None, clock: Optional[Callable[[], datetime]] = None,
+                 accounting_only: bool = False, workspace: Optional[Path] = None):
+        if synthetic_trust is not None and workspace is not None:
+            raise AuthorizationRefused(["one execution has one governance: a trust directory or a researcher workspace"])
+        self._approval, self._directory, self._clock, self._workspace = approval, synthetic_trust, clock, workspace
+        self._synthetic = synthetic_trust is not None if workspace is None else \
+            load_workspace(workspace).purpose == "synthetic_test"
         self._context = context.model_dump_json() if isinstance(context, OperationContext) else None
         self._verified: Optional[str] = None
         self._accounting_only = bool(accounting_only)
@@ -60,18 +72,28 @@ class TechnicalAuthority:
 
     @property
     def synthetic(self) -> bool:
-        return self._directory is not None
+        return self._synthetic
 
     @property
-    def approval(self) -> SignedApproval:
+    def mode(self) -> Optional[str]:
+        """``researcher_controlled``, or ``None`` for the managed identities. Plans and documents state the same."""
+        return None if self._workspace is None else RESEARCHER
+
+    @property
+    def approval(self) -> Union[SignedApproval, ResearcherLaunch]:
         return self._approval
 
     @property
     def context(self) -> OperationContext:
         return OperationContext.model_validate_json(self._context or "null")
 
-    def trust(self) -> TrustConfiguration:
+    def trust(self) -> Union[TrustConfiguration, ResearcherWorkspace]:
         """Read again from its directory: a replaced identity does not inherit an earlier verification."""
+        if self._workspace is not None:
+            found = load_workspace(self._workspace)
+            if (found.purpose == "synthetic_test") != self._synthetic:
+                raise TrustRefused("the researcher workspace changed its purpose")
+            return found
         return load_production_trust() if self._directory is None else load_synthetic_trust(self._directory)
 
     def now(self) -> Optional[datetime]:
@@ -85,7 +107,7 @@ class TechnicalAuthority:
             raise AuthorizationRefused(["no operation context: what would run is not stated"])
         trust, approval = self.trust(), self._approval
         key = None
-        if isinstance(approval, SignedApproval):
+        if isinstance(approval, SignedApproval) and isinstance(trust, TrustConfiguration):
             key = hashlib.sha256("\x1f".join((signing_text(approval.plan), approval.signature, trust.identity,
                                               trust.allowed_signers, trust.purpose)).encode("utf-8")).hexdigest()
         if key is None or key != self._verified:

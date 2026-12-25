@@ -1,0 +1,7 @@
+# The ONE cumulative accounting history of researcher-controlled technical validation (TV-1-P3).
+#
+# null: no history was established, and every real researcher-controlled execution is refused. To establish it, the owner
+# creates a workspace once (python scripts/tv.py init-accounting ...), writes its accounting id here and commits this file.
+# Another id later would restore capacity that was used: it is changed only by a reviewed decision of the owner.
+format: tv-campaign-accounting/1
+accounting_id: null

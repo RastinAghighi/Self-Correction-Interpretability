@@ -1,9 +1,9 @@
 # TV-1 offline readiness proposal
 
-Generated on 2026-12-24 by `python scripts/tv_bounded_execution.py propose-tv1 --out DIR`, which also writes the same content as JSON and the
-metadata report. The figures come from the frozen plan, fixture and approved limits. The section "What the execution path answers today" describes
-the working tree of that day, before the closure review and the commit of TV-1-P2 and its corrections TV-1-P2.1, TV-1-P2.2 and TV-1-P2.3. The corrections changed no figure. This version replaces the one of TV-I2.3; what changed is in
-`docs/TV_1_P2_METADATA_AND_OPERATION_LIMITS_REPORT.md`.
+Generated on 2026-12-25 by `python scripts/tv_bounded_execution.py propose-tv1 --out DIR`, which also writes the same content as JSON and the
+metadata report. The figures come from the frozen plan, fixture and approved limits and are unchanged since TV-1-P2. New since TV-1-P3 is the
+checklist for researcher-controlled execution; the list for managed execution is kept. "What the execution path answers today" describes managed
+execution in the working tree of that day; for the researcher's workflow `python scripts/tv.py prepare --phase TV-1` answers the same question.
 
 **NOT ADMITTED** · OFFLINE / SYNTHETIC - validation levels 2-5 unestablished - scientific execution NO-GO
 
@@ -164,7 +164,55 @@ Preferred, no condition: 64 GiB of host memory. The guard cannot interrupt a run
 | equivalence of the hybrid reference (RP11) | measured in a later phase | calibration; the smoke uses isolated prefixes as the main method |
 | price, safeguards, file and machine identities, approvals | prevents admission | see the open items |
 
-## Open items in the order in which they can be closed
+## Checklist for researcher-controlled execution (the intended way)
+
+No enrolment, key or signature is needed. Nothing here is authorized by being listed.
+
+### A. Completed offline
+
+| Item | Status | After | How |
+|---|---|---|---|
+| independent closure review | still required | - | the review of this increment; the one of TV-1-P2 ended with commit 28503ee |
+| owner identity and trust | managed execution only | - | no enrolment and no key; the launch is an explicit, recorded act |
+| metadata bound (G6) | satisfied offline | - | approved, enforced and reviewed; the manifest names the digest of the resource policy |
+| operation limits | satisfied offline | - | approved, enforced and reviewed; a launch that names other limits is refused |
+| standard storage boundary | still required | - | a scientific decision of the researcher: `--no-standard-storage-boundary`, or a plan with one |
+| clear incident record | satisfied offline | - | nothing was executed, so nothing is open; every later run derives it again before it starts |
+| cumulative accounting history | still required | independent closure review | `tv.py init-accounting` once; the owner writes its id into configs/validation/tv_campaign_accounting.yaml. This comes before the commit, because the commit covers that file |
+| clean implementation commit | still required | independent closure review; cumulative accounting history | the owner's commit; the working tree must hold no other file, also no untracked one |
+| approval of the criteria | replaced by the researcher-controlled workflow | cumulative accounting history; clean implementation commit | still a decision before the first observation: `tv.py approve-criteria` records it with the time of that moment, without a signature |
+
+### B. Needs the separately authorized acquisition of the model files
+
+| Item | Status | After | How |
+|---|---|---|---|
+| acquisition of model and tokenizer files | awaits a separate owner authorization | - | the pinned revision as local files; no command here downloads |
+| file identities | awaits real evidence | acquisition of model and tokenizer files | `tv.py prepare --model-dir --tokenizer-dir`; it needs no authorization and no machine |
+| real prompt lengths | awaits real evidence | file identities | the same `prepare`; no model is loaded |
+
+### C. Needs separately authorized provisioning or information of a provider
+
+| Item | Status | After | How |
+|---|---|---|---|
+| provider and price | awaits a separate owner authorization | - | a quotation in which every charge is known, within the approved ceilings |
+| safeguard sources | awaits a separate owner authorization | provider and price | billing, allocation time and identity, notices and an armed independent shutdown, implemented for the chosen provider and tested |
+| machine and software environment | awaits a separate owner authorization | provider and price; clean implementation commit | `tv.py prepare --inspect-machine` on the provisioned machine, before the manifest is final |
+| complete execution documents | awaits real evidence | file identities; real prompt lengths; machine and software environment; safeguard sources; operation limits; metadata bound (G6); standard storage boundary; approval of the criteria | `prepare` writes them into one manifest; it is complete when nothing is unresolved |
+
+### D. Needs the explicitly authorized experiment
+
+| Item | Status | After | How |
+|---|---|---|---|
+| signed execution authorization | replaced by the researcher-controlled workflow | complete execution documents; clear incident record | the owner authorizes the experiment and its cost; then `tv.py run --manifest FILE --execute` |
+
+### Circles that no longer exist
+
+- An observation of the environment needed an authorization whose text is that observation: `prepare` inspects without an authority and grants none; the execution observes everything again.
+- The incident record waited for the authorization that it is a condition of: before the first launch it is empty; afterwards every run derives it first.
+- The accounting id is part of the sources that the commit identifies: the history is created first, then named, then committed; it contains no commit.
+- Figures that only the smoke can measure: limits and bounds stand in for them; no result of the smoke is a condition of the smoke.
+
+## Managed execution: open items in the order in which they can be closed
 
 | # | Item | State | After | Where | Evidence that closes it | Authority |
 |---|---|---|---|---|---|---|

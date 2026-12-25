@@ -4,6 +4,8 @@
   control;
 * :mod:`~selfcorr.authorization.verify` - verification of owner-signed plans and evidence decisions with the
   established OpenSSH signature implementation (``ssh-keygen -Y verify``);
+* :mod:`~selfcorr.authorization.researcher` - the workspace of researcher-controlled execution (TV-1-P3): recorded launches
+  and decisions instead of signatures, technical validation only, and one cumulative accounting history;
 * :mod:`~selfcorr.authorization.ledger` - durable cumulative accounting of one authorized execution.
 
 This package can only VERIFY. It holds no signing code, no private key handling and no enrolment command, and no

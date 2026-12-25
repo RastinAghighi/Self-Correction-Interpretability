@@ -519,3 +519,29 @@ Details: `docs/TV_1_P2_2_PROVIDER_OBSERVATION_FAILURE_ISOLATION_REPORT.md`.
 
 This replaces S1 of section 11 as far as it speaks of `_keep_refused`, which no longer exists.
 Details: `docs/TV_1_P2_3_PARTIAL_CONSUMPTION_PRESERVATION_REPORT.md`.
+
+## 13. TV-1-P3: researcher-controlled execution
+
+| Condition | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|
+| IS1, IS4, IS12 explicit start; prepare, run, analyze | `workflow.py`, `scripts/tv.py` | `test_only_an_explicit_start_starts`, `test_import_prepare_and_analyze_start_nothing`, `test_the_command_offline` | Implemented and verified offline | - |
+| IS2, IS3 no enrolment for the researcher, managed unchanged | `authorization/researcher.py`, `authorization/verify.py`, `generation/authority.py` | `test_tv_p3_governance.py`, `test_m8_authorization.py` | Implemented and verified offline | - |
+| IS5, IS11 criteria, evidence and isolation | `qualification.gate_problems`, `reconciliation.py` | `test_a_wrong_result_is_a_failure_that_no_decision_passes`, `test_a_real_decision_of_a_researcher_opens_no_gate` | Implemented and verified offline | - |
+| IS6 identities and freshness | `workflow.RunManifest`, `workflow._Reading.damage` | `test_whatever_is_missing_or_changed_prevents_the_start`, `test_changed_evidence_is_never_a_success` | Implemented, awaiting real empirical evidence | real files and a real machine |
+| IS7, IS8, R1-R4 limits and one history | `campaign_ledger.py`, `researcher.other_history_problems` | `test_tv_p3_resources.py` | Implemented, awaiting real empirical evidence | the sources of a provider |
+| IS9 no circle between observation and approval | `preflight.inspect_environment` | `test_every_open_item_is_classified_and_none_needs_a_later_step` | Implemented, awaiting real empirical evidence | a real machine |
+| IS10 decisions of the researcher | `ResearcherDecision`, `workflow.approve_criteria`, `workflow.decide_incident` | `test_criteria_come_before_the_first_observation`, `test_an_interrupted_run_continues_once_and_stays_charged` | Implemented and verified offline | - |
+
+Superseded for researcher-controlled execution only: enrolment of an owner, a production key, a signature on each plan and decision, a machine-wide trust
+and accounting directory. What each of them protected is mapped in section D of the report. For managed execution they hold unchanged.
+Details: `docs/TV_1_P3_RESEARCHER_CONTROLLED_EXECUTION_REPORT.md`.
+
+## 14. TV-1-P3.1: workflow integrity
+
+| Condition | Implementation | Tests (`test_tv_p31_workflow.py`) | Status | Remaining dependency |
+|---|---|---|---|---|
+| IS5, IS6, IS9, IS12: order from the plan, whatever the file says (R1) | `workflow.schedule`, `workflow.run` | `test_three_processes_prepare_execute_and_analyze`, `test_every_representation_has_the_same_schedule`, `test_a_schedule_that_cannot_be_met_starts_no_session` | Implemented and verified offline | - |
+| IS7, OL4, OL7, OL9: cost of a refused request (R2) | `workflow._ask_and_record`, `researcher.record_consumption`, `campaign_ledger._requested` | `test_a_refused_machine_and_its_replacement`, `test_exact_boundaries`, `test_every_early_refusal_keeps_the_cost` | Implemented, awaiting real empirical evidence | the sources of a provider |
+| OL7, OL9: a bill that a released reservation covered | `campaign_ledger.commitment` | `test_a_bill_that_a_reservation_covered_survives_the_end_of_the_process` | Implemented, awaiting real empirical evidence | the sources of a provider |
+
+Details: `docs/TV_1_P3_1_WORKFLOW_INTEGRITY_CORRECTIONS_REPORT.md`.

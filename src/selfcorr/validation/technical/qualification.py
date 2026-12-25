@@ -828,7 +828,10 @@ def gate_problems(ev, sources: Sequence[QualificationSource], decisions: Sequenc
         if s is None:
             return ["no verified owner decision approves these criteria", *refused]
         out = [] if (s.subject_id, s.outcome) == (content_digest(c), "approved") else ["the decision is about other criteria"]
-        return out + ([] if trust.purpose == "production" else ["a decision under synthetic test trust settles no real requirement"])
+        return out + ([] if trust.purpose == "production" else [
+            "a decision under synthetic test trust settles no real requirement" if trust.purpose == "synthetic_test" else
+            "a researcher-controlled decision closes no gate requirement: gates open towards scientific consumers, which this mode "
+            "does not serve"])
     why = ["no live evidence was supplied from which its verdict could be derived again"]
     for source in sources:
         try:
@@ -846,6 +849,9 @@ def gate_problems(ev, sources: Sequence[QualificationSource], decisions: Sequenc
             ("implementation_commit", ev.implementation_version, "implementation_commit"), ("model", ev.bound.model_id, "model"),
             ("model_revision", ev.bound.model_revision, "model_revision"),
             ("tokenizer_revision", ev.bound.tokenizer_revision, "tokenizer_revision")) if got != q.identities[have]]
+        if not q.synthetic and trust is not None and trust.purpose != "production":
+            out.append("a researcher-controlled acceptance closes no gate requirement: gates open towards scientific consumers, "
+                       "which this mode does not serve")
         accepted, refused = accepted_by(q, decisions, trust, now)
         return out + ([] if accepted else ["no verified owner decision accepts exactly this verdict", *refused])
     return why

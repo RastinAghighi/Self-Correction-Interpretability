@@ -17,7 +17,7 @@ import os
 import platform
 import struct
 from pathlib import Path
-from typing import Any, Mapping, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Mapping, NamedTuple, Optional, Sequence
 
 from ...errors import ConfigError, SafetyGateError, SchemaError
 from ...storage.ids import content_digest
@@ -342,6 +342,75 @@ def observe(authority, model_dir: Path, tokenizer: VerifiedTokenizer, *, attenti
         software_sha256=content_digest(software_identity(facts.driver)), device=facts.device,
         device_memory_bytes=facts.memory_bytes, attention_backend=attention,
         observed_by="selfcorr.validation.technical.preflight")
+
+
+class Inspection(NamedTuple):
+    """Facts found BEFORE a manifest exists (TV-1-P3). They authorize nothing and no execution believes them: it observes
+    everything again under its own authority (:func:`observe`)."""
+
+    facts: dict[str, Any]                              # fields of an EnvironmentIdentity; absent where nothing was found
+    model: Optional[FileInventory]
+    tokenizer: Optional[VerifiedTokenizer]
+    prompts: dict[str, MeasuredPrompt]
+    software: Optional[dict[str, str]]
+    missing: dict[str, str]                            # what could not be established, and why
+
+
+def inspect_environment(m: FixtureManifest, model_cfg, *, architecture: Mapping[str, Any], precision: str, prompt_ids: Sequence[str],
+                        planned: Optional[Mapping[str, int]] = None,
+                        model_dir: Optional[Path] = None, tokenizer_dir: Optional[Path] = None, commit: Callable[[], str] = implementation_commit,
+                        device: Optional[Callable[[], DeviceFacts]] = None) -> Inspection:
+    """What this computer already has. It breaks the circle in which an observation needed an authorization whose content is that
+    observation. It hashes local files, reads headers, configuration and tokenizer, and renders the planned prompts. It loads no
+    weights, runs no forward, downloads and provisions nothing. A machine is asked only through ``device``, which a caller
+    passes on purpose; without it the machine is reported as not inspected."""
+    facts: dict[str, Any] = {}
+    missing: dict[str, str] = {}
+    model = tok = software = None
+    prompts: dict[str, MeasuredPrompt] = {}
+    try:
+        facts["implementation_commit"] = commit()
+    except SafetyGateError as exc:
+        missing["implementation commit"] = str(exc)
+    if model_dir is None:
+        missing["model files"] = "no local directory with the pinned revision was named"
+    else:
+        try:
+            files = inspect_model_files(model_dir, architecture, dtype=PRECISIONS[precision], parameters=model_cfg.parameters)
+            if files.problems:
+                missing["model files"] = "; ".join(files.problems)
+            else:
+                model = files.inventory
+                facts["model_files_sha256"] = model.sha256
+        except (SafetyGateError, SchemaError) as exc:
+            missing["model files"] = str(exc)
+    if tokenizer_dir is None:
+        missing["tokenizer files"] = "no local directory with the pinned revision was named"
+        missing["prompt lengths"] = "they are measured with the tokenizer files"
+    else:
+        try:
+            tok = inspect_tokenizer(tokenizer_dir, model_cfg, m.prompt_template)
+            prompts, problems = measure_prompts(m, tok.tokenizer, planned=planned, prompt_ids=prompt_ids)
+            if tok.problems:
+                missing["tokenizer files"] = "; ".join(tok.problems)
+            else:
+                facts |= {"tokenizer_files_sha256": tok.inventory.sha256, "special_tokens": tok.special, "prompt_template_sha256": tok.template_sha256}
+            if problems:
+                missing["prompt lengths"] = "; ".join(problems)
+        except (SafetyGateError, SchemaError, ConfigError) as exc:
+            tok, prompts = None, {}
+            missing["tokenizer files"] = str(exc)
+            missing["prompt lengths"] = "they are measured with the tokenizer files"
+    if device is None:
+        missing["machine"] = "not inspected: that needs an already provisioned machine and an explicit request"
+    else:
+        try:
+            found = device()
+            software = software_identity(found.driver)
+            facts |= {"device": found.device, "device_memory_bytes": found.memory_bytes, "software_sha256": content_digest(software)}
+        except SafetyGateError as exc:
+            missing["machine"] = str(exc)
+    return Inspection(facts, model, tok, prompts, software, missing)
 
 
 STATES = ("planned", "observed", "verified", "authorized", "empirically_qualified")

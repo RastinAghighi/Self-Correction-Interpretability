@@ -31,6 +31,10 @@ pools of its own; its amounts stand in the ``detail`` of the same records, so th
 of a machine cost before a session began is charged with that session. Without a policy everything means what it meant;
 then a synthetic identity is needed, because an allowance that nothing enforced admits no real work.
 
+**Two governances (TV-1-P3).** The location is that of the authority: the machine-wide one, or the workspace of a researcher.
+Nothing below depends on which one it is. A campaign belongs to one of them for good (``execution_mode`` in its
+configuration record), its members are all of that kind, and the other one refuses the same technical plan.
+
 Deleting the whole accounting location destroys the evidence of use; that is the owner's directory, and its protection
 is the assumption this rests on."""
 
@@ -45,8 +49,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Mapping, NamedTuple, Optional, Sequence
 
 from ...authorization.ledger import ExecutionLedger, LedgerRefused, _os_lock
+from ...authorization.researcher import ResearcherWorkspace, other_history_problems
 from ...authorization.verify import AuthorizationRefused
-from ...contracts.execution_plan import LIMIT_DIMENSIONS, SignedApproval
+from ...contracts.execution_plan import LIMIT_DIMENSIONS, read_approval
 from ...errors import SchemaError
 from ...storage.ids import canonical_json, content_digest
 from .budget import (TRANSIENT_FAILURES, ZERO, Amounts, PhaseLimit, UnitAttempt, attempt_id, attempt_problems, balances,
@@ -55,8 +60,8 @@ from .campaign import CampaignConfiguration
 from .monitor import InfrastructureEvent, Observation, Readings, missing_safeguards, observe, session_name
 from .metadata import held, session_bytes
 from .reference import REFERENCE_ORIGIN, STORAGE_EVENTS, ReferenceIdentity, ReferenceWork
-from .resources import (REASON_CHARACTERS, RECOVERY_SESSIONS, OperationLimits, PriceQuote, ResourcePolicy, fits,
-                        quote_problems, session_record_bytes)
+from .resources import (REASON_CHARACTERS, RECOVERY_SESSIONS, OperationLimits, PriceQuote, ResourcePolicy, approved_identities,
+                        fits, quote_problems, session_record_bytes)
 from .work import LogicalUnit, PlannedWork, RealizedSequence, distinct_questions
 
 CAMPAIGN_ID = re.compile(r"^tvc-[a-z0-9][a-z0-9-]{2,40}$")
@@ -230,6 +235,12 @@ class CampaignLedger(ExecutionLedger):
         price = self.plan.policies.get("price_quote_sha256")
         if (None if self.quote is None else self.quote.sha256) != price:
             out.append("the signed plan names another price quotation")
+        if self.authority.mode is not None and not self.authority.synthetic:
+            # an owner's signature could cover other figures; a researcher starts what was approved and changes no limit
+            for name, got, want in zip(("campaign configuration", "resource policy"), (self.configuration.sha256, self.policy.sha256),
+                                       approved_identities()):
+                if got != want:
+                    out.append(f"another {name} than the approved one: a researcher-controlled launch sets no limits")
         return out
 
     # -- places
@@ -307,7 +318,12 @@ class CampaignLedger(ExecutionLedger):
             "configuration_sha256": self.configuration.sha256,
             "phases": [p.model_dump(mode="json") for p in self.phases],
             **({} if self.policy is None else {"resource_policy": self.policy.model_dump(mode="json"),
-                                               "resource_policy_sha256": self.policy.sha256})}
+                                               "resource_policy_sha256": self.policy.sha256}),
+            **({} if self.authority.mode is None else {"execution_mode": self.authority.mode})}
+        elsewhere = other_history_problems(self.trust, self.configuration.plan_sha256)
+        if elsewhere:
+            raise CampaignRefused("; ".join(elsewhere))
+        researcher = self.trust if isinstance(self.trust, ResearcherWorkspace) else None
         members = {self._plain(p).get("execution_id") for p in self.trust.accounting_root.glob("campaign-*/member-*.json")}
         orphans = sorted({p.parent.name for p in (self.trust.accounting_root / "technical").glob("*/reserve-*.json")} - members)
         if orphans:                                    # use that no campaign counts, whichever execution opens now
@@ -317,7 +333,12 @@ class CampaignLedger(ExecutionLedger):
             if self._plain(home) != content:
                 raise CampaignRefused(f"campaign {self.campaign_id} is registered with another configuration; changed "
                                       "plans or limits never continue it (RT10)")
+            if researcher is not None:
+                researcher.remember_campaign(self.campaign_id)
             return
+        if researcher is not None and researcher.lost_campaign(self.campaign_id):
+            raise CampaignRefused(f"campaign {self.campaign_id} was accounted for here before and its records are gone; "
+                                  "cumulative use cannot be established")
         for other in sorted(self.trust.accounting_root.glob("campaign-*/campaign.json")):
             found = self._plain(other)
             if found.get("configuration", {}).get("plan_sha256") == self.configuration.plan_sha256:
@@ -326,6 +347,8 @@ class CampaignLedger(ExecutionLedger):
         if any(self.campaign_root.glob("event-*.json")) or any(self.campaign_root.glob("member-*.json")):
             raise CampaignRefused("campaign records without their configuration; owner review required")
         self._put(home, content)
+        if researcher is not None:
+            researcher.remember_campaign(self.campaign_id)
 
     # -- administrative records (M1, M9, M11, M12)
     def administrative(self) -> int:
@@ -334,6 +357,8 @@ class CampaignLedger(ExecutionLedger):
         for k in {self.plan.execution_id, *self._members()}:
             home = self.trust.accounting_root / "technical" / k
             roots += [home / "execution.json", *home.glob("session-*.open"), self.trust.accounting_root / k / "registration.json"]
+        if isinstance(self.trust, ResearcherWorkspace):
+            roots += self.trust.administrative_paths()
         return held(roots).metadata
 
     def _administrative_problem(self, more: int, what: str, *, finishing: bool = False) -> Optional[str]:
@@ -398,7 +423,10 @@ class CampaignLedger(ExecutionLedger):
     def _members(self) -> dict[str, dict]:
         out = {}
         for d in self._series("member"):
-            plan = SignedApproval.model_validate(d["approval"]).plan
+            approval = read_approval(d["approval"])
+            if type(approval) is not type(self.approval):
+                raise CampaignRefused("a member of this campaign was authorized under the other governance; owner review required")
+            plan = approval.plan
             if plan.execution_id in out:
                 raise CampaignRefused("one execution joined the campaign twice; owner review required")
             out[plan.execution_id] = d
@@ -470,6 +498,10 @@ class CampaignLedger(ExecutionLedger):
                     "session": reserve["session"], "campaign_id": self.campaign_id, "execution_id": execution_id,
                     "execution_plan_sha256": attempts[0].execution_plan_sha256, "reservation_sha256": _sha(reserve)}
             out = [f"other {k}" for k, v in want.items() if d.get(k) != v]
+            if "reported" in d:
+                machine, *told = d["reported"]
+                if machine != reserve["detail"].get("allocation_id") or len(told) != 2 or any(type(x) is not int or x < 0 for x in told):
+                    out.append("no report about its machine")
             sha = d["result"]["sha256"]
             if not re.fullmatch("[0-9a-f]{64}", sha) or type(d["result"]["bytes"]) is not int:
                 out.append("no result")
@@ -515,12 +547,17 @@ class CampaignLedger(ExecutionLedger):
                    at: Optional[str] = None) -> dict:
         """The record that :meth:`commit` would write. Nothing is written here."""
         d = self._reservation(op)
+        machine = self._allocated.get(op.attempts[0].attempt_id)
+        told, known = self._seen.get(machine or "", (0, 0)), self._reported.get(machine or "", (0, 0))
+        # The settlement returns what was not used, perhaps by another process that never saw this machine. A report that the
+        # reservation covered so far is therefore in the same record that makes the return possible (TV-1-P3.1).
+        reported = {} if self.policy is None or (told[0] <= known[0] and told[1] <= known[1]) else {"reported": [machine, *told]}
         return json.loads(canonical_json({
             "format": COMMITMENT, "plan_id": d["plan_id"], "number": d["number"], "key": op.key, "session": self._session,
             "campaign_id": self.campaign_id, "execution_id": self.plan.execution_id,
             "execution_plan_sha256": op.attempts[0].execution_plan_sha256, "reservation_sha256": _sha(d),
             "result": {"sha256": result_sha256, "bytes": result_bytes}, "payloads": [dict(p) for p in payloads],
-            "settlement": settlement_of(op, results), "sequences": [dict(s) for s in sequences],
+            "settlement": settlement_of(op, results), "sequences": [dict(s) for s in sequences], **reported,
             "at": at or self.monitor.now().isoformat()}))
 
     def closing_bytes(self, op: Operation, record: Mapping[str, Any]) -> tuple[int, int]:
@@ -545,7 +582,7 @@ class CampaignLedger(ExecutionLedger):
                 raise CampaignRefused(f"{op.key}: no commitment to this operation: " + "; ".join(problems))
             old = self._commits.get((self.plan.execution_id, op.key))
             if old is not None:
-                if {**old, "at": None} != {**record, "at": None}:
+                if {**old, "at": None, "reported": None} != {**record, "at": None, "reported": None}:
                     raise CampaignRefused(f"{op.key}: already committed with another outcome")
                 return
             if d["number"] in self._load()[1]:
@@ -626,10 +663,14 @@ class CampaignLedger(ExecutionLedger):
         self._events, self._units, self._refs, self._realized, self._unverified = [], {}, {}, [], []
         self._results, self._commits, self._legacy = {}, {}, set()
         self._overheads, self._metadata, self._allocated, self._reported = {}, {}, {}, {}
+        self._requested()
         members = self._members()
         records = {k: self._records_of(k) for k in members}
         for k in members:
-            self._commits.update(self._commits_of(k, records[k]))
+            self._commits.update(found := self._commits_of(k, records[k]))
+            for machine, *told in (d["reported"] for d in found.values() if "reported" in d):
+                _highest(self._reported, machine, *told)
+                _highest(self._seen, machine, *told)
         seen = set()
         for e in self._series("event"):
             key = (e["kind"], e["record"])
@@ -925,6 +966,18 @@ class CampaignLedger(ExecutionLedger):
         if len(list(self.campaign_root.glob("event-*.json"))) != len(self._events):
             self._repair()
             self._replay()
+        else:
+            self._requested()
+
+    def _requested(self) -> None:
+        """What machines had cost when a researcher requested an execution, also where it was refused before any ledger existed
+        (TV-1-P3.1). It is a report like those of a session: of it and the charges on the same allocation the higher counts."""
+        if self.policy is None or not isinstance(self.trust, ResearcherWorkspace):
+            return
+        for d in self.trust.consumption(self.configuration.plan_sha256):
+            seconds, bill, fixed = (d[k] or 0 for k in ("allocated_seconds", "billed_minor_units", "fixed_minor_units"))
+            for table in (self._reported, self._seen):  # the fixed charges are those of the quotation of then
+                _highest(table, d["allocation_id"], seconds, max(bill, self._price(seconds) + fixed) if fixed else bill)
 
     # -- admission
     def admission_problems(self, requests: Sequence[UnitRequest], *, realized: Sequence[RealizedSequence] = (),

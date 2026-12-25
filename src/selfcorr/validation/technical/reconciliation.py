@@ -19,7 +19,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, Optional, Sequence
 
-from ...contracts.execution_plan import DecisionSubject, EvidenceDecision, SignedReconciliation
+from ...contracts.execution_plan import (DecisionSubject, EvidenceDecision, ResearcherDecision, SignedReconciliation,
+                                         read_decision)
 from ...contracts.operation_readiness import GateEvidence, content_identifier
 from ...errors import SchemaError
 from ...storage.ids import canonical_json, content_digest
@@ -348,13 +349,15 @@ def incident_report(states: Sequence[IncidentStatus]) -> tuple[str, str]:
     return canonical_json({"incidents": rows}) + "\n", "\n".join(out)
 
 
-def keep_decision(root: Path, item: SignedReconciliation, *, room: Optional[Callable[[int, str], None]] = None) -> Path:
-    """Append one signed decision to the history. The same one again changes nothing; none is ever replaced or removed.
+def keep_decision(root: Path, item: SignedReconciliation | ResearcherDecision, *, room: Optional[Callable[[int, str], None]] = None) -> Path:
+    """Append one decision to the history. The same one again changes nothing; none is ever replaced or removed.
     ``room``: :meth:`~.campaign_ledger.CampaignLedger.admit_administrative` of the campaign, asked before a new one is
     written (TV-1-P2)."""
     from ...generation.natural import _bytes, create_exclusive
 
-    item = SignedReconciliation.model_validate(item.model_dump(mode="json"))
+    item = type(item).model_validate(item.model_dump(mode="json"))
+    if not isinstance(item, (SignedReconciliation, ResearcherDecision)):
+        raise TypeError("only a signed or recorded decision is kept")
     data = item.model_dump(mode="json")
     p = Path(root) / f"{item.decision.reconciliation_id}-{content_digest(data)[:12]}.json"
     if room is not None and not p.exists():
@@ -364,11 +367,11 @@ def keep_decision(root: Path, item: SignedReconciliation, *, room: Optional[Call
     return p
 
 
-def kept_decisions(root: Path) -> list[SignedReconciliation]:
+def kept_decisions(root: Path) -> list[SignedReconciliation | ResearcherDecision]:
     """Every decision of the history. Whether one has an effect is derived where it is used."""
     import json
 
-    return [SignedReconciliation.model_validate(json.loads(p.read_bytes())) for p in sorted(Path(root).glob("*.json"))]
+    return [read_decision(json.loads(p.read_bytes())) for p in sorted(Path(root).glob("*.json"))]
 
 
 def retention_plan(source: QualificationSource, *, decisions: Sequence[SignedReconciliation] = (), trust=None,

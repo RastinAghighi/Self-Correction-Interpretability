@@ -604,6 +604,23 @@ Three accepted tests demanded that a known figure is forgotten and were correcte
 `test_a_refused_session_records_an_overrun_and_a_complete_account` and the refused session in the histories of `test_tv_p21_oracle.py`. Names and
 ids are unchanged. The reasons are in the report. Both new modules need the models profile.
 
+### TV-1-P3 researcher-controlled execution (2026-12-25)
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_p3_governance.py` | which record authorizes what; launches, withdrawal, one accounting history, decisions, classification of the open items. All profiles |
+| `tests/unit/test_tv_p3_resources.py` | the accepted reproductions of R1 to R4, the same functions, under a researcher's launch; the boundary of 700 cents; restart, repeated settlement, lost history |
+| `tests/unit/test_tv_p3_workflow.py` | prepare, run and analyze: 19 missing or changed inputs that load nothing, a complete run, changed evidence in six places, a numerical defect, an interruption, the command |
+
+The last two need the models profile. No existing test was changed.
+
+### TV-1-P3.1 workflow integrity (2026-12-25)
+
+`tests/unit/test_tv_p31_workflow.py` (models profile) drives `main` of `scripts/tv.py` from the saved manifest on, partly in separate processes
+(`selfcorr.testing.tv_researcher_command`). It covers the order of execution, refused machines and their replacement, exact boundaries, damaged or copied
+workspaces and the absence of side effects. The expected amounts are written by hand. One expectation of
+`test_tv_p22_isolation.py` was corrected, because it required the loss of a known bill.
+
 ## Network policy: what is actually enforced
 
 * Default pytest suite: `tests/conftest.py` blocks `socket.connect`, `connect_ex`, `create_connection` and

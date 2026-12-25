@@ -4,6 +4,11 @@ Signatures are checked by the system OpenSSH (``ssh-keygen -Y verify``); there i
 is verified is re-rendered from the record (:func:`~selfcorr.contracts.execution_plan.signing_text`), so a signature
 covers every field. Every other check compares the verified plan with what is actually about to run; anything that
 differs, is missing or cannot be checked refuses.
+
+TV-1-P3: the same functions verify researcher-controlled execution against a
+:class:`~.researcher.ResearcherWorkspace`. Which rules apply follows from the kind of trust AND the kind of record; a pair
+of different kinds is refused, so neither mode ever stands in for the other. In place of a signature a launch or decision
+has to be the durable record of that workspace. Validity, withdrawal and every comparison with what runs are the same.
 """
 
 from __future__ import annotations
@@ -13,12 +18,14 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Optional, Sequence, Union
 
 from ..contracts.execution_plan import (DECISION_NAMESPACE, PLAN_NAMESPACE, EvidenceDecision, ExecutionPlan,
-                                        TECHNICAL_DECISIONS, SignedApproval, SignedReconciliation, signing_text)
+                                        TECHNICAL_DECISIONS, ResearcherDecision, ResearcherLaunch, SignedApproval,
+                                        SignedReconciliation, signing_text)
 from ..contracts.operation_readiness import BINDING_FIELDS, OperationContext
 from ..errors import SafetyGateError
+from .researcher import ResearcherWorkspace
 from .trust import TrustConfiguration
 
 # Fixed system locations first: a program found through the caller's PATH is not used to establish trust.
@@ -55,20 +62,24 @@ def signature_valid(text: str, signature: str, *, namespace: str, trust: TrustCo
     return r.returncode == 0
 
 
-def _purpose_problem(document: str, purpose: str, trust: TrustConfiguration, production: str = "scientific"
+Governance = Union[TrustConfiguration, ResearcherWorkspace]
+
+
+def _purpose_problem(document: str, purpose: str, trust: Governance, production: str = "scientific"
                      ) -> Optional[str]:
-    want = production if trust.purpose == "production" else "synthetic_test"
+    want = "synthetic_test" if trust.purpose == "synthetic_test" else production
     if purpose != want:
-        return f"a {purpose} {document} cannot be verified with a {trust.purpose} trust configuration"
+        return f"a {purpose} {document} cannot be verified with a {trust.purpose} " + (
+            "trust configuration" if isinstance(trust, TrustConfiguration) else "workspace")
     return None
 
 
-def _clock(trust: TrustConfiguration, now: Optional[datetime]) -> datetime:
-    """A caller-supplied time is a test seam; production always uses the current time."""
-    return datetime.now(timezone.utc) if now is None or trust.purpose == "production" else now
+def _clock(trust: Governance, now: Optional[datetime]) -> datetime:
+    """A caller-supplied time is a test seam; every real execution uses the current time."""
+    return datetime.now(timezone.utc) if now is None or trust.purpose != "synthetic_test" else now
 
 
-def validity_problems(plan: ExecutionPlan, trust: TrustConfiguration, *, now: Optional[datetime] = None,
+def validity_problems(plan: ExecutionPlan, trust: Governance, *, now: Optional[datetime] = None,
                       completed_work_only: bool = False) -> list[str]:
     """Why an authentic approval is not in force at this moment: too early, expired or revoked."""
     problems, at = [], _clock(trust, now)
@@ -82,7 +93,32 @@ def validity_problems(plan: ExecutionPlan, trust: TrustConfiguration, *, now: Op
     return problems
 
 
-def verify_approval(approval: SignedApproval, trust: Optional[TrustConfiguration], *,
+def _verify_launch(launch: Any, workspace: ResearcherWorkspace, now: Optional[datetime], completed_work_only: bool,
+                   production_purpose: str) -> ExecutionPlan:
+    """The plan of a recorded launch (TV-1-P3). It is never evidence of an owner's consent and says so nowhere."""
+    if not isinstance(launch, ResearcherLaunch):
+        raise AuthorizationRefused([f"{type(launch).__name__} is no recorded launch of a researcher; a managed approval is "
+                                    "executed under the managed identity only"])
+    try:
+        launch = ResearcherLaunch.model_validate(launch.model_dump(mode="json"))
+    except ValueError as exc:
+        raise AuthorizationRefused([f"the launch is not valid: {exc}"]) from None
+    plan, problems = launch.plan, []
+    if production_purpose != "technical_validation":
+        problems.append("researcher-controlled execution covers technical validation; nothing scientific accepts it")
+    p = _purpose_problem("plan", plan.purpose, workspace, "technical_validation")
+    if p:
+        problems.append(p)
+    why = workspace.record_problem(launch)
+    if why:
+        problems.append(f"no launch of this researcher workspace: {why}")
+    problems += validity_problems(plan, workspace, now=now, completed_work_only=completed_work_only)
+    if problems:
+        raise AuthorizationRefused(problems)
+    return plan
+
+
+def verify_approval(approval: Union[SignedApproval, ResearcherLaunch], trust: Optional[Governance], *,
                     now: Optional[datetime] = None, completed_work_only: bool = False,
                     production_purpose: str = "scientific") -> ExecutionPlan:
     """The approved plan, if the approval itself is authentic and currently valid. Raises otherwise.
@@ -93,6 +129,8 @@ def verify_approval(approval: SignedApproval, trust: Optional[TrustConfiguration
     ``production_purpose`` (TV-I2.2) is the one purpose a caller executes under the production identity. Every
     scientific consumer keeps the default; only the technical campaign asks for ``technical_validation``. Neither
     accepts the other's plan, and synthetic trust verifies ``synthetic_test`` plans in both cases."""
+    if isinstance(trust, ResearcherWorkspace):
+        return _verify_launch(approval, trust, now, completed_work_only, production_purpose)
     if not isinstance(approval, SignedApproval):
         raise AuthorizationRefused([f"{type(approval).__name__} is not a signed owner approval (structural records "
                                     "and dictionaries are not consent)"])
@@ -104,6 +142,8 @@ def verify_approval(approval: SignedApproval, trust: Optional[TrustConfiguration
     except ValueError as exc:
         raise AuthorizationRefused([f"the plan is not valid: {exc}"]) from None
     problems = []
+    if plan.execution_mode is not None:
+        problems.append(f"a {plan.execution_mode} plan is no managed plan, signed or not")
     p = _purpose_problem("plan", plan.purpose, trust, production_purpose)
     if p:
         problems.append(p)
@@ -136,7 +176,7 @@ def context_problems(plan: ExecutionPlan, context: OperationContext) -> list[str
     return out
 
 
-def verify_for_context(approvals: Sequence[Any], trust: Optional[TrustConfiguration], context: OperationContext, *,
+def verify_for_context(approvals: Sequence[Any], trust: Optional[Governance], context: OperationContext, *,
                        now: Optional[datetime] = None) -> tuple[bool, bool, list[str]]:
     """``(verified, authorized, problems)`` for the readiness evaluation. ``authorized`` additionally needs the
     production trust configuration; an approval verified with synthetic test trust never authorizes execution."""
@@ -158,17 +198,22 @@ def verify_for_context(approvals: Sequence[Any], trust: Optional[TrustConfigurat
     return False, False, problems
 
 
-def _authentic(item: SignedReconciliation, trust: Optional[TrustConfiguration], now: Optional[datetime],
+def _authentic(item: Union[SignedReconciliation, ResearcherDecision], trust: Optional[Governance], now: Optional[datetime],
                production: str = "scientific") -> tuple[Optional[EvidenceDecision], Optional[str]]:
-    """``(decision, why it has no effect)`` from the signature, the identity, revocation and time alone."""
-    if not isinstance(trust, TrustConfiguration):
+    """``(decision, why it has no effect)`` from the signature or the durable record, the identity, revocation and time alone."""
+    mine = isinstance(trust, ResearcherWorkspace)
+    if not isinstance(trust, (TrustConfiguration, ResearcherWorkspace)):
         return None, "missing trust configuration (an unverified supersession has no effect)"
     try:
         d = EvidenceDecision.model_validate(item.decision.model_dump(mode="json"))
     except ValueError:
         return None, "the decision was modified after it was created"
-    why = _purpose_problem("decision", d.purpose, trust, production)
-    if why is None and not signature_valid(signing_text(d), item.signature, namespace=DECISION_NAMESPACE, trust=trust):
+    if isinstance(item, ResearcherDecision) != mine or (d.execution_mode is not None) != mine:
+        return d, "it was made under the other governance: a researcher's record is no owner decision, and the reverse"
+    why = _purpose_problem("decision", d.purpose, trust, "technical_validation" if mine else production)
+    if why is None and isinstance(item, ResearcherDecision):
+        why = trust.record_problem(item)                                                              # type: ignore[union-attr]
+    elif why is None and not signature_valid(signing_text(d), item.signature, namespace=DECISION_NAMESPACE, trust=trust):
         why = "not signed by the trusted owner (unauthorized supersession)"
     if why is None and d.reconciliation_id in trust.revocations()["decisions"]:
         why = "the decision was revoked"
@@ -177,15 +222,15 @@ def _authentic(item: SignedReconciliation, trust: Optional[TrustConfiguration], 
     return d, why
 
 
-def verified_decisions(items: Sequence[Any], trust: Optional[TrustConfiguration], *, now: Optional[datetime] = None
+def verified_decisions(items: Sequence[Any], trust: Optional[Governance], *, now: Optional[datetime] = None
                        ) -> tuple[dict[str, EvidenceDecision], list[str]]:
     """``(id -> technical decision, refusals)`` (TV-I2.3). Authentic is all they are: whether a decision fits the
     evidence it names is derived where that evidence is read. The same decision supplied twice is one decision."""
     found: dict[str, EvidenceDecision] = {}
     refused: list[str] = []
     for item in items:
-        if not isinstance(item, SignedReconciliation):
-            raise TypeError("decisions must be SignedReconciliation records")
+        if not isinstance(item, (SignedReconciliation, ResearcherDecision)):
+            raise TypeError("decisions must be SignedReconciliation or ResearcherDecision records")
         if item.decision.kind not in TECHNICAL_DECISIONS:
             continue
         d, why = _authentic(item, trust, now, "technical_validation")
@@ -196,7 +241,7 @@ def verified_decisions(items: Sequence[Any], trust: Optional[TrustConfiguration]
     return found, refused
 
 
-def verified_reconciliations(items: Sequence[Any], trust: Optional[TrustConfiguration], evidence: Sequence[Any], *,
+def verified_reconciliations(items: Sequence[Any], trust: Optional[Governance], evidence: Sequence[Any], *,
                              now: Optional[datetime] = None) -> tuple[dict[str, EvidenceDecision],
                                                                      list[EvidenceDecision], list[str]]:
     """``(failure id -> decision, implementation equivalences, refusals)``. A decision that is unsigned, signed by
@@ -206,8 +251,8 @@ def verified_reconciliations(items: Sequence[Any], trust: Optional[TrustConfigur
     equivalences: list[EvidenceDecision] = []
     refused: list[str] = []
     for item in items:
-        if not isinstance(item, SignedReconciliation):
-            raise TypeError("reconciliations must be SignedReconciliation records")
+        if not isinstance(item, (SignedReconciliation, ResearcherDecision)):
+            raise TypeError("reconciliations must be SignedReconciliation or ResearcherDecision records")
         if item.decision.kind in TECHNICAL_DECISIONS:  # settles no gate evidence (:func:`verified_decisions`)
             continue
         rid = item.decision.reconciliation_id
@@ -224,9 +269,12 @@ def verified_reconciliations(items: Sequence[Any], trust: Optional[TrustConfigur
             elif len({(e.operation, e.requirement_id) for e in (failed, relied)} | {
                     (d.operation, failed.requirement_id)}) != 1:
                 why = "the failed and the relied-on evidence are not about the same operation and requirement"
-            elif trust.purpose != "production" and any(e.provenance.namespace != "test"
-                                                       for e in (failed, relied)):
+            elif trust.purpose == "synthetic_test" and any(e.provenance.namespace != "test"
+                                                           for e in (failed, relied)):
                 why = "synthetic test trust cannot settle scientific evidence"
+            elif isinstance(trust, ResearcherWorkspace) and trust.purpose != "synthetic_test" and any(
+                    (e.provenance.namespace, e.provenance.synthetic) != ("technical", False) for e in (failed, relied)):
+                why = "a researcher-controlled decision settles real technical evidence only"
         if why is not None:
             refused.append(f"{rid}: {why}")
         elif d.kind == "resolve_failure":

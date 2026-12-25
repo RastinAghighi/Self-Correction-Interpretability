@@ -525,10 +525,11 @@ def test_the_same_when_the_process_ends_before_its_settlement(w):
     key = r._key
     dies(r.ledger)
     w.provider.read = w.provider.events = failing()
-    # what survives: every reservation of the session and the settled operation, not the 1,001 cents nobody could write down
+    # what survives: every reservation of the session, the settled operation and, since TV-1-P3.1, the 1,001 cents: the commitment of the
+    # failed operation states them. Until then this line expected 9 + 2, the loss of a known bill, against OL7 and OL9
     with opened(w, session=False, accounting_only=True, take_over="ended") as ledger:
         assert set(ledger.outstanding()) == {key}
-        assert on_paper(ledger, w) == (300 + BOUND, 9 + 2)
+        assert on_paper(ledger, w) == (300 + BOUND, 1001)
         with pytest.raises(SelfCorrError):
             ledger.reserve_overhead("session", gpu_seconds=1, money_minor_units=1)
         with pytest.raises(SelfCorrError):

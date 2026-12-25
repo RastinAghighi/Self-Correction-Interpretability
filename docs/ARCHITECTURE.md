@@ -688,6 +688,33 @@ Details: `docs/TV_1_P2_METADATA_AND_OPERATION_LIMITS_REPORT.md`,
 `docs/TV_1_P2_1_PROVIDER_ACCOUNTING_AND_RUNTIME_ENFORCEMENT_REPORT.md`, `docs/TV_1_P2_2_PROVIDER_OBSERVATION_FAILURE_ISOLATION_REPORT.md`,
 `docs/TV_1_P2_3_PARTIAL_CONSUMPTION_PRESERVATION_REPORT.md`.
 
+### Governance of technical validation (TV-1-P3)
+
+Researcher-controlled execution is the intended way for personally supervised technical validation. Managed execution is kept completely. This
+amends the earlier requirement of an enrolled owner and a signature for every real execution; the reports that state it are history and unchanged.
+
+| | researcher-controlled | managed | synthetic testing |
+|---|---|---|---|
+| trust | `ResearcherWorkspace` (`authorization/researcher.py`) | `TrustConfiguration`, machine-wide | a disposable one of either kind, purpose `synthetic_test` |
+| record | `ResearcherLaunch`, `ResearcherDecision` | `SignedApproval`, `SignedReconciliation` | the same records |
+| mode in plan, document, decision and campaign | `execution_mode: researcher_controlled` | field absent, so old digests hold | as its kind |
+| accounting | `accounting/` of the one workspace that the committed file `configs/validation/tv_campaign_accounting.yaml` names | the fixed directory of the machine | inside the disposable directory |
+
+- *Kind of trust and kind of record decide.* A pair of different kinds is refused in `authorization/verify.py`. No argument, variable or option
+  selects or skips a check.
+- *One path.* `validation/technical/workflow.py` calls the existing inspection, ledger, runner and derivation of evidence. `scripts/tv.py` reads arguments.
+- *Four steps.* `prepare` observes without authority and grants none; `run` builds the manifest again, compares, admits, records the launch and lets
+  the runner observe once more; `analyze` reads the stored activations again and derives every verdict; none starts the next.
+- *One history.* A new, copied, moved or lost workspace and the other governance give no capacity. Without a named history every real launch is refused.
+- *One order (TV-1-P3.1).* `workflow.schedule` derives the sessions from the approved plan and its dependencies. The order of a manifest or its file means
+  nothing, and a need that cannot be met refuses the request before a session is paid for.
+- *Cost before decision (TV-1-P3.1).* A request with `--execute` first writes what the provider reports into `consumption/` of the workspace; the campaign
+  ledger counts it like every other report, the higher of report and charges for each machine. A commitment carries the figure that its settlement could uncover.
+- *No limits by launch.* A signature could cover other figures. A launch is refused unless configuration and resource policy are the approved ones.
+- *No way to science.* Researcher records are refused for scientific plans, and the gates `multi_metric_*` stay closed to them.
+
+Use: `docs/TV_RESEARCHER_QUICK_START.md`. Details: `docs/TV_1_P3_RESEARCHER_CONTROLLED_EXECUTION_REPORT.md`.
+
 ### Transitional architecture (M1-M8)
 
 | State | Components |

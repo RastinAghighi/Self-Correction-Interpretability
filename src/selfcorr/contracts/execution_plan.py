@@ -12,6 +12,11 @@ passing evidence, or accepting that evidence obtained with one implementation st
 TV-I2.3 adds the owner decisions of technical validation (:data:`TECHNICAL_DECISIONS`) to the same record, signature
 and verification. Each names its :class:`DecisionSubject`; a record without one keeps its exact content and id. None of
 them approves an execution, and none can stand in for another kind.
+
+TV-1-P3 adds the records of RESEARCHER-CONTROLLED execution beside the signed ones. A plan or decision made for it says so
+in ``execution_mode``, which is part of its id; every record without that field keeps its content, id and meaning.
+:class:`ResearcherLaunch` and :class:`ResearcherDecision` record what a researcher did and when. They hold no signature and
+are no proof of who that person was, and no managed consumer accepts them.
 """
 
 from __future__ import annotations
@@ -32,10 +37,20 @@ DECISION_NAMESPACE = "selfcorr-evidence-decision-v1"    # can never be presented
 LIMIT_DIMENSIONS = ("questions", "generation_attempts", "generated_tokens", "storage_bytes", "gpu_seconds",
                     "external_calls", "money_minor_units")
 _COMPUTE = "compute_plan_id"
+RESEARCHER = "researcher_controlled"                    # the one value of ``execution_mode``; absent means managed (signed)
+ExecutionMode = Literal["researcher_controlled"]
 # TV-I2.1: what a technical validation plan may name. No trust configuration verifies such a plan yet, so it authorizes
 # nothing; the separate authorization path is a later increment.
 TECHNICAL_OPERATIONS = ("bounded_pretrained_generation_validation", "bounded_pretrained_validation",
                         "original_activation_capture", "execution_configuration_validation")
+
+
+def _without_none(data: dict[str, Any], *fields: str) -> dict[str, Any]:
+    """Later optional fields are absent where unused, so every earlier record keeps its exact content and id."""
+    for k in fields:
+        if data.get(k, 0) is None:
+            del data[k]
+    return data
 
 
 def _aware(v: datetime) -> datetime:
@@ -94,12 +109,19 @@ class ExecutionPlan(Record):
     valid_from: datetime
     expires_at: datetime
     proposed_at: datetime
+    execution_mode: Optional[ExecutionMode] = None      # TV-1-P3; absent in every managed plan
 
     _ts = field_validator("valid_from", "expires_at", "proposed_at")(_aware)
+
+    @model_serializer(mode="wrap")
+    def _omit(self, handler) -> dict[str, Any]:
+        return _without_none(handler(self), "execution_mode")
 
     @model_validator(mode="after")
     def _check(self, info: ValidationInfo) -> "ExecutionPlan":
         spec = OPERATION_GATES[self.operation]
+        if self.execution_mode is not None and self.purpose == "scientific":
+            raise ValueError("researcher-controlled execution covers technical validation; a scientific plan is managed")
         if self.purpose == "scientific" and not spec.scientific:
             raise ValueError(f"{self.operation} is an engineering operation; it is not authorized for science")
         if self.purpose == "technical_validation" and self.operation not in TECHNICAL_OPERATIONS:
@@ -171,15 +193,13 @@ class EvidenceDecision(Record):
     from_implementation: Optional[str] = None
     to_implementation: Optional[str] = None
     subject: Optional[DecisionSubject] = None           # TV-I2.3; absent in every earlier record
+    execution_mode: Optional[ExecutionMode] = None      # TV-1-P3; absent in every decision of the managed owner
 
     _ts = field_validator("decided_at")(_aware)
 
     @model_serializer(mode="wrap")
     def _omit(self, handler) -> dict[str, Any]:
-        data = handler(self)
-        if data.get("subject", 0) is None:
-            del data["subject"]
-        return data
+        return _without_none(handler(self), "subject", "execution_mode")
 
     def _technical(self) -> None:
         s, corrected = self.subject, (self.from_implementation, self.to_implementation)
@@ -205,6 +225,8 @@ class EvidenceDecision(Record):
 
     @model_validator(mode="after")
     def _check(self, info: ValidationInfo) -> "EvidenceDecision":
+        if self.execution_mode is not None and self.purpose == "scientific":
+            raise ValueError("a researcher-controlled decision concerns technical validation, never scientific evidence")
         if self.kind in TECHNICAL_DECISIONS:
             self._technical()
         else:
@@ -215,7 +237,9 @@ class EvidenceDecision(Record):
         return self
 
     def _stage6(self) -> None:
-        if self.subject is not None or self.purpose == "technical_validation":
+        if self.execution_mode is not None and self.kind != "resolve_failure":
+            raise ValueError("that evidence of one implementation holds for another is decided by the managed owner")
+        if self.subject is not None or (self.purpose == "technical_validation" and self.execution_mode is None):
             raise ValueError(f"{self.kind} is decided about gate evidence, not about a technical subject")
         failure = self.failed_evidence_id is not None and self.relied_on_evidence_id is not None
         equivalence = self.from_implementation is not None and self.to_implementation is not None
@@ -236,6 +260,68 @@ class SignedApproval(ContractModel):
 class SignedReconciliation(ContractModel):
     decision: EvidenceDecision
     signature: str = Field(min_length=1)
+
+
+LAUNCH_STATEMENT = ("The named researcher started this execution on purpose. This records intent and scope; it is no "
+                    "cryptographic consent and does not prove who the person was.")
+DECISION_STATEMENT = ("The named researcher decided this after reading the named evidence. It is no signature of the managed "
+                      "owner and changes no evidence.")
+RESEARCHER_NAME = r"^[^\s\x00-\x1f](?:[^\x00-\x1f]{0,78}[^\s\x00-\x1f])?$"
+_Name = Field(pattern=RESEARCHER_NAME)
+_Account = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class ResearcherLaunch(ContractModel):
+    """One explicit start of one frozen manifest (TV-1-P3). It counts only as the durable record of the workspace whose
+    accounting it names (:mod:`selfcorr.authorization.researcher`); the object alone starts nothing."""
+
+    version: Literal["researcher-launch/1"] = "researcher-launch/1"
+    plan: ExecutionPlan
+    researcher: str = _Name
+    accounting_id: str = _Account
+    manifest_sha256: Sha256Hex
+    launched_at: datetime
+    statement: Literal[LAUNCH_STATEMENT] = LAUNCH_STATEMENT                       # type: ignore[valid-type]
+
+    _ts = field_validator("launched_at")(_aware)
+
+    @model_validator(mode="after")
+    def _check(self) -> "ResearcherLaunch":
+        if self.plan.execution_mode != RESEARCHER:
+            raise ValueError("a researcher launches a researcher-controlled plan, never a managed one")
+        if self.plan.policies.get("manifest_sha256") != self.manifest_sha256:
+            raise ValueError("the plan names another manifest")
+        if self.plan.valid_from != self.launched_at:
+            raise ValueError("a launch is in force from the moment it was recorded")
+        return self
+
+
+class ResearcherDecision(ContractModel):
+    """A decision about named evidence, recorded when it was made (TV-1-P3). ``supersedes`` ends earlier decisions."""
+
+    version: Literal["researcher-decision/1"] = "researcher-decision/1"
+    decision: EvidenceDecision
+    researcher: str = _Name
+    accounting_id: str = _Account
+    supersedes: tuple[str, ...] = ()
+    statement: Literal[DECISION_STATEMENT] = DECISION_STATEMENT                   # type: ignore[valid-type]
+
+    @model_validator(mode="after")
+    def _check(self) -> "ResearcherDecision":
+        if self.decision.execution_mode != RESEARCHER:
+            raise ValueError("a decision of the managed owner is signed, not recorded")
+        if list(self.supersedes) != sorted(set(self.supersedes)) or self.decision.reconciliation_id in self.supersedes:
+            raise ValueError("superseded decisions are named once, in order, and never include the decision itself")
+        return self
+
+
+def read_approval(data: Mapping[str, Any]) -> "SignedApproval | ResearcherLaunch":
+    """A stored approval as the kind of record it is. Neither kind is ever read as the other."""
+    return (SignedApproval if "signature" in data else ResearcherLaunch).model_validate(data)
+
+
+def read_decision(data: Mapping[str, Any]) -> "SignedReconciliation | ResearcherDecision":
+    return (SignedReconciliation if "signature" in data else ResearcherDecision).model_validate(data)
 
 
 def build_plan(**data: Any) -> ExecutionPlan:

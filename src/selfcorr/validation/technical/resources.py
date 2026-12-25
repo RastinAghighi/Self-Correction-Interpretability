@@ -377,6 +377,20 @@ def approved_resources(m, plan, configuration: CampaignConfiguration) -> Resourc
     return out
 
 
+def approved_identities() -> tuple[str, str]:
+    """(campaign configuration, resource policy) that the owner approved, derived again from the frozen files."""
+    from .campaign import approved_campaign
+    from .fixture import load_manifest
+    from .plan import build_plan
+    from .reference import HYBRID
+    from .supplement import load_supplement
+
+    m = load_manifest()
+    plan = build_plan(m, reference_policy=HYBRID)
+    configuration, _ = approved_campaign(m, plan, load_supplement(m))
+    return configuration.sha256, approved_resources(m, plan, configuration).sha256
+
+
 # -- records of sessions ------------------------------------------------------------------------------------------------------
 
 REASON_CHARACTERS = 200                                # how a caller says why it takes over; it is written before any budget check

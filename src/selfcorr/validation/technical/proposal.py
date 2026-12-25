@@ -80,6 +80,59 @@ NEEDS = (
 DECIDED = {"metadata bound (G6)": "limits approved and enforced offline; awaits the review",
            "operation limits": "limits approved and enforced offline; awaits the review"}
 
+Status = Literal["satisfied offline", "still required", "replaced by the researcher-controlled workflow", "managed execution only",
+                 "awaits real evidence", "awaits a separate owner authorization"]
+STEPS = {"A": "completed offline", "B": "needs the separately authorized acquisition of the model files",
+         "C": "needs separately authorized provisioning or information of a provider", "D": "needs the explicitly authorized experiment"}
+
+
+class Route(NamedTuple):
+    """The same item for researcher-controlled execution (TV-1-P3). NEEDS stays as it is and describes managed execution."""
+
+    status: Status
+    step: str                                          # key of STEPS
+    needs: tuple[str, ...]
+    how: str
+
+
+ACCOUNTING = "cumulative accounting history"
+RESEARCHER_ROUTES: dict[str, Route] = {
+    "independent closure review": Route("still required", "A", (), "the review of this increment; the one of TV-1-P2 ended with commit 28503ee"),
+    "owner identity and trust": Route("managed execution only", "A", (), "no enrolment and no key; the launch is an explicit, recorded act"),
+    ACCOUNTING: Route("still required", "A", ("independent closure review",), "`tv.py init-accounting` once; the owner writes its id into "
+                      "configs/validation/tv_campaign_accounting.yaml. This comes before the commit, because the commit covers that file"),
+    "clean implementation commit": Route("still required", "A", ("independent closure review", ACCOUNTING), "the owner's commit; the working tree must "
+                                         "hold no other file, also no untracked one"),
+    "metadata bound (G6)": Route("satisfied offline", "A", (), "approved, enforced and reviewed; the manifest names the digest of the resource policy"),
+    "operation limits": Route("satisfied offline", "A", (), "approved, enforced and reviewed; a launch that names other limits is refused"),
+    "standard storage boundary": Route("still required", "A", (), "a scientific decision of the researcher: `--no-standard-storage-boundary`, or a plan with one"),
+    "approval of the criteria": Route("replaced by the researcher-controlled workflow", "A", (ACCOUNTING, "clean implementation commit"), "still a decision "
+                                      "before the first observation: `tv.py approve-criteria` records it with the time of that moment, without a signature"),
+    "acquisition of model and tokenizer files": Route("awaits a separate owner authorization", "B", (), "the pinned revision as local files; no command here "
+                                                      "downloads"),
+    "file identities": Route("awaits real evidence", "B", ("acquisition of model and tokenizer files",), "`tv.py prepare --model-dir --tokenizer-dir`; it needs "
+                             "no authorization and no machine"),
+    "real prompt lengths": Route("awaits real evidence", "B", ("file identities",), "the same `prepare`; no model is loaded"),
+    "provider and price": Route("awaits a separate owner authorization", "C", (), "a quotation in which every charge is known, within the approved ceilings"),
+    "safeguard sources": Route("awaits a separate owner authorization", "C", ("provider and price",), "billing, allocation time and identity, notices and an armed "
+                               "independent shutdown, implemented for the chosen provider and tested"),
+    "machine and software environment": Route("awaits a separate owner authorization", "C", ("provider and price", "clean implementation commit"),
+                                              "`tv.py prepare --inspect-machine` on the provisioned machine, before the manifest is final"),
+    "complete execution documents": Route("awaits real evidence", "C", (
+        "file identities", "real prompt lengths", "machine and software environment", "safeguard sources", "operation limits", "metadata bound (G6)",
+        "standard storage boundary", "approval of the criteria"), "`prepare` writes them into one manifest; it is complete when nothing is unresolved"),
+    "clear incident record": Route("satisfied offline", "A", (), "nothing was executed, so nothing is open; every later run derives it again before it starts"),
+    "signed execution authorization": Route("replaced by the researcher-controlled workflow", "D", ("complete execution documents", "clear incident record"),
+                                            "the owner authorizes the experiment and its cost; then `tv.py run --manifest FILE --execute`")}
+
+# Circles that the managed order contained or suggested, and what ends each of them
+CIRCLES = {
+    "an observation of the environment needed an authorization whose text is that observation": "`prepare` inspects without an authority and grants none; the "
+    "execution observes everything again",
+    "the incident record waited for the authorization that it is a condition of": "before the first launch it is empty; afterwards every run derives it first",
+    "the accounting id is part of the sources that the commit identifies": "the history is created first, then named, then committed; it contains no commit",
+    "figures that only the smoke can measure": "limits and bounds stand in for them; no result of the smoke is a condition of the smoke"}
+
 # Bounds, estimates and measurements are different things (brief of TV-I2.3, 10C)
 QUANTITIES: tuple[tuple[str, Kind, str], ...] = (
     ("cases, prompts, seeds, caps, planned reference work", "verified fact", "frozen plan and fixture, checked by digest"),
@@ -130,6 +183,17 @@ def resolution_order(needs=NEEDS) -> list[str]:
     return done
 
 
+def researcher_checklist() -> list[dict[str, Any]]:
+    """Every item for researcher-controlled execution, by step and then in an order in which it can be closed."""
+    if set(RESEARCHER_ROUTES) != {n.item for n in NEEDS} | {ACCOUNTING}:
+        raise SchemaError("an open item has no classification for researcher-controlled execution")
+    order = resolution_order(tuple(Need(k, r.needs, "offline", r.how, "") for k, r in RESEARCHER_ROUTES.items()))
+    rows = [{"item": k, **RESEARCHER_ROUTES[k]._asdict(), "needs": list(RESEARCHER_ROUTES[k].needs)} for k in order]
+    if any(RESEARCHER_ROUTES[n].step > r["step"] for r in rows for n in r["needs"]):
+        raise SchemaError("an item needs something of a later step")
+    return sorted(rows, key=lambda r: r["step"])
+
+
 def tv1_proposal(m: FixtureManifest, plan: TechnicalPlan, supplement: LongDecodeSupplement, *, storage: Path = Path(".")) -> dict[str, Any]:
     """Machine-readable. ``status`` is a constant: no input and no state of this computer turns it into an admission."""
     view = inspect_smoke(m, plan, supplement, storage=storage)
@@ -151,7 +215,7 @@ def tv1_proposal(m: FixtureManifest, plan: TechnicalPlan, supplement: LongDecode
     metadata, time = smoke_metadata(plan, policy), time_scenarios(ops, policy)
     unknown = [q for q, kind, _ in QUANTITIES if kind.startswith("measured")]
     return {
-        "banner": BANNER, "document": "tv1-readiness-proposal/2", "status": STATUS, "admitted": False, "executable": False,
+        "banner": BANNER, "document": "tv1-readiness-proposal/3", "status": STATUS, "admitted": False, "executable": False,
         "permits": [], "phase": SMOKE, "phases": PHASES,
         "identities": {"plan_sha256": plan.plan_sha256, "fixture_sha256": m.manifest_sha256, "numerical_policy_sha256": N.LIMITS.sha256,
                        "reference_policy_sha256": plan.checkpoint_policy_sha256, "procedure_sha256": PROCEDURE_SHA256,
@@ -186,6 +250,7 @@ def tv1_proposal(m: FixtureManifest, plan: TechnicalPlan, supplement: LongDecode
         "blockers": view["blockers"], "documents": view["documents"],
         "planning_items": [{**i.model_dump(mode="json"), "before_the_smoke": INSTEAD.get(i.item)} for i in admission_items(plan, supplement) if i.status == "open"],
         "needs": [{**by[k]._asdict(), "needs": list(by[k].needs), "position": n + 1, "state": DECIDED.get(k, "open")} for n, k in enumerate(order)],
+        "researcher_controlled": {"checklist": researcher_checklist(), "steps": STEPS, "circles": CIRCLES},
         "quantities": [{"quantity": a, "kind": b, "basis": c} for a, b, c in QUANTITIES], "unknown": unknown + ["price of the machine"],
         "hardware": {
             "primary": "one H200 SXM (candidate; not chosen, not provisioned)", "comparison": "B300, optional, for performance only, scoped apart",
@@ -258,7 +323,14 @@ def proposal_text(p: dict[str, Any], *, title: Optional[str] = None) -> str:
           if k != "schema_version")]
     out += ["", "## What is known, bounded, estimated and unknown", "", "| Quantity | Kind | Basis |", "|---|---|---|",
             *(f"| {q['quantity']} | {q['kind']} | {q['basis']} |" for q in p["quantities"])]
-    out += ["", "## Open items in the order in which they can be closed", "", "| # | Item | State | After | Where | Evidence that closes it | Authority |",
+    rc = p["researcher_controlled"]
+    out += ["", "## Checklist for researcher-controlled execution (the intended way)", "", "No enrolment, key or signature is needed. Nothing here is "
+            "authorized by being listed.", ""]
+    for step, what in rc["steps"].items():
+        out += [f"### {step}. {what[0].upper()}{what[1:]}", "", "| Item | Status | After | How |", "|---|---|---|---|",
+                *(f"| {r['item']} | {r['status']} | {'; '.join(r['needs']) or '-'} | {r['how']} |" for r in rc["checklist"] if r["step"] == step), ""]
+    out += ["### Circles that no longer exist", "", *(f"- {k[0].upper()}{k[1:]}: {v}." for k, v in rc["circles"].items())]
+    out += ["", "## Managed execution: open items in the order in which they can be closed", "", "| # | Item | State | After | Where | Evidence that closes it | Authority |",
             "|---|---|---|---|---|---|---|", *(f"| {n['position']} | {n['item']} | {n['state']} | {'; '.join(n['needs']) or '-'} | {n['where']} | {n['evidence']} | "
                                            f"{n['authority']} |" for n in p["needs"])]
     out += ["", "## What the execution path answers today", ""]

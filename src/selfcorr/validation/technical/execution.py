@@ -8,18 +8,22 @@ compares the two. Even a match authorizes nothing: :func:`require_executable` al
 offline model authorization and the offline workload limits are separate and unchanged.
 
 :class:`SyntheticExecutionPlan` is the same document for an offline test of the same code. It has another version, so
-its digest never equals one of a pretrained plan, and only a synthetic authority accepts it."""
+its digest never equals one of a pretrained plan, and only a synthetic authority accepts it.
+
+``execution_mode`` (TV-1-P3) says that a document is executed under a researcher's launch instead of a signature. It is part
+of the digest, so a document prepared for one mode is stale in the other. Managed documents do not have the field."""
 
 from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import ClassVar, Literal, Mapping, Optional
+from typing import Any, ClassVar, Literal, Mapping, Optional
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from ...contracts.base import ContractModel
 from ...contracts.common import Hex40, NonNegStrictInt, PosStrictInt, Sha256Hex, TokenId, portable_relpath
+from ...contracts.execution_plan import ExecutionMode
 from ...contracts.operation_readiness import InfrastructureTrack
 from ...contracts.purpose import ExecutionIdentity
 from ...errors import SafetyGateError, SchemaError
@@ -168,6 +172,14 @@ class PretrainedExecutionPlan(ContractModel):
     environment: EnvironmentIdentity = EnvironmentIdentity()
     resource_allocation_sha256: Optional[Sha256Hex] = None
     authorization_plan_id: Optional[str] = Field(default=None, pattern=r"^xplan_[0-9a-f]{24}$")
+    execution_mode: Optional[ExecutionMode] = None
+
+    @model_serializer(mode="wrap")
+    def _omit(self, handler) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("execution_mode", 0) is None:
+            del data["execution_mode"]
+        return data
 
     @model_validator(mode="after")
     def _check(self) -> "PretrainedExecutionPlan":
@@ -239,6 +251,9 @@ def authority_problems(plan: PretrainedExecutionPlan, authority) -> list[str]:
         return ["no technical authorization can be verified"]
     if authority.synthetic != (type(plan) is SyntheticExecutionPlan):
         return ["a synthetic identity executes synthetic plans, and nothing else does"]
+    if authority.mode != plan.execution_mode:
+        return [f"the document is for {plan.execution_mode or 'managed'} execution, the authority for {authority.mode or 'managed'} "
+                "execution: another mode needs its own preparation"]
     problems = authority.problems()
     if problems:
         return [f"no technical authorization: {p}" for p in problems]
