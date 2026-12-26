@@ -31,6 +31,16 @@ pools of its own; its amounts stand in the ``detail`` of the same records, so th
 of a machine cost before a session began is charged with that session. Without a policy everything means what it meant;
 then a synthetic identity is needed, because an allowance that nothing enforced admits no real work.
 
+**Rented machines (TV-1-P4).** A researcher-controlled launch may name :class:`~.resources.ProviderAccounting` with the complete
+quotation of one allocation. Then a missing live bill is replaced by the calculated price and a missing notice feed is accepted,
+because no attempt of such an execution is ever repeated automatically. What the provider bills together is one scope: the lives of
+one Pod share its bill, so of the sum of their calculated prices and that bill the higher counts. Machines that nobody sees any
+more, their disks and the persistent volume are charged as :mod:`~selfcorr.authorization.liabilities` bounds them.
+
+**Shared infrastructure (TV-1-P5).** Under a :class:`~.resources.SupervisedPolicy` a volume that several phases use is charged to an allowance
+of its own inside the primary money of the campaign, once and for its whole life, and no phase pays for it. A volume of one phase is
+charged to that phase. The allowance is no additional money: what it holds is not available to the execution.
+
 **Two governances (TV-1-P3).** The location is that of the authority: the machine-wide one, or the workspace of a researcher.
 Nothing below depends on which one it is. A campaign belongs to one of them for good (``execution_mode`` in its
 configuration record), its members are all of that kind, and the other one refuses the same technical plan.
@@ -49,19 +59,21 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Mapping, NamedTuple, Optional, Sequence
 
 from ...authorization.ledger import ExecutionLedger, LedgerRefused, _os_lock
-from ...authorization.researcher import ResearcherWorkspace, other_history_problems
+from ...authorization.liabilities import SHARED, STOPPED, Liabilities
+from ...authorization.researcher import FIGURES, ResearcherWorkspace, other_history_problems, record_consumption
 from ...authorization.verify import AuthorizationRefused
-from ...contracts.execution_plan import LIMIT_DIMENSIONS, read_approval
+from ...contracts.execution_plan import LIMIT_DIMENSIONS, RESEARCHER, read_approval
 from ...errors import SchemaError
 from ...storage.ids import canonical_json, content_digest
 from .budget import (TRANSIENT_FAILURES, ZERO, Amounts, PhaseLimit, UnitAttempt, attempt_id, attempt_problems, balances,
                      history_problems, shortfalls, total)
 from .campaign import CampaignConfiguration
-from .monitor import InfrastructureEvent, Observation, Readings, missing_safeguards, observe, session_name
+from .monitor import STRICT, InfrastructureEvent, Observation, Readings, missing_safeguards, observe, session_name
 from .metadata import held, session_bytes
 from .reference import REFERENCE_ORIGIN, STORAGE_EVENTS, ReferenceIdentity, ReferenceWork
-from .resources import (REASON_CHARACTERS, RECOVERY_SESSIONS, OperationLimits, PriceQuote, ResourcePolicy, approved_identities,
-                        fits, quote_problems, session_record_bytes)
+from .resources import (EXPOSED, REASON_CHARACTERS, RECOVERY_SESSIONS, Ahead, AllocationQuote, OperationLimits, PriceQuote,
+                        ResourcePolicy, SupervisedPolicy, SupervisedQuote, accounting_of, allocation_problems, approved_identities, earlier_accounting, exposure_of, fits, machine_terms, observed_rate, quote_problems, read_policy,
+                        read_quote, session_record_bytes, shared_allowance, shutdown_problems, terms_of, volume_terms)
 from .work import LogicalUnit, PlannedWork, RealizedSequence, distinct_questions
 
 CAMPAIGN_ID = re.compile(r"^tvc-[a-z0-9][a-z0-9-]{2,40}$")
@@ -97,6 +109,21 @@ class Operation(NamedTuple):
     attempts: tuple[UnitAttempt, ...]
     references: tuple[ReferenceWork, ...]
     metadata: tuple[int, ...] = ()                     # reserved for each unit; empty without a resource policy
+
+
+class _Row(NamedTuple):
+    """One machine, disk or volume against its charges."""
+
+    scope: str
+    seconds: int                                       # beyond the charges
+    price: int                                         # calculated, ``ahead`` included
+    charged: int
+    bill: int                                          # of the whole scope, as it was reported for this part
+    ahead: int
+
+    @property
+    def cost(self) -> int:
+        return max(self.price, self.charged)
 
 
 class Overhead(NamedTuple):
@@ -179,8 +206,8 @@ class CampaignLedger(ExecutionLedger):
         self.authority, self.monitor, self.work = authority, monitor, work
         self.configuration = CampaignConfiguration.model_validate(configuration.model_dump(mode="json"))
         self.phases = tuple(PhaseLimit.model_validate(p.model_dump(mode="json")) for p in phases)
-        self.policy = None if policy is None else ResourcePolicy.model_validate(policy.model_dump(mode="json"))
-        self.quote = None if quote is None else PriceQuote.model_validate(quote.model_dump(mode="json"))
+        self.policy = None if policy is None else read_policy(policy)
+        self.quote = None if quote is None else read_quote(quote)
         trust = authority.trust()
         super().__init__(trust.accounting_root / "technical" / authority.approval.plan.execution_id, authority.approval,
                          trust, authority.context, clock=authority.now, fault=fault, accounting_only=accounting_only)
@@ -196,9 +223,14 @@ class CampaignLedger(ExecutionLedger):
             problems.append("the work does not state the frozen checkpoint seed")
         if work.sources != named:
             problems.append("the work is not that of the campaign configuration")
-        problems += self._policy_problems()
+        problems += self._policy_problems() + self._accounting_problems()
         if problems:
             raise AuthorizationRefused(problems)
+        self.terms = terms_of(self.quote) if self._rented else STRICT      # which sources may be silent (TV-1-P4)
+        self._liabilities = Liabilities()
+        self._current: Optional[str] = None            # the allocation that this process looked at last
+        self._executed: dict[str, str] = {}            # attempt id -> execution
+        self._without_retries: set[str] = set()        # executions whose attempts are never repeated automatically
         self._events: list[dict] = []
         self._units: dict[str, dict[int, UnitAttempt]] = {}
         self._refs: dict[str, ReferenceWork] = {}      # attempt id -> charged reference work
@@ -213,6 +245,7 @@ class CampaignLedger(ExecutionLedger):
         self._allocated: dict[str, Optional[str]] = {}    # attempt id -> allocation of the machine
         self._reported: dict[str, tuple[int, int]] = {}   # allocation -> highest (seconds, bill) in the records
         self._seen: dict[str, tuple[int, int]] = {}       # the same with what this process was told since
+        self._rates: dict[str, int] = {}                  # allocation or Pod -> highest hourly price that this process was told
         self.administrative_roots: tuple[Path, ...] = ()  # results of the administration outside this location
         self.room: Optional[Callable[[str, int], None]] = None  # meter of the running operation
         self._cache: dict[tuple[str, int, int], dict] = {}
@@ -241,6 +274,27 @@ class CampaignLedger(ExecutionLedger):
                                        approved_identities()):
                 if got != want:
                     out.append(f"another {name} than the approved one: a researcher-controlled launch sets no limits")
+        return out
+
+    @property
+    def _rented(self) -> bool:
+        return self.plan.policies.get("provider_accounting_sha256") is not None
+
+    def _accounting_problems(self) -> list[str]:
+        """The amended accounting and the quotation of one allocation belong together, and to a launch of a researcher only."""
+        p, complete = self.plan.policies, isinstance(self.quote, AllocationQuote)
+        if not self._rented and not complete and "automatic_retries" not in p:
+            return []
+        out = [] if self.authority.mode == RESEARCHER else ["only a researcher-controlled launch accounts for a machine by its calculated price"]
+        if not complete or self.policy is None:
+            out.append("the calculated price of a machine needs the complete quotation of its allocation and a resource policy")
+        if isinstance(self.quote, SupervisedQuote) and not isinstance(self.policy, SupervisedPolicy):
+            out.append("a supervised shutdown needs the limits that were approved for it")
+        accounting = accounting_of(self.quote)
+        old = earlier_accounting(self.quote) if self.authority.accounting_only else None              # its account can be finished, nothing can begin
+        named = [x.sha256 for x in (accounting, old) if x is not None]
+        if accounting is None or p.get("provider_accounting_sha256") not in named or p.get("automatic_retries") != "disabled":
+            out.append("the launch does not name the approved accounting of a rented machine with automatic retries disabled")
         return out
 
     # -- places
@@ -664,7 +718,9 @@ class CampaignLedger(ExecutionLedger):
         self._results, self._commits, self._legacy = {}, {}, set()
         self._overheads, self._metadata, self._allocated, self._reported = {}, {}, {}, {}
         self._requested()
+        self._executed = {}
         members = self._members()
+        self._without_retries = {k for k, d in members.items() if read_approval(d["approval"]).plan.policies.get("automatic_retries") == "disabled"}
         records = {k: self._records_of(k) for k in members}
         for k in members:
             self._commits.update(found := self._commits_of(k, records[k]))
@@ -716,7 +772,7 @@ class CampaignLedger(ExecutionLedger):
                 k = raw["attempt_id"]
                 self._metadata[k] = (m, m) if kind == "reserve" else (self._metadata.get(k, (m, m))[0], m)
             if kind == "reserve":
-                self._allocated[raw["attempt_id"]] = detail.get("allocation_id")
+                self._allocated[raw["attempt_id"]], self._executed[raw["attempt_id"]] = detail.get("allocation_id"), execution
         for raw, work in zip(detail["units"], detail["references"], strict=True):
             a = UnitAttempt.model_validate(raw)
             mine = self._units.setdefault(a.unit.unit_id, {})
@@ -838,33 +894,154 @@ class CampaignLedger(ExecutionLedger):
         return total([*(a.charge for a in self.attempts if allocation and self._allocated.get(a.attempt_id) == allocation), *(
             o.amounts for k, o in self._overheads.items() if allocation and o.allocation == allocation and k != without)])
 
-    def _uncovered(self, ahead: Optional[tuple[str, int]] = None, *, only: Optional[str] = None) -> Amounts:
-        """What providers reported beyond everything charged on the same allocation (TV-1-P2.1). Of a report and the charges
+    def _uncovered(self, ahead: Optional[tuple[str, int]] = None, *, only: Optional[str] = None, plain: bool = False) -> Amounts:
+        """What providers reported beyond everything charged on the same allocation (TV-1-P2.1), without shared infrastructure that has an
+        allowance of its own (:meth:`infrastructure`). Of a report and the charges
         for the same machine the higher one counts, never both, so a settlement that returns a part of its reservation cannot
-        take a report back. ``ahead``: (allocation, seconds) of work that begins now; ``only``: one allocation. Empty without a
-        policy."""
-        seconds = money = 0
-        for allocation, (s, m) in self._seen.items():
-            if only not in (None, allocation):
+        take a report back. ``ahead``: (allocation, seconds) of work that begins now, or an ``Ahead``; ``only``: one allocation. Empty without a
+        policy. Everything that a provider bills together is compared together (TV-1-P4).
+        ``plain``: of ``only`` itself just what was observed, which is all that may be written down as a charge."""
+        if self.policy is None:
+            return ZERO
+        rows = self._rows(ahead, plain=only if plain else None)
+        if only is not None:
+            return ZERO if only not in rows else ZERO.model_copy(update={
+                "gpu_seconds": rows[only].seconds, "money_minor_units": max(self._own(rows, only) - rows[only].charged, 0)})
+        money = 0
+        apart = self._apart(rows)
+        for scope in {r.scope for r in rows.values()} - apart:
+            mine = [r for r in rows.values() if r.scope == scope]
+            money += max(sum(r.cost for r in mine), max(r.bill for r in mine) + sum(r.ahead for r in mine)) - sum(r.charged for r in mine)
+        return ZERO.model_copy(update={"gpu_seconds": sum(r.seconds for r in rows.values()), "money_minor_units": money})
+
+    def _rows(self, ahead: Optional[tuple[str, int]] = None, *, plain: Optional[str] = None) -> dict[str, _Row]:
+        """Every machine, disk and volume with a cost, those that nobody observes any more as :mod:`.liabilities` bounds them.
+        ``plain``: a machine of which only the observed time is asked for."""
+        until = ahead.until if isinstance(ahead, Ahead) else None
+        out, now = {}, max(until or self.monitor.now(), self.monitor.now()) if self._liabilities.machines or self._liabilities.volumes else None
+        storage = {} if now is None else self._liabilities.storage(now, self._current)
+        for k in sorted({*self._seen, *self._liabilities.machines, *storage}):
+            (s, m), charged = self._seen.get(k, (0, 0)), self.allocation_charges(k)
+            have = charged.money_minor_units or 0
+            if k in self._liabilities.volumes or k in storage:
+                scope, price = storage[k]
+                out[k] = _Row(scope, 0, price, have, m, 0)
                 continue
-            more, have = ahead[1] if ahead and ahead[0] == allocation else 0, self.allocation_charges(allocation)
-            seconds += max(s + more - (have.gpu_seconds or 0), 0)
-            money += max(self._cost(s, m) + self._price(more) - (have.money_minor_units or 0), 0)
-        return ZERO.model_copy(update={"gpu_seconds": seconds, "money_minor_units": money})
+            if now is not None and k not in (self._current, plain):
+                s = max(s, self._liabilities.seconds(k, now))
+            more = ahead[1] if ahead and ahead[0] == k else 0
+            price = (self._price(s, k) + self._price(more, k) if until is None else self._price(s + more, k)) + self._fixed(k)
+            out[k] = _Row(self._liabilities.scope(k), max(s + more - (charged.gpu_seconds or 0), 0), price, have, m, self._price(more, k))
+        return out
 
-    def _price(self, seconds: int) -> int:
+    def _apart(self, rows: Mapping[str, _Row]) -> set[str]:
+        """The volumes among ``rows`` that no phase pays for."""
+        return {k for k in rows if k in self._liabilities.volumes and self._liabilities.volumes[k].used_by == SHARED} if shared_allowance(self.policy) else set()
+
+    def infrastructure(self, ahead: Optional[tuple[str, int]] = None) -> int:
+        """What shared volumes have cost, or will have cost when ``ahead`` has passed: the higher of price and bill of each one."""
+        rows = {} if not shared_allowance(self.policy) else self._rows(ahead)
+        return sum(max(rows[k].cost, rows[k].bill) for k in self._apart(rows))
+
+    @staticmethod
+    def _own(rows: Mapping[str, _Row], k: str) -> int:
+        """What ``k`` costs of its scope: its own price, or what the common bill leaves for it, whichever is higher."""
+        r = rows[k]
+        mine = {x: y for x, y in rows.items() if y.scope == r.scope}
+        return max(r.price, max(y.bill for y in mine.values()) + r.ahead - sum(y.cost for x, y in mine.items() if x != k))
+
+    def _fixed(self, allocation: str) -> int:
+        """The charges beside the hours. Those of an earlier machine are the ones that its own quotation named."""
+        known = self._liabilities.machines.get(allocation)
+        now = 0 if self.quote is None or self.quote.unknown else self.quote.surcharge_at(self._rate(allocation) or 0)
+        if known is None or known.fixed is None:
+            return now
+        ours, then = not isinstance(self.quote, AllocationQuote) or self.quote.allocation_id == allocation, self._liabilities.fixed(allocation, self._rate(allocation)) or 0
+        return max(then, now) if ours and allocation == self._current else then
+
+    def _price(self, seconds: int, allocation: Optional[str] = None) -> int:
+        """The approved ceiling, or for the hours of ``allocation`` the higher price that its provider stated (TV-1-P5.1, FO12)."""
         assert self.policy is not None
-        return self.policy.profile.limits.money(seconds)
+        return self.policy.profile.limits.money(seconds, self._rate(allocation))
 
-    def _cost(self, clock: int, bill: int) -> int:
-        """What one allocation costs in all: its bill, or the price of its whole clock where that is higher. In all, because a
-        price for the seconds since the last charge would be added to a bill that contains them already."""
-        return max(self._price(clock) + (0 if self.quote is None or self.quote.unknown else self.quote.surcharge), bill)
+    def _rate(self, allocation: Optional[str]) -> Optional[int]:
+        """The highest hourly price that was ever stated about this machine, in the records or to this process. A later lower one takes nothing back."""
+        if allocation is None:
+            return None
+        return max((x for x in (self._liabilities.observed_rate(allocation), self._rates.get(allocation), self._rates.get(self._liabilities.scope(
+            allocation))) if x is not None), default=None)
 
     def _note(self, seen: Observation) -> None:
         """Remember the highest figures of an allocation. A figure that nobody knows adds nothing and removes nothing."""
+        if self.policy is not None and seen.price is not None:
+            self._keep_price(*seen.price)
         if self.policy is not None and seen.allocation:
             _highest(self._seen, seen.allocation, seen.known("allocated_seconds") or 0, seen.known("billed_minor_units") or 0)
+            if seen.lifecycle is not None:
+                self._current, rate = seen.allocation, observed_rate(self.quote, seen)
+                if rate is not None:
+                    self._rates[seen.allocation] = max(rate, self._rates.get(seen.allocation, 0))
+                self._keep_machine(seen)
+
+    def _keep_price(self, pod: str, rate: int) -> None:
+        """An answer that gives the price of a Pod and no valid beginning: it counts for every life of this Pod (TV-1-P5.1). It is written also
+        below the ceiling, which has to cover the storage that is billed beside it as well."""
+        ours = self.quote if isinstance(self.quote, AllocationQuote) and self.quote.allocation_id.split("@")[0] == pod else None
+        beside = max([(ours and ours.storage_minor_units_per_hour) or 0, *(m.beside for m in self._liabilities.machines.values() if m.scope == pod)])
+        known, self._rates[pod] = self._liabilities.prices.get(pod, 0), max(rate + beside, self._rates.get(pod, 0))
+        if rate > known and isinstance(self.trust, ResearcherWorkspace):
+            record_consumption(self.trust.directory, plan_sha256=self.configuration.plan_sha256, allocation_id=pod, figures=dict.fromkeys(FIGURES),
+                               at=self.monitor.now(), price={"scope": pod, "observed_minor_units_per_hour": rate}, campaign_id=self.campaign_id,
+                               observed_by=self.plan.execution_id)
+            self._requested()
+
+    def _keep_machine(self, seen: Observation) -> None:
+        """When a machine began, until when it can run and what an hour costs, before anybody loses sight of it: also one that appeared while
+        this process ran, a shutdown that was moved or removed, and a price above everything that is counted already."""
+        about, known = machine_terms(self.quote, self.policy.phase, seen), self._liabilities.machines.get(seen.allocation or "")          # type: ignore[union-attr]
+        if about is None or not isinstance(self.trust, ResearcherWorkspace):
+            return
+        until = about["bounded_until"] and datetime.fromisoformat(about["bounded_until"])
+        rate, ceiling = observed_rate(self.quote, seen) or 0, self.policy.profile.limits.money_minor_units_per_hour                          # type: ignore[union-attr]
+        quoted = ceiling if self.quote is None or self.quote.unknown else min(self.quote.rate, ceiling)
+        counted = max(quoted, self._liabilities.observed_rate(seen.allocation or "") or 0)
+        if known is not None and known.bounded_until == until and rate <= counted:
+            return
+        record_consumption(self.trust.directory, plan_sha256=self.configuration.plan_sha256, allocation_id=str(seen.allocation), figures={
+            "allocated_seconds": seen.known("allocated_seconds"), "billed_minor_units": seen.known("billed_minor_units"), "fixed_minor_units": None},
+            at=self.monitor.now(), machine=about, campaign_id=self.campaign_id, observed_by=self.plan.execution_id)
+        self._requested()
+
+    def _machine_problems(self, seen: Observation) -> list[str]:
+        """The quotation against the machine that was just seen."""
+        return (allocation_problems(self.quote, seen, self.monitor.now()) if self._rented else []) + (
+            self._liabilities.unpriced(self.monitor.now(), self._current) if self._liabilities.machines else []) + self._volume_problems() + (
+            self._exposure_problems(seen))
+
+    def _volume_problems(self) -> list[str]:
+        """Who pays for a volume was said when it was first recorded; another word later would move its cost (TV-1-P5, FO8)."""
+        v = volume_terms(self.quote) if self._rented else None
+        known = None if v is None else self._liabilities.volumes.get(v[0])
+        if v is None or known is None or v[1].get("used_by") in (None, known.used_by):
+            return []
+        return [f"{v[0]} is recorded as used by {known.used_by}; the quotation says {v[1]['used_by']}"]
+
+    def unsafe(self, seen: Observation) -> list[str]:
+        """All that is wrong with a rented machine in one look, for a look that reserves nothing (TV-1-P4.1, R1)."""
+        return seen.against(self.terms) + self._machine_problems(seen) if self._rented and self.policy is not None else []
+
+    def _exposure_problems(self, seen: Observation) -> list[str]:
+        """Whether the limits also hold if this process ends now and only the independent shutdown is left (TV-1-P4.1, D4). The machine is
+        looked at as if it had run until then: of its time and everything charged on it the higher counts, so a reservation that
+        lies inside this time is not added to it. Other machines, disks and volumes cost what they will have cost by then. It is a
+        condition and no charge: nothing of it is written down."""
+        ahead = exposure_of(self.quote, seen) if self._rented and self.policy is not None else None
+        if ahead is None:
+            return []
+        self._note(seen)
+        whole = (seen.known("allocated_seconds") or 0) + ahead.seconds                    # beside the highest time that any look found
+        ahead = ahead._replace(seconds=max(whole - self._seen[ahead.allocation][0], 0))
+        return [f"{EXPOSED}, {ahead.seconds} s would follow: {x}" for x in self._exceeded(ahead)]
 
     def _exceeded(self, ahead: Optional[tuple[str, int]] = None, *, ended: bool = True) -> list[str]:
         """Signed limits on time and money that the charges and the reports are above. Before further work the time that is kept
@@ -872,10 +1049,11 @@ class CampaignLedger(ExecutionLedger):
         assert self.policy is not None
         phase, out = self.policy.phase, []
         extra, dimensions = self._uncovered(ahead), ("gpu_seconds", "money_minor_units")
-        kept = {"gpu_seconds": phase.protected_seconds, "money_minor_units": self._price(phase.protected_seconds)}
+        kept = {"gpu_seconds": phase.protected_seconds, "money_minor_units": self._price(phase.protected_seconds, self._current)}
         for retry, name in ((False, "primary"), (True, "retry")):
             used, limit = self.phase_use(phase, retry, ahead=ahead)[0], phase.pool(retry).amounts
             campaign = self.configuration.allocation.retry_reserve if retry else self.configuration.allocation.primary
+            apart = 0 if retry else shared_allowance(self.policy)                                    # its money is not that of the execution
             whole = total([*(a.charge for a in self.attempts if (a.number == 2) == retry), *([] if retry else [
                 *(o.amounts for o in self._overheads.values()), extra])])
             for k in dimensions:
@@ -883,8 +1061,11 @@ class CampaignLedger(ExecutionLedger):
                 if getattr(used, k) + keep > getattr(limit, k):
                     out.append(f"phase {phase.name}, {name}: {k}: {getattr(used, k)} used" + (
                         f" and {keep} kept for the shutdown" if keep else "") + f", at most {getattr(limit, k)}")
-                if getattr(whole, k) > (getattr(campaign, k) or 0):
-                    out.append(f"campaign, {name}: {k}: {getattr(whole, k)} used, at most {getattr(campaign, k)}")
+                most = (getattr(campaign, k) or 0) - (apart if k == "money_minor_units" else 0)
+                if getattr(whole, k) > most:
+                    out.append(f"campaign, {name}: {k}: {getattr(whole, k)} used, at most {most}")
+        if shared_allowance(self.policy) and (cost := self.infrastructure(ahead)) > shared_allowance(self.policy):
+            out.append(f"shared infrastructure: money_minor_units: {cost} used, at most {shared_allowance(self.policy)}")
         signed = self.usage()
         for k in dimensions:
             used_here = signed[k]["settled"] + signed[k]["outstanding"] + getattr(extra, k)
@@ -909,6 +1090,9 @@ class CampaignLedger(ExecutionLedger):
         ahead = (mine.allocation, starting) if mine.allocation else None
         problems = self._exceeded(ahead, ended=ended)
         self._remember_now()
+        other = self._machine_problems(seen)
+        if other:
+            return "the machine or its price is not what was quoted: " + "; ".join([*other, *problems])
         if problems:
             return "the provider reports consumption beyond the approved limits: " + "; ".join(problems)
         return None
@@ -918,7 +1102,9 @@ class CampaignLedger(ExecutionLedger):
         quotation are due from the first look at a machine, also while its clock is at zero."""
         out = []
         for allocation, (s, m) in self._seen.items():
-            more, (rs, rm) = self._uncovered(only=allocation), self._reported.get(allocation, (0, 0))
+            if allocation in self._liabilities.volumes:                                              # its records are those of the consumption
+                continue
+            more, (rs, rm) = self._uncovered(only=allocation, plain=True), self._reported.get(allocation, (0, 0))
             if (more.gpu_seconds or more.money_minor_units) and (allocation not in self._reported or s > rs or m > rm):
                 out.append(allocation)
         return out
@@ -974,10 +1160,14 @@ class CampaignLedger(ExecutionLedger):
         (TV-1-P3.1). It is a report like those of a session: of it and the charges on the same allocation the higher counts."""
         if self.policy is None or not isinstance(self.trust, ResearcherWorkspace):
             return
-        for d in self.trust.consumption(self.configuration.plan_sha256):
+        records = self.trust.consumption(self.configuration.plan_sha256)
+        self._liabilities = Liabilities(records)
+        for d in records:
+            if d.get("price") is not None and not any(d[k] for k in FIGURES):
+                continue                               # what an hour costs, and no consumption
             seconds, bill, fixed = (d[k] or 0 for k in ("allocated_seconds", "billed_minor_units", "fixed_minor_units"))
             for table in (self._reported, self._seen):  # the fixed charges are those of the quotation of then
-                _highest(table, d["allocation_id"], seconds, max(bill, self._price(seconds) + fixed) if fixed else bill)
+                _highest(table, d["allocation_id"], seconds, max(bill, self._price(seconds) + fixed) if fixed and "machine" not in d else bill)
 
     # -- admission
     def admission_problems(self, requests: Sequence[UnitRequest], *, realized: Sequence[RealizedSequence] = (),
@@ -990,7 +1180,9 @@ class CampaignLedger(ExecutionLedger):
         why = self.stop_reason()
         if why is not None:
             return [why[1]]
-        out = missing_safeguards(self.monitor, synthetic=self.authority.synthetic, seen=seen)
+        out = missing_safeguards(self.monitor, synthetic=self.authority.synthetic, seen=seen, terms=self.terms) + self._machine_problems(seen)
+        out += [f"{r.unit.slot.case_id}: automatic retries are disabled; another attempt needs an owner decision" for r in requests
+                if not self._repeatable(r.unit)]
         if self.overruns():
             out.append(f"work used more than its bound: {sorted(self.overruns())}; the bounds are no longer believed")
         if not requests or len({r.unit.unit_id for r in requests}) != len(requests):
@@ -1047,7 +1239,7 @@ class CampaignLedger(ExecutionLedger):
         return out + self._pool_problems(requests, seen)
 
     def _after_overhead(self, left: Amounts) -> Amounts:
-        over = self.overhead
+        over = self.overhead + ZERO.model_copy(update={"money_minor_units": shared_allowance(self.policy)})
         return Amounts(**{k: None if getattr(left, k) is None else max(0, getattr(left, k) - getattr(over, k)) for k in LIMIT_DIMENSIONS})
 
     def _pool_problems(self, requests: Sequence[UnitRequest], seen: Observation) -> list[str]:
@@ -1086,7 +1278,7 @@ class CampaignLedger(ExecutionLedger):
         phase, name = self.policy.phase, "retry" if retry else "primary"
         pool, (used, refs, meta) = phase.pool(retry), self.phase_use(phase, retry)
         kept = ZERO if retry else ZERO.model_copy(update={
-            "gpu_seconds": phase.protected_seconds, "money_minor_units": self.policy.profile.limits.money(phase.protected_seconds),
+            "gpu_seconds": phase.protected_seconds, "money_minor_units": self._price(phase.protected_seconds, self._current),
             "storage_bytes": phase.administrative_bytes})
         whole, share = need + used + kept, 0 if retry else phase.administrative_bytes
         out = fits(f"phase {phase.name}, {name}", {k: getattr(whole, k) for k in LIMIT_DIMENSIONS} | {
@@ -1224,9 +1416,7 @@ class CampaignLedger(ExecutionLedger):
         one counts, and the caller has to refuse what depends on the missing one."""
         assert seen.allocation is not None
         self._note(seen)
-        before, (clock, bill) = self.allocation_charges(seen.allocation), self._seen[seen.allocation]
-        return ZERO.model_copy(update={"gpu_seconds": max(clock - (before.gpu_seconds or 0), 0),
-                                       "money_minor_units": max(self._cost(clock, bill) - (before.money_minor_units or 0), 0)})
+        return self._uncovered(only=seen.allocation, plain=True)
 
     def _charge(self, seen: Observation, evidence: str) -> Amounts:
         """Record what ``seen`` shows beyond all charges on its allocation, also above a limit: what the signed limits still hold
@@ -1255,7 +1445,9 @@ class CampaignLedger(ExecutionLedger):
             self._fresh()
             why = self.stop_reason()
             phase, seen = self._phase_of(phase), observe(self.monitor)
-            problems = [why[1]] if why else missing_safeguards(self.monitor, synthetic=self.authority.synthetic, seen=seen)
+            problems = [why[1]] if why else missing_safeguards(self.monitor, synthetic=self.authority.synthetic, seen=seen, terms=self.terms)
+            if self._rented and self.policy is not None and not why:
+                problems += shutdown_problems(self.quote, self.policy.phase) + self._machine_problems(seen)
             need = new = ZERO.model_copy(update={"gpu_seconds": gpu_seconds, "money_minor_units": money_minor_units})
             detail = {"overhead": name, "at": self.monitor.now().isoformat()}
             if phase is not None:
@@ -1302,7 +1494,11 @@ class CampaignLedger(ExecutionLedger):
             self._fresh()
             seen = observe(self.monitor)
             unknown = [k for k in ("allocated_seconds", "billed_minor_units") if seen.known(k) is None]
+            if len(unknown) == 2:
+                self._note(seen)                       # a price can be known where time and bill are not
             outside = self._charge(seen, evidence) if len(unknown) < 2 else ZERO
+            if self.terms.calculated_bill and not seen.against(self.terms):
+                unknown = [k for k in unknown if k != "billed_minor_units"]      # charged by its price; the reconciliation stays outstanding
             if unknown:
                 raise CampaignRefused(f"no source for {' and '.join(unknown)} of allocation {seen.allocation}: the account is not complete; "
                                       f"recorded: {outside.gpu_seconds} s, {outside.money_minor_units} minor units")
@@ -1330,8 +1526,8 @@ class CampaignLedger(ExecutionLedger):
             raise LedgerRefused(f"{key}: settled without a reservation")
         seen, allocation = observe(self.monitor), d["detail"]["allocation_id"]
         self._note(seen)
-        clock, bill = self._seen.get(allocation, (0, 0))
-        highest = clock, self._cost(clock, bill)
+        rows = self._rows(plain=allocation)
+        highest = self._seen.get(allocation, (0, 0))[0], self._own(rows, allocation) if allocation in rows else 0
         rest = self.allocation_charges(allocation, without=(self.plan.execution_id, key))
         # what was written down since the reservation is a part of the same time, not an addition to it (TV-1-P2.3, S5)
         early = total(o.amounts for (e, k), o in self._overheads.items() if e == self.plan.execution_id and o.allocation == allocation and
@@ -1472,6 +1668,12 @@ class CampaignLedger(ExecutionLedger):
         return self._settle_units(op, [UnitResult("failed", a, NONE, kind, digest) for a in used or nothing],
                                   f"recovery of {op.key}", None, digest)
 
+    def _repeatable(self, unit: LogicalUnit) -> bool:
+        """Whether an automatic retry is enabled at all: neither the launch of the first attempt nor this one disabled it. A first
+        attempt is no retry."""
+        first = self._units.get(unit.unit_id, {}).get(1)
+        return first is None or not {self._executed[first.attempt_id], self.plan.execution_id} & self._without_retries
+
     def next_step(self, unit: LogicalUnit) -> str:
         """What another execution of ``unit`` would be: these five are never confused."""
         mine = self._units.get(unit.unit_id, {})
@@ -1482,7 +1684,7 @@ class CampaignLedger(ExecutionLedger):
             return "continuation of an operation without a recorded outcome"
         if last.state == "completed":
             return "refused: complete"
-        if len(mine) == 1 and last.failure in TRANSIENT_FAILURES:
+        if len(mine) == 1 and last.failure in TRANSIENT_FAILURES and self._repeatable(unit):
             return "automatic retry"
         return "refused: needs an owner decision"
 
@@ -1495,7 +1697,33 @@ class CampaignLedger(ExecutionLedger):
                 "primary": primary.model_dump(mode="json"), "retry_reserve": reserve.model_dump(mode="json"),
                 "overhead": self.overhead.model_dump(mode="json"), "results_without_commitment": len(self._legacy),
                 "references": {"first": list(first), "retries": list(again), "limit": list(self.configuration.reference_limit)},
-                **({} if self.policy is None else {"resources": self.resources()})}
+                **({} if self.policy is None else {"resources": self.resources()}),
+                **({} if not (self._liabilities.machines or self._liabilities.volumes) else {"expenditure": self.expenditure()})}
+
+    def expenditure(self) -> dict[str, Any]:
+        """Calculated beside observed for everything that a provider bills together (PM7, PM9). ``retained`` is what counts."""
+        rows, out = self._rows(), {}
+        for scope in sorted({r.scope for r in rows.values()}):
+            mine = {k: r for k, r in rows.items() if r.scope == scope}
+            bill = max(r.bill for r in mine.values())
+            known = self._liabilities.lives(scope) or scope in self._liabilities.volumes
+            lacks = self._liabilities.outstanding(scope) if known else ["a known beginning"]
+            out[scope] = {"parts": {k: {"calculated_minor_units": r.price, "charged_minor_units": r.charged} for k, r in sorted(mine.items())},
+                          "calculated_minor_units": sum(r.price for r in mine.values()), "charged_minor_units": sum(r.charged for r in mine.values()), "observed_minor_units": bill or None,
+                          "retained_minor_units": max(sum(r.cost for r in mine.values()), bill),
+                          "basis": "observed bill" if bill > sum(r.cost for r in mine.values()) else "calculated price and reservations",
+                          "reconciliation": "confirmed" if not lacks else "outstanding", "lacks": lacks,
+                          "not_released": self._liabilities.unreleased(scope) if known else lacks,
+                          "relied_on": self._liabilities.final.get(scope)}
+            if scope not in self._liabilities.volumes:
+                ceiling = self.policy.profile.limits.money_minor_units_per_hour if self.policy is not None else 0
+                out[scope]["price_per_hour"] = {k: {"approved_ceiling": ceiling, "observed": self._rate(k), "counted": max(ceiling, self._rate(k) or 0)}
+                                                for k in sorted(mine) if not k.endswith(STOPPED)}
+            if scope in self._liabilities.volumes:
+                out[scope]["paid_by"] = "shared infrastructure" if scope in self._apart(rows) else (
+                    self._liabilities.volumes[scope].used_by or (self.policy.phase.name if self.policy is not None else None))
+        accounting = accounting_of(self.quote)
+        return {"accounting_sha256": None if accounting is None else accounting.sha256, "scopes": out, "outstanding": sorted(k for k, v in out.items() if v["lacks"])}
 
     def resources(self) -> dict[str, Any]:
         """The phase and the metadata by pool: limit, charged, of that outstanding, kept for finishing, available."""
@@ -1513,4 +1741,6 @@ class CampaignLedger(ExecutionLedger):
                                       "available": max(pool.metadata_bytes - meta - kept, 0), "overrun": max(meta + kept - pool.metadata_bytes, 0)}}
         return {"phase": phase.name, "policy_sha256": self.policy.sha256, "pools": out, "administrative_bytes": self.administrative(),
                 "administrative_limit": phase.administrative_bytes,
-                "overhead": self.overhead_of(phase.name).model_dump(mode="json"), "sessions": len(self._overheads)}
+                "overhead": self.overhead_of(phase.name).model_dump(mode="json"), "sessions": len(self._overheads),
+                **({} if not shared_allowance(self.policy) else {"shared_infrastructure": {
+                    "limit_minor_units": shared_allowance(self.policy), "charged_minor_units": self.infrastructure()}})}

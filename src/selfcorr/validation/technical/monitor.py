@@ -3,9 +3,9 @@ corrected in TV-I2.2.1, R1 and R4, and in TV-I2.3, R7).
 
 :class:`HostMonitor` reads what the operating system really offers: a monotonic clock, free storage and free memory.
 Everything that needs the provider of the machine is ``None``: allocated time, billed money, an armed external shutdown
-and interruption notices. No adapter for a provider exists, so :func:`missing_safeguards` blocks every execution under
-the production identity. Offline tests use a simulated provider from the test support, which only a synthetic
-identity accepts.
+and interruption notices, so :func:`missing_safeguards` blocks every execution that has only this monitor.
+:class:`~.provider.RunpodMonitor` (TV-1-P4) adds them for one provider. Offline tests use a simulated provider from the test
+support, which only a synthetic identity accepts.
 
 :class:`OperationGuard` decides on host clocks and never waits for the device. It cannot interrupt a running kernel: it
 refuses a forward that may not finish in time, stops between two forwards, and is asked once more before the work of an
@@ -113,10 +113,33 @@ def reading_problems(r: Readings, events, allocation: Optional[str]) -> list[str
     if r.external_shutdown_armed is not None and r.external_shutdown_armed is not True:
         out.append("the external shutdown is not armed")
     if events is None:
-        out.append("no source of interruption notices")
+        out.append(NO_NOTICES)
     if not allocation:
         out.append("no source for the identity of the allocation")
     return out
+
+
+NO_BILL, NO_NOTICES = "no source for billed_minor_units", "no source of interruption notices"
+
+
+class Terms(NamedTuple):
+    """Which sources may be silent (TV-1-P4; PM6, PM12). Silent is not wrong: an invalid or failing one always refuses. Nobody but
+    :func:`~.resources.terms_of` and the ledger of a researcher-controlled launch gives anything but :data:`STRICT`."""
+
+    calculated_bill: bool = False
+    without_notices: bool = False
+
+
+STRICT = Terms()
+
+
+class Lifecycle(NamedTuple):
+    """What a provider says about one life of a rented machine, beside the readings."""
+
+    scope: str                                         # what is billed together: the machine through all its lives
+    started_at: datetime
+    shutdown_at: Optional[datetime]
+    hourly_minor_units: Optional[int]
 
 
 class Observation(NamedTuple):
@@ -124,18 +147,29 @@ class Observation(NamedTuple):
     look may find another machine, another bill or nothing."""
 
     readings: Readings
-    allocation: Optional[str]                          # ``None`` also where it changed while the readings were taken
+    allocation: Optional[str]                          # whose figures these are; ``None``: nobody can say
     problems: tuple[str, ...]                          # what admission and every poll refuse
+    lifecycle: Optional[Lifecycle] = None              # only from a monitor that knows it
+    price: Optional[tuple[str, int]] = None            # (Pod, minor units an hour) where the same answer gives no valid beginning
 
     def known(self, name: str) -> Optional[int]:
         """The figure, or ``None`` where it is absent or no count. Never zero for something that nobody knows."""
         value = getattr(self.readings, name)
         return value if type(value) is int and value >= 0 and self.allocation else None
 
+    def against(self, terms: Terms = STRICT) -> list[str]:
+        """What refuses under ``terms``."""
+        silent = ({NO_BILL} if terms.calculated_bill else set()) | ({NO_NOTICES} if terms.without_notices else set())
+        return [p for p in self.problems if p not in silent]
+
 
 def observe(monitor) -> Observation:
     """The readings and the machine they are about. Each source is asked once and by itself: one that fails is absent and blocks
-    every execution, but takes no figure of another one with it (TV-1-P2.2, R3)."""
+    every execution, but takes no figure of another one with it (TV-1-P2.2, R3).
+
+    The look is bounded: identity, readings, notices, identity. A monitor with ``look`` gives everything about the machine from ONE answer
+    of its provider instead (TV-1-P5, PB15): its identity, its figures and what stands against work on it belong together, and nothing
+    of the answer is left out (TV-1-P4.1, R1). Refused or not, what the figures are about is known then."""
     problems: list[str] = []
 
     def ask(source: str, what: str, kind: Optional[type] = None):
@@ -148,22 +182,30 @@ def observe(monitor) -> Observation:
             problems.append(f"{what} cannot be read: {type(exc).__name__}: {exc}")
             return None
 
+    if hasattr(monitor, "look"):
+        one = ask("look", "the monitor", Observation) or Observation(Readings(*[None] * len(Readings._fields)), None, ())
+        problems += reading_problems(one.readings, ask("events", "the source of interruption notices"), one.allocation) + list(one.problems)
+        return Observation(one.readings, one.allocation, tuple(problems), one.lifecycle, one.price)
     machine = "the identity of the allocation"
     before = ask("allocation", machine)
     r = ask("read", "the monitor", Readings) or Readings(*[None] * len(Readings._fields))
     events, after = ask("events", "the source of interruption notices"), ask("allocation", machine)
     problems += reading_problems(r, events, after)
     if before != after:
-        return Observation(r, None, (*problems, f"the allocation changed from {before} to {after} while it was read"))
-    return Observation(r, after or None, tuple(problems))
+        problems.append(f"the allocation changed from {before} to {after} while it was read")
+    return Observation(r, (after or None) if before == after else None, tuple(problems))
 
 
-def missing_safeguards(monitor, *, synthetic: bool, seen: Optional[Observation] = None) -> list[str]:
-    """What stands against an execution with this monitor. Under the production identity only :class:`HostMonitor`
-    itself is believed: a class of somebody else could report anything. ``seen``: the look that the caller already took."""
+def missing_safeguards(monitor, *, synthetic: bool, seen: Optional[Observation] = None, terms: Terms = STRICT) -> list[str]:
+    """What stands against an execution with this monitor. Under the production identity only :class:`HostMonitor` and the
+    reviewed monitor of the provider with its reviewed binding are believed: a class of somebody else could report anything.
+    ``seen``: the look that the caller already took."""
     if not synthetic and type(monitor) is not HostMonitor:
-        return ["only the reviewed monitor reports resources under the production identity"]
-    return list((seen or observe(monitor)).problems)
+        from .provider import reviewed
+
+        if not reviewed(monitor):
+            return ["only the reviewed monitor reports resources under the production identity"]
+    return (seen or observe(monitor)).against(terms)
 
 
 StopReason = Literal["owner_stop", "authorization_ended", "resource_ceiling", "execution_time_limit"]
@@ -198,7 +240,8 @@ class OperationGuard:
 
     def __init__(self, monitor, bound: OperationBound, permitted: Callable[[], Optional[tuple[StopReason, str]]], *,
                  every_seconds: float = 5.0, margin_seconds: int = SHUTDOWN_MARGIN_SECONDS,
-                 consumed: Optional[Callable[[Observation, int, bool], Optional[str]]] = None):
+                 consumed: Optional[Callable[[Observation, int, bool], Optional[str]]] = None, terms: Terms = STRICT):
+        self.terms = terms
         self.monitor, self.bound, self._permitted, self.every = monitor, bound, permitted, every_seconds
         self._consumed = consumed
         self.margin = max(margin_seconds, SHUTDOWN_MARGIN_SECONDS)
@@ -226,8 +269,9 @@ class OperationGuard:
         r, allocation = seen.readings, seen.allocation
         # first, so that a known overrun is kept even if another source is gone
         exceeded = None if self._consumed is None else self._consumed(seen, self.bound.seconds if self.started is None else 0, ended)
-        if seen.problems:
-            self._stop("resource_ceiling", "a required safeguard is gone: " + "; ".join([*seen.problems, *([exceeded] if exceeded else [])]))
+        gone = seen.against(self.terms)
+        if gone:
+            self._stop("resource_ceiling", "a required safeguard is gone: " + "; ".join([*gone, *([exceeded] if exceeded else [])]))
         if exceeded is not None:
             self._stop("resource_ceiling", exceeded)
         if self._allocation not in (None, allocation):

@@ -7,6 +7,9 @@
 * ``assign-roles``     - outcome-blind research-role assignment over a validated release (separate, versioned step);
 * ``readiness``        - operation-specific readiness of the deduplication operations;
 * ``evaluate-retrieval`` - MinHash retrieval comparison on controlled pairs;
+* ``profile``          - bounded profile of a small synthetic population (``--plan``: the planned empirical profile only);
+* ``evaluate``         - retrieval and verification on one partition of a synthetic challenge set;
+* ``demonstrate``      - the complete offline demonstration of both from an empty directory;
 * ``publish`` / ``fetch`` - HISTORICAL: slot-era per-dataset cleaned exports only (nothing new produces them).
 
 Commands that would need unauthorized scientific resources fail closed: scientific-namespace runs need an explicit
@@ -24,7 +27,7 @@ from pathlib import Path
 from .config.registry import Registry
 
 ACTIONS = ("inventory", "run", "status", "release", "assign-roles", "readiness", "publish", "fetch",
-           "evaluate-retrieval")
+           "evaluate-retrieval", "profile", "evaluate", "demonstrate")
 
 
 def register(sub, common: argparse.ArgumentParser) -> None:
@@ -95,6 +98,27 @@ def register(sub, common: argparse.ArgumentParser) -> None:
 
     act.add_parser("evaluate-retrieval", parents=[common],
                    help="MinHash candidate retrieval (datatrove vs native) on controlled math duplicate pairs")
+
+    pf = act.add_parser("profile", parents=[common, root, pool],
+                        help="bounded deduplication profile (synthetic fixtures; real inputs are refused)")
+    pf.add_argument("--profile-config", help="profile configuration (default: configs/dedup/profile_v0.yaml, plan only)")
+    pf.add_argument("--plan", action="store_true", help="print the planned profile in numbers; reads no dataset")
+    pf.add_argument("--fixture-backends", help="scripted test-only embedder, verifiers and tokenizer (JSON)")
+    pf.add_argument("--out", help="output directory of this profile")
+    pf.add_argument("--resume", action="store_true", help="continue or refresh the profile in --out")
+    pf.add_argument("--stop-after", help="stop cleanly after this stage; continue with --resume")
+
+    ev = act.add_parser("evaluate", parents=[common], help="evaluate one partition of a synthetic challenge set")
+    ev.add_argument("--profile-config", required=True, help="profile configuration with status test")
+    ev.add_argument("--challenge", required=True, help="challenge set (YAML)")
+    ev.add_argument("--partition", required=True, choices=("development", "acceptance"),
+                    help="acceptance freezes the evaluated identity: another one is refused afterwards")
+    ev.add_argument("--fixture-backends", required=True, help="scripted test-only backends (JSON)")
+    ev.add_argument("--out", required=True, help="output directory of the evaluation")
+
+    dm = act.add_parser("demonstrate", parents=[common],
+                        help="complete offline demonstration: fixtures, preparation, profile, both evaluations")
+    dm.add_argument("--out", required=True, help="new or empty directory outside the repository")
 
     pub = act.add_parser("publish", parents=[common, root],
                          help="HISTORICAL: export slot-era cleaned datasets to shared storage or the Hub")
@@ -276,9 +300,142 @@ def _evaluate_retrieval(reg: Registry, args) -> int:
     return 0
 
 
+def _profile_config(args):
+    from .config.loader import find_config_dir
+    from .dedup.profile import load_profile_config
+
+    path = Path(args.profile_config) if args.profile_config else find_config_dir(args.config_dir) / "dedup" / "profile_v0.yaml"
+    return load_profile_config(path)
+
+
+def _outside_repo(path: str) -> Path:
+    from .data.store import resolve_data_root
+
+    return resolve_data_root(path, require_outside_repo=True)
+
+
+def _fixture_backends(path: str, timeout: float = 10.0):
+    from .data.answers import AnswerVerifier
+    from .dedup.references import MathVerifyComparator
+    from .testing.profile_world import load_backends            # the only backends that exist here are test-only
+
+    answers = AnswerVerifier(timeout_s=timeout)
+    return load_backends(Path(path), comparator=MathVerifyComparator(answers)), answers
+
+
+def _profile_summary(state: dict, out: Path) -> dict:
+    from .dedup.profile import STAGES
+
+    result = {"path": str(out), "status": state["status"], "stages": [s for s in STAGES if s in state["stages"]], "events": state["events"],
+              "result_sha256": state.get("result_sha256")}
+    if state["status"] == "complete":
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        result.update(statement=report["statement"], eligibility=report["eligibility"]["discovery_total"]["dispositions"],
+                      obligations=report["candidates"]["obligations"], verification=report["verification"]["outcomes"],
+                      questions=report["pool"]["questions"], safety_targets=report["safety_targets"],
+                      separate_questions=report["separate_questions"])
+    return result
+
+
+def _profile(reg: Registry, args) -> int:
+    from .dedup.profile import ProfileRun, plan
+    from .errors import ConfigError
+
+    cfg, sha = _profile_config(args)
+    pool = _pool(reg, args)
+    if args.plan:
+        out = plan(cfg, reg, pool)
+        _print(out, args.json)
+        return 2 if out["problems"] else 0
+    if not args.fixture_backends or not args.out:
+        raise ConfigError("a profile run needs --fixture-backends and --out (or --plan to print the plan only)")
+    out = _outside_repo(args.out)
+    backends, answers = _fixture_backends(args.fixture_backends)
+    try:
+        run = ProfileRun(reg, _root(args), out, cfg, sha, backends, pool_cfg=pool, stop_after=args.stop_after,
+                         log=lambda m: print(m, file=sys.stderr, flush=True))
+        state = run.run(resume=args.resume)
+    finally:
+        answers.close()
+    _print({**_profile_summary(state, out), "resources": run.resources()}, args.json)
+    return 0
+
+
+def _evaluate(reg: Registry, args) -> int:
+    from .dedup.challenge import load_challenge
+    from .dedup.profile import evaluate_challenge
+
+    cfg, sha = _profile_config(args)
+    challenge = load_challenge(Path(args.challenge))
+    out = _outside_repo(args.out)
+    backends, answers = _fixture_backends(args.fixture_backends)
+    try:
+        result = evaluate_challenge(challenge, args.partition, cfg, sha, backends, out)
+    finally:
+        answers.close()
+    _print({"path": str(out / f"evaluation-{args.partition}.json"),
+            **{k: result[k] for k in ("statement", "partition", "composition", "retrieval", "verification", "end_to_end",
+                                      "targets", "errors")}}, args.json)
+    return 0
+
+
+def _demonstrate(reg: Registry, args) -> int:
+    """Each step is its own process, so the steps share nothing but files."""
+    import os
+    import subprocess
+
+    from .errors import ConfigError, SchemaError
+    from .testing.profile_world import SOURCES, PROTECTED, write_world
+
+    out = _outside_repo(args.out)
+    if out.exists() and any(out.iterdir()):
+        raise ConfigError(f"{out} is not empty")
+    world = write_world(out / "world")
+    common = ["--profile-config", str(world / "profile.yaml"), "--fixture-backends", str(world / "backends.json")]
+    data = ["--data-root", str(out / "data")]
+    profile = ["dedup", "profile", *common, *data]
+    steps = [
+        ("prepare", ["dataset", "prepare-all", "--fixtures", str(world / "fixtures"), "--only", ",".join((*SOURCES, *PROTECTED)), *data]),
+        ("plan", ["dedup", "profile", "--plan"]),
+        ("profile until verification", [*profile, "--out", str(out / "profile"), "--stop-after", "verification"]),
+        ("profile continued", [*profile, "--out", str(out / "profile"), "--resume"]),
+        ("profile in one piece", [*profile, "--out", str(out / "profile_again")]),
+        *[(f"evaluate {p}", ["dedup", "evaluate", *common, "--challenge", str(world / "challenge.yaml"), "--partition", p,
+                             "--out", str(out / "evaluation")]) for p in ("development", "acceptance")]]
+    env = {**os.environ, "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    config = ["--config-dir", args.config_dir] if args.config_dir else []
+    done = []
+    (out / "steps").mkdir()
+    for i, (name, argv) in enumerate(steps):
+        print(f"[demonstrate] {name}", file=sys.stderr, flush=True)
+        p = subprocess.run([sys.executable, "-m", "selfcorr.cli", *argv, *config, "--json"], env=env, capture_output=True,
+                           text=True, encoding="utf-8")
+        stem = out / "steps" / f"{i}-{name.replace(' ', '_')}"
+        stem.with_suffix(".out.json").write_text(p.stdout, encoding="utf-8", newline="\n")
+        stem.with_suffix(".log.txt").write_text(p.stderr, encoding="utf-8", newline="\n")
+        done.append({"step": name, "exit_code": p.returncode})
+        if p.returncode:
+            raise SchemaError(f"demonstration step {name!r} failed with exit code {p.returncode}:\n{p.stderr[-2000:]}")
+
+    def load(rel: str):
+        return json.loads((out / rel).read_text(encoding="utf-8"))
+
+    a, b = load("profile/state.json"), load("profile_again/state.json")
+    if a["result_sha256"] != b["result_sha256"]:
+        raise SchemaError("the interrupted and the uninterrupted profile differ")
+    summary = {"evidence": "synthetic_fixture", "steps": done, "profile": _profile_summary(a, out / "profile"),
+               "interrupted_equals_uninterrupted": True,
+               "evaluation": {p: {k: load(f"evaluation/evaluation-{p}.json")[k] for k in ("targets", "end_to_end", "errors")}
+                              for p in ("development", "acceptance")}}
+    (out / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    _print(summary, args.json)
+    return 0
+
+
 HANDLERS = {"inventory": _inventory, "run": _run, "status": _status, "release": _release,
             "assign-roles": _assign_roles, "readiness": _readiness, "publish": _publish, "fetch": _fetch,
-            "evaluate-retrieval": _evaluate_retrieval}
+            "evaluate-retrieval": _evaluate_retrieval, "profile": _profile, "evaluate": _evaluate,
+            "demonstrate": _demonstrate}
 
 
 def run(reg: Registry, args) -> int:

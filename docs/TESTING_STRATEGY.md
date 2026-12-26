@@ -120,6 +120,17 @@ inventory/paths/counts/conflicts, bounded exact-candidate insertion, the validat
 engine-level execution-boundary and prepared-input tests in `tests/unit/test_dedup.py`; the corrected integrated
 pipeline in `tests/end_to_end/test_m2_integrated_pool.py`.
 
+## GD-I1 profiling and evaluation tests
+
+| Suite | Covers |
+|---|---|
+| `tests/unit/test_gd_i1_core.py` | exact bounds, weighted estimates, sampling and nesting, eligibility reasons, challenge partitions and metrics, projections, the draft design. Needs no numpy |
+| `tests/unit/test_gd_i1_retrieval.py` | ranking, ties, threshold boundaries, self-matches, the grid against a direct calculation, reported MinHash caps |
+| `tests/end_to_end/test_gd_i1_profile.py` | the acceptance scenarios A to W on files: a killed process, damaged and stale artifacts, reordered inputs, changed identities, relabelled inputs, agreement with the engine |
+| `tests/end_to_end/test_gd_i11_corrections.py` | GD-I1.1: capped searches of both MinHash channels against a separate grouping, closed questions and leakage groups, changed comparators through a real resume against a clean computation, the approved decisions in the report |
+
+The population, vectors and verdicts are planted (`testing/profile_world.py`). Passing tests say nothing about real datasets, BGE-M3 or a real verifier.
+
 ## M3 generation tests (2026-12-05)
 
 `tests/unit/test_m3_generation.py` (offline; synthetic infrastructure-test pool, scripted fixtures and the 4-layer
@@ -620,6 +631,27 @@ The last two need the models profile. No existing test was changed.
 (`selfcorr.testing.tv_researcher_command`). It covers the order of execution, refused machines and their replacement, exact boundaries, damaged or copied
 workspaces and the absence of side effects. The expected amounts are written by hand. One expectation of
 `test_tv_p22_isolation.py` was corrected, because it required the loss of a known bill.
+
+### TV-1-P4 provider, environment and storage (2026-12-25)
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_p4_workflow.py` | the commands on a simulated Pod: three processes, incomplete quotations, unsafe machines, replacement, restart, volume, changed manifests, storage, secrets |
+| `tests/unit/test_tv_p4_accounting.py` | 24 random histories against an oracle that counts seconds and shares no code with the accounting; retries; the guard while work runs |
+| `tests/unit/test_tv_p4_reconciliation.py` | completing an account, late bills, contradictions, processes that end around a record, finished work on a changed machine |
+| `tests/unit/test_tv_p4_provider.py` | binding, transport, answers, quotation, storage check, environment. Needs no model |
+| `tests/unit/test_tv_p41_safety.py` | TV-1-P4.1: each defect in each answer of a look, on the way to the loading and while work runs; the exposure at its limits; the whole approved smoke in its conservative time |
+| `tests/unit/test_tv_p41_reconciliation.py` | TV-1-P4.1: refused statements keep valid bills (10 and 1,001 cents), higher, lower and late bills, interruptions, separate processes |
+
+### TV-1-P5 supervised execution and preparation (2026-12-26)
+
+| Module | Covers |
+|---|---|
+| `tests/unit/test_tv_p5_supervised.py` | prepare, run, analyze and reconcile in processes of their own; the stop at 2,400 and 2,401 s, earlier use, moves before and during work; a stop that passed; who pays for a volume; every unsafe field; evidence of a person; limits on requests; the inspection; older manifests |
+| `tests/unit/test_tv_p51_corrections.py` | TV-1-P5.1: histories of observed prices against plain numbers (600 becomes 720 cents), bills, replaced machines, restarts; a new look after the check of the files with every condition; identity of an inspection; linked directories; throughput with a controlled clock |
+| `tests/unit/test_tv_p5_artifacts.py` | seven files with expected, observed and verified digests; twelve kinds of damage; the real manifest and its open entries; identities and work |
+
+The tests of P4 and P4.1 keep the guaranteed arrangement. Its simulated shutdown is 1,680 s after the start of the Pod by default, the supervised one 2,400 s. The field names of the simulated answers (`testing/tv_runpod_world.py`) are invented. Passing tests say nothing about the real API.
 
 ## Network policy: what is actually enforced
 

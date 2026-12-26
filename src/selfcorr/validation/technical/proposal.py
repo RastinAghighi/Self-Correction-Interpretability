@@ -18,7 +18,7 @@ from .fixture import FixtureManifest
 from .inspection import SMOKE, inspect_smoke, smoke_cases, smoke_references
 from .plan import POSITION_BYTES, TechnicalPlan, async_transfer_decision, resource_notes
 from .qualification import PROCEDURE_SHA256
-from .resources import OBSERVED_LATER, approved_resources
+from .resources import OBSERVED_LATER, approved_resources, shared_allowance
 from .sizing import price_scenarios, smoke_metadata, smoke_operations, time_scenarios
 from .supplement import LongDecodeSupplement
 
@@ -96,28 +96,39 @@ class Route(NamedTuple):
 
 
 ACCOUNTING = "cumulative accounting history"
+PUBLISHED = "published digests of the small model files"
+BINDING = "reviewed provider binding"
 RESEARCHER_ROUTES: dict[str, Route] = {
     "independent closure review": Route("still required", "A", (), "the review of this increment; the one of TV-1-P2 ended with commit 28503ee"),
     "owner identity and trust": Route("managed execution only", "A", (), "no enrolment and no key; the launch is an explicit, recorded act"),
     ACCOUNTING: Route("still required", "A", ("independent closure review",), "`tv.py init-accounting` once; the owner writes its id into "
                       "configs/validation/tv_campaign_accounting.yaml. This comes before the commit, because the commit covers that file"),
-    "clean implementation commit": Route("still required", "A", ("independent closure review", ACCOUNTING), "the owner's commit; the working tree must "
+    "clean implementation commit": Route("still required", "A", ("independent closure review", ACCOUNTING, PUBLISHED, BINDING), "the owner's commit; the working tree must "
                                          "hold no other file, also no untracked one"),
     "metadata bound (G6)": Route("satisfied offline", "A", (), "approved, enforced and reviewed; the manifest names the digest of the resource policy"),
     "operation limits": Route("satisfied offline", "A", (), "approved, enforced and reviewed; a launch that names other limits is refused"),
     "standard storage boundary": Route("still required", "A", (), "a scientific decision of the researcher: `--no-standard-storage-boundary`, or a plan with one"),
     "approval of the criteria": Route("replaced by the researcher-controlled workflow", "A", (ACCOUNTING, "clean implementation commit"), "still a decision "
                                       "before the first observation: `tv.py approve-criteria` records it with the time of that moment, without a signature"),
-    "acquisition of model and tokenizer files": Route("awaits a separate owner authorization", "B", (), "the pinned revision as local files; no command here "
-                                                      "downloads"),
-    "file identities": Route("awaits real evidence", "B", ("acquisition of model and tokenizer files",), "`tv.py prepare --model-dir --tokenizer-dir`; it needs "
-                             "no authorization and no machine"),
+    PUBLISHED: Route("still required", "A", (), "the published digests of config.json, generation_config.json and the index at the pinned revision, from "
+                     "the listing of the publisher, written into configs/validation/tv_model_artifacts_v1.yaml. Looking at the listing needs network access and "
+                     "your permission; no file is downloaded for it"),
+    BINDING: Route("awaits a separate owner authorization", "A", (), "one read-only look at a Pod that exists anyway, such as the CPU Pod that receives the model: "
+                   "`tv.py inspect-provider --pod ID`. A person reviews the answer and writes the binding into configs/validation/tv_provider_binding.yaml. "
+                   "It needs no manifest, no GPU and no earlier run, and it comes before the commit"),
+    "acquisition of model and tokenizer files": Route("awaits a separate owner authorization", "B", (), "the pinned revision as seven local files on the "
+                                                      "persistent volume, before the GPU is rented; no command here downloads"),
+    "file identities": Route("awaits real evidence", "B", ("acquisition of model and tokenizer files",), "`tv.py verify-model`, then `tv.py prepare --model-dir "
+                             "--tokenizer-dir`; both need no authorization and no GPU"),
     "real prompt lengths": Route("awaits real evidence", "B", ("file identities",), "the same `prepare`; no model is loaded"),
-    "provider and price": Route("awaits a separate owner authorization", "C", (), "a quotation in which every charge is known, within the approved ceilings"),
-    "safeguard sources": Route("awaits a separate owner authorization", "C", ("provider and price",), "billing, allocation time and identity, notices and an armed "
-                               "independent shutdown, implemented for the chosen provider and tested"),
+    "provider and price": Route("awaits a separate owner authorization", "C", (), "a quotation in which every charge is known, within the approved ceilings: "
+                                "form `tv-price-quote/3` for the supervised shutdown, with who uses the volume"),
+    "safeguard sources": Route("awaits a separate owner authorization", "C", ("provider and price", BINDING), "the scheduled stop, the start and the state of the Pod "
+                               "through the reviewed binding, and the provisioning evidence of this allocation. A bill is optional; a source of notices does not "
+                               "exist, so nothing is repeated automatically"),
     "machine and software environment": Route("awaits a separate owner authorization", "C", ("provider and price", "clean implementation commit"),
-                                              "`tv.py prepare --inspect-machine` on the provisioned machine, before the manifest is final"),
+                                              "`tv.py check-environment --inspect-machine`, `tv.py check-storage` on the volume and `tv.py prepare "
+                                              "--inspect-machine` on the provisioned machine. What they find stands in the manifest, not in the sources"),
     "complete execution documents": Route("awaits real evidence", "C", (
         "file identities", "real prompt lengths", "machine and software environment", "safeguard sources", "operation limits", "metadata bound (G6)",
         "standard storage boundary", "approval of the criteria"), "`prepare` writes them into one manifest; it is complete when nothing is unresolved"),
@@ -130,6 +141,8 @@ CIRCLES = {
     "an observation of the environment needed an authorization whose text is that observation": "`prepare` inspects without an authority and grants none; the "
     "execution observes everything again",
     "the incident record waited for the authorization that it is a condition of": "before the first launch it is empty; afterwards every run derives it first",
+    "what a rented machine shows had to be committed, and the commit had to exist before the machine": "observations stand in the manifest and in the "
+    "evidence of the allocation (TV-1-P5); only the mapping of the provider is committed, and any Pod can establish it",
     "the accounting id is part of the sources that the commit identifies": "the history is created first, then named, then committed; it contains no commit",
     "figures that only the smoke can measure": "limits and bounds stand in for them; no result of the smoke is a condition of the smoke"}
 
@@ -185,7 +198,7 @@ def resolution_order(needs=NEEDS) -> list[str]:
 
 def researcher_checklist() -> list[dict[str, Any]]:
     """Every item for researcher-controlled execution, by step and then in an order in which it can be closed."""
-    if set(RESEARCHER_ROUTES) != {n.item for n in NEEDS} | {ACCOUNTING}:
+    if set(RESEARCHER_ROUTES) != {n.item for n in NEEDS} | {ACCOUNTING, PUBLISHED, BINDING}:
         raise SchemaError("an open item has no classification for researcher-controlled execution")
     order = resolution_order(tuple(Need(k, r.needs, "offline", r.how, "") for k, r in RESEARCHER_ROUTES.items()))
     rows = [{"item": k, **RESEARCHER_ROUTES[k]._asdict(), "needs": list(RESEARCHER_ROUTES[k].needs)} for k in order]
@@ -215,7 +228,7 @@ def tv1_proposal(m: FixtureManifest, plan: TechnicalPlan, supplement: LongDecode
     metadata, time = smoke_metadata(plan, policy), time_scenarios(ops, policy)
     unknown = [q for q, kind, _ in QUANTITIES if kind.startswith("measured")]
     return {
-        "banner": BANNER, "document": "tv1-readiness-proposal/3", "status": STATUS, "admitted": False, "executable": False,
+        "banner": BANNER, "document": "tv1-readiness-proposal/4", "status": STATUS, "admitted": False, "executable": False,
         "permits": [], "phase": SMOKE, "phases": PHASES,
         "identities": {"plan_sha256": plan.plan_sha256, "fixture_sha256": m.manifest_sha256, "numerical_policy_sha256": N.LIMITS.sha256,
                        "reference_policy_sha256": plan.checkpoint_policy_sha256, "procedure_sha256": PROCEDURE_SHA256,
@@ -236,13 +249,21 @@ def tv1_proposal(m: FixtureManifest, plan: TechnicalPlan, supplement: LongDecode
             "campaign_units": view["campaign"]["units"], "smoke_limit": policy.phase.model_dump(mode="json", exclude={"case_ids"}),
             "metadata": {k: v for k, v in metadata.items() if k != "rows"}},
         "resources": {
-            "policy": policy.model_dump(mode="json"), "status": "approved limits (TV-1-P2 D1-C, D2-C); they admit nothing", "observed_later": list(OBSERVED_LATER),
+            "policy": policy.model_dump(mode="json"), "status": "approved limits (TV-1-P2 D1-C, D2-C; TV-1-P5 SD9, SD12, FO3); they admit nothing", "observed_later": list(OBSERVED_LATER),
             "time": time, "price": price_scenarios(ops, policy), "price_ceiling": "USD 8.00 per hour is a ceiling, no observed price; USD 10.00 for the "
             "phase is no permission to spend", "largest_operations": sorted(({"case_id": o.case_id, "seconds": o.seconds_conservative,
                 "metadata_bytes": o.need.total, "storage_bytes": o.storage_bytes} for o in ops), key=lambda x: -x["metadata_bytes"])[:4],
             "sessions": "each session reserves its own seconds before it loads; time that the allocation cost before it is charged with it. All of it comes "
                         "from the primary limits of the campaign and of TV-1; a restart renews nothing",
             "protected": "time to shut down, the administrative share, and inside each reservation the bytes that record its own end and its repair",
+            "partition_minor_units": {"execution": (configuration.allocation.primary.money_minor_units or 0) - shared_allowance(policy),
+                                      "shared infrastructure": shared_allowance(policy), "retries": configuration.allocation.retry_reserve.money_minor_units},
+            "storage_kinds": {
+                "dense activation capture": f"{positions * POSITION_BYTES} bytes at most in TV-1, raw size of the planned positions",
+                "temporary processing": f"{notes['storage']['temporary_peak_bytes']} bytes at the peak, beside the free space that is asked for",
+                "provisioned storage": "the volume of the quotation, paid by the hour from its creation to its release, full or empty",
+                "retained scientific activations": "undecided; nothing of TV-1 enters a scientific population, and no cost is derived from the capture volume",
+                "metadata and evidence": f"{metadata['metadata_bytes']} bytes at most in TV-1, beside the activations"},
             "termination": "the guard cannot interrupt a running kernel; an external shutdown that does not depend on this process is required"},
         "retention": {"original activations and evidence": "A, kept; nothing is deleted automatically", "diagnostics": "B",
                       "reference states": "C, releasable only after the obligations closed and the owner accepted the verdict",
@@ -284,6 +305,12 @@ def _resources_text(p: dict[str, Any]) -> list[str]:
         f"left, {t['left_after_protection_seconds']} s of them after the time to shut down. Largest reference operation: "
         f"{t['largest_reference_operation_seconds']} s. At the ceiling price: {money['conservative']} + {money['sessions']} + {money['protected']} cents, "
         f"before any charge of a provider beside the hours. Basis: {t['basis']}. {r['price_ceiling']}.", "",
+        f"Supervised shutdown: {t['combined_seconds']} s of conservative work + {t['publication_seconds']} s to publish + {t['protected_seconds']} s planned for the "
+        f"shutdown = {t['planned_seconds']} of {t['primary_limit_seconds']} s; {t['preparation_margin_seconds']} s remain for the preparation on the machine. The "
+        f"scheduled stop of an unused allocation is at most {t['latest_stop_seconds']} s after its start. This is a calculation, neither a measurement nor a "
+        "guarantee: nobody guarantees how long a stop takes.", "",
+        f"Money of the campaign in cents: {', '.join(f'{k} {v}' for k, v in r['partition_minor_units'].items())}.", "",
+        "| Storage | What is known |", "|---|---|", *(f"| {k} | {v} |" for k, v in r["storage_kinds"].items()), "",
         "| Invented tariff | Reserved, cents | Fits | Why not |", "|---|---|---|---|",
         *(f"| {q['scenario']} | {q['reserved_minor_units']} | {q['fits']} | {'; '.join(q['why_not']) or '-'} |" for q in r["price"]), "",
         "### Metadata and storage", "", "| Quantity | Needed at the bound | Limit |", "|---|---|---|",

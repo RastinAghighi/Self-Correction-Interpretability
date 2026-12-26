@@ -104,8 +104,26 @@ def native_signature(text: str, a: np.ndarray, b: np.ndarray, k: int) -> np.ndar
     return h.min(axis=1).astype(np.uint32)
 
 
-def native_candidates(sig: np.ndarray, cfg: NativeMinHashCfg) -> list[tuple[int, int, float]]:
-    """LSH over precomputed signatures (row i = item i, 0-based); keeps pairs whose estimated Jaccard passes."""
+def _note_cap(stats: Optional[dict], members: Iterable[int], cap: int) -> None:
+    """GD-I1: a collision group above the cap is searched only in part. The omission is counted, never silent."""
+    if stats is None:
+        return
+    members = [int(m) for m in members]
+    size = len(members)
+    affected = stats.setdefault("members_of_capped_groups", [])
+    stats["cap"] = cap
+    stats["largest_group"] = max(stats.get("largest_group", 0), size)
+    stats.setdefault("capped_groups", 0)
+    stats.setdefault("group_pairs_not_compared", 0)      # per collision group; one pair can be missed in several groups
+    if size > cap:
+        stats["capped_groups"] += 1
+        stats["members_of_capped_groups"] = sorted(set(affected) | set(members))
+        stats["group_pairs_not_compared"] += size * (size - 1) // 2 - cap * (cap - 1) // 2
+
+
+def native_candidates(sig: np.ndarray, cfg: NativeMinHashCfg, stats: Optional[dict] = None) -> list[tuple[int, int, float]]:
+    """LSH over precomputed signatures (row i = item i, 0-based); keeps pairs whose estimated Jaccard passes.
+    ``stats`` receives what the ``max_bucket`` cap left out."""
     n = sig.shape[0]
     rows = cfg.num_perm // cfg.bands
     edges: dict[tuple[int, int], float] = {}
@@ -120,6 +138,7 @@ def native_candidates(sig: np.ndarray, cfg: NativeMinHashCfg) -> list[tuple[int,
         for s, e in zip(np.concatenate([[0], bounds]), np.concatenate([bounds, [n]])):
             if e - s < 2:
                 continue
+            _note_cap(stats, order[s:e], cfg.max_bucket)
             members = order[s:min(e, s + cfg.max_bucket)]
             # all pairs inside the bucket (capped): comparing only to the first member would let one dissimilar
             # first member hide duplicates among the others
@@ -131,14 +150,14 @@ def native_candidates(sig: np.ndarray, cfg: NativeMinHashCfg) -> list[tuple[int,
     return [(i, j, s) for (i, j), s in sorted(edges.items())]
 
 
-def native_pairs(texts: list[str], cfg: NativeMinHashCfg) -> list[tuple[int, int, float]]:
+def native_pairs(texts: list[str], cfg: NativeMinHashCfg, stats: Optional[dict] = None) -> list[tuple[int, int, float]]:
     """Texts must already be normalized the way the engine normalizes them (``engine.normalize``)."""
     """Convenience for evaluation: signatures + LSH for an in-memory list (0-based indices)."""
     if not texts:
         return []
     a, b = native_params(cfg)
     sig = np.stack([native_signature(t, a, b, cfg.shingle_chars) for t in texts])
-    return native_candidates(sig, cfg)
+    return native_candidates(sig, cfg, stats)
 
 
 # -- DataTrove ----------------------------------------------------------------------------------------------------
@@ -175,11 +194,12 @@ def _datatrove_objects(cfg: DataTroveMinHashCfg):
 
 
 def datatrove_candidates(texts: Iterable[str], cfg: DataTroveMinHashCfg, workdir: Path,
-                         n_expected: Optional[int] = None, max_group: int = 200) -> list[tuple[int, int, float]]:
+                         n_expected: Optional[int] = None, max_group: int = 200,
+                         stats: Optional[dict] = None) -> list[tuple[int, int, float]]:
     """Run DataTrove MinHash stages 1-2 over ``texts`` (item i = i-th text, 0-based) in ``workdir``.
 
     Resumable: each stage writes into ``*.partial`` and is renamed with a completion marker, so an interrupted
-    stage is redone from scratch and a completed one is reused.
+    stage is redone from scratch and a completed one is reused. ``stats`` receives what the ``max_group`` cap left out.
     """
     from datatrove.data import Document
     from datatrove.pipeline.dedup.minhash import MinhashDedupBuckets, MinhashDedupSignature
@@ -220,6 +240,10 @@ def datatrove_candidates(texts: Iterable[str], cfg: DataTroveMinHashCfg, workdir
         tmp.rename(buckets)
         done["buckets"] = True
         marker.write_text(json.dumps(done), encoding="utf-8")
+    if stats is not None:                              # a text too short for one n-gram has no signature and meets nobody here (GD-I1.1)
+        width = np.dtype([("hashes", mc.hash_config.np_dtype, (mc.hashes_per_bucket,)), ("item", "<u4")])
+        signed = {int(x) for p in sorted((sigs / "bucket_000").glob("*.minhash.sig")) for x in np.frombuffer(p.read_bytes(), dtype=width)["item"]}
+        stats["members_without_signature"] = sorted(set(range(done["documents"])) - signed)
     # Each .dups file lists *consecutive* equal signatures of one bucket (a chain a-b, b-c). All members of a chain
     # share that bucket signature, so the chain is expanded to every pair (capped at max_group members), and the
     # score is the fraction of buckets in which a pair collides.
@@ -242,6 +266,7 @@ def datatrove_candidates(texts: Iterable[str], cfg: DataTroveMinHashCfg, workdir
         for x in list(parent):
             groups.setdefault(find(x), []).append(x)
         for members in groups.values():
+            _note_cap(stats, members, max_group)
             members = sorted(members)[:max_group]
             for x in range(len(members)):
                 for y in range(x + 1, len(members)):

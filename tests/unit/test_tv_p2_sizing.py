@@ -70,7 +70,7 @@ def test_the_policy_holds_the_approved_figures_beside_an_unchanged_campaign(worl
     assert p.primary.metadata_bytes + p.retry_reserve.metadata_bytes == GIB
     a, b = p.primary.amounts, p.retry_reserve.amounts
     assert (a.questions, a.generation_attempts, a.generated_tokens, a.gpu_seconds, a.money_minor_units, a.storage_bytes, a.external_calls) == (
-        4, 22, 580, 1800, 700, 6 * GIB, 0)
+        4, 22, 580, 2700, 700, 6 * GIB, 0)
     assert (b.questions, b.generation_attempts, b.generated_tokens, b.gpu_seconds, b.money_minor_units, b.storage_bytes, b.external_calls) == (
         0, 22, 580, 900, 300, 2 * GIB, 0)
     assert tuple(p.primary.references) == tuple(p.retry_reserve.references) == (128, 21_276)
@@ -80,7 +80,8 @@ def test_the_policy_holds_the_approved_figures_beside_an_unchanged_campaign(worl
         300, 10, 4, 128, 800, 524_288, 268_435_456, 536_870_912, GIB)
     assert (y.host_memory_bytes, y.device_memory_bytes, x.host_free_before_loading_bytes, x.device_free_before_loading_bytes,
             x.workspace_free_before_execution_bytes, x.preferred_host_memory_bytes) == tuple(n * GIB for n in (32, 32, 48, 64, 16, 64))
-    assert (x.poll_seconds, x.shutdown_margin_seconds, len(p.case_ids)) == (5, 120, 33)
+    assert (x.poll_seconds, x.shutdown_margin_seconds, p.protected_seconds, len(p.case_ids)) == (5, 120, 300, 33)
+    assert policy.infrastructure.money_minor_units == 1_000 and policy.version == "tv-campaign-resources/2"          # TV-1-P5, FO3
 
 
 def test_a_policy_that_leaves_its_campaign_is_refused(world):
@@ -127,8 +128,9 @@ def test_the_times_of_the_smoke_from_the_rate_floors(world):
     assert {k: tuple(v.values()) for k, v in t["groups"].items()} == {
         "natural": (4, 79, 79), "cache_free": (4, 109, 202), "control": (18, 327, 327), "hidden_states": (4, 48, 48)}
     assert (t["operations"], t["regular_seconds"], t["conservative_seconds"], t["largest_reference_operation_seconds"]) == (30, 563, 656, 61)
-    assert (t["session_seconds"], t["combined_seconds"], t["left_seconds"], t["left_after_protection_seconds"]) == (900, 1556, 244, 124)
-    assert t["money_minor_units"] == {"regular": 141, "conservative": 161, "sessions": 201, "protected": 27}
+    assert (t["session_seconds"], t["combined_seconds"], t["left_seconds"], t["left_after_protection_seconds"]) == (900, 1556, 1144, 844)
+    assert (t["publication_seconds"], t["planned_seconds"], t["preparation_margin_seconds"], t["latest_stop_seconds"]) == (120, 1976, 724, 2400)
+    assert t["money_minor_units"] == {"regular": 141, "conservative": 161, "sessions": 201, "protected": 67}
     # one operation by hand: 169 prompt tokens and 32 steps
     assert policy.profile.limits.seconds(steps=32, tokens=169) == 10 + 8 + 2
 

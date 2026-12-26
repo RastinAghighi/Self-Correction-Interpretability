@@ -37,9 +37,12 @@ def command(inputs):
 
 
 def world(root: Path, machine: Mapping[str, Any] = {}, *, base: Optional[SyntheticCampaign] = None, rate: int = 800,
-          primary: Optional[Mapping[str, int]] = None, **kw: Any) -> ResearcherWorld:
+          primary: Optional[Mapping[str, int]] = None, supervised: bool = False, **kw: Any) -> ResearcherWorld:
     """A miniature with the rate, the session and, in ``primary``, the limits of the approved smoke: 300 s are 67 cents, and 27
-    are kept for the shutdown."""
+    are kept for the shutdown. ``supervised``: with what TV-1-P5 keeps for a supervised shutdown and for shared infrastructure."""
+    if supervised:
+        kw = {"protected": 300, "shared": 1000, **kw}
+        primary = {"money_minor_units": 700, "gpu_seconds": 2700} if primary is None else primary
     out = ResearcherWorld(base or SyntheticCampaign(unused(root, "base"), dtype="float32"), root, rate=rate,
                           **({} if primary is None else {"primary": dict(primary)}), **kw)
     if machine:
@@ -49,7 +52,12 @@ def world(root: Path, machine: Mapping[str, Any] = {}, *, base: Optional[Synthet
 
 def main(argv: Sequence[str]) -> int:
     root, machine = Path(argv[0]), json.loads(argv[1])
-    w = world(root, machine, primary=machine.pop("primary", None), eager=machine.pop("eager", True))
+    rented = machine.pop("rented", None)               # TV-1-P4: the reviewed adapter over the simulated answers of a provider
+    w = world(root, machine, primary=machine.pop("primary", None), eager=machine.pop("eager", True), supervised=machine.pop("supervised", False))
+    if rented is not None:
+        from .tv_runpod_world import rent, supervise
+
+        (supervise if rented.pop("supervised", False) else rent)(w, **rented)
     load = "a model is loaded"
     from ..validation.technical.runner import TechnicalRunner
     real = TechnicalRunner._load

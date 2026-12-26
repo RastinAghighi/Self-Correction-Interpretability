@@ -227,15 +227,18 @@ def test_no_bypass_argument_exists():
 
 
 def _cuda(**over):
-    p = SimpleNamespace(name="NVIDIA H200", total_memory=141 << 30)
-    v = dict(is_available=lambda: True, device_count=lambda: 1, get_device_properties=lambda i: p, is_bf16_supported=lambda: True)
-    return SimpleNamespace(cuda=SimpleNamespace(**{**v, **over}), version=SimpleNamespace(cuda="12.8"),
-                           _C=SimpleNamespace(_cuda_getDriverVersion=lambda: 57000))
+    p = SimpleNamespace(name="NVIDIA H200", total_memory=141 << 30, major=9, minor=0)
+    v = dict(is_available=lambda: True, device_count=lambda: 1, get_device_properties=lambda i: p, is_bf16_supported=lambda including_emulation: not including_emulation)
+    return SimpleNamespace(cuda=SimpleNamespace(**{**v, **over}), version=SimpleNamespace(cuda="12.8"))      # no private part of torch (TV-1-P5, MA19)
 
 
 def test_accelerator_facts_come_from_the_device_and_have_no_fallback():
-    assert F.accelerator_facts(_cuda()) == ("NVIDIA H200", 141 << 30, "cuda 12.8; driver 57000")
-    for over in (dict(is_available=lambda: False), dict(device_count=lambda: 2), dict(is_bf16_supported=lambda: False)):
+    levels = dict(build=lambda: "570.1", level=lambda: "12.9")
+    assert F.accelerator_facts(_cuda(), **levels) == ("NVIDIA H200", 141 << 30, "570.1", {
+        "driver_cuda": "12.9", "cuda_runtime": "12.8", "bf16": "native", "compute_capability": "9.0"})
+    unknown = F.accelerator_facts(_cuda(), build=lambda: F.UNAVAILABLE, level=lambda: F.UNAVAILABLE)
+    assert (unknown.driver, unknown.details["driver_cuda"]) == ("unavailable",) * 2              # never derived from the runtime of torch
+    for over in (dict(is_available=lambda: False), dict(device_count=lambda: 2), dict(is_bf16_supported=lambda including_emulation: including_emulation)):
         with pytest.raises(SafetyGateError):
             F.accelerator_facts(_cuda(**over))
 

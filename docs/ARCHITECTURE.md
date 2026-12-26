@@ -260,6 +260,29 @@ Details: `docs/M2_MASTER_DISCOVERY_POOL_AND_DEDUP_REPORT.md`.
 * **Production**: the mandatory production deduplication readiness checkpoint (D-185) gates full-scale dedup
   (`global_dedup_execution` requirement `production_readiness_checkpoint`); it does not reorder M3-M8.
 
+### Bounded profiling and evaluation (GD-I1)
+
+Measures a small population with the same identity, relationship and grouping code as the engine. Synthetic fixtures only.
+
+```
+prepared fixtures ─► inputs ─► population (every reason, D-177 context) ─► design (nested samples) ─► embeddings
+   ─► retrieval (grid of 24, three directions) ─► candidates (one obligation per pair) ─► verification (cache, escalation)
+   ─► grouping (master_pool.build_master_pool) ─► report ─► state.json: complete
+```
+
+* **Stages** (`dedup/profile.py`): each writes files with checksums under a key made of its parameters and all earlier keys. A missing, changed
+  or damaged file, or a changed key, computes that stage and all later ones again. Verdicts are committed in batches and reused after a kill.
+* **Omissions block.** A search cut off by top-k or by the group cap of either MinHash search, or a question too long to embed, blocks the affected questions and
+  their leakage groups; an unsearched protected question blocks all discovery questions. `pool.json` names channel, reason and records (`incomplete_search`).
+* **Identities.** The key of a stage has what decides its result: for the comparison of references the outcomes of the script, or the version, limits and extraction of
+  Math-Verify. A component that cannot say it is never answered from a stored result (GD-I1.1).
+* **Prompt budget.** 4,096 tokens for the complete rendered input of the pinned tokenizer (D3). It excludes from generation only; without that tokenizer compliance is unverified.
+* **Evaluation** (`dedup/challenge.py`): development and acceptance families are separate, and the first acceptance run fixes the evaluated identity.
+* **Boundary**: `ProfileRun._guard` accepts only fixtures in the test namespace with test-only backends. Real records reach
+  `require_dedup_operation("bounded_dedup_validation")`, which refuses. The draft `configs/dedup/profile_v0.yaml` can only be printed.
+
+Details: `docs/GD_I1_BOUNDED_PROFILING_AND_EVALUATION_REPORT.md`, corrected by `docs/GD_I1_1_RETRIEVAL_AND_CHECKPOINT_CORRECTIONS_REPORT.md`.
+
 ## Architecture states (M1)
 
 ### Legacy architecture (operational for development and regression only)
@@ -710,10 +733,39 @@ amends the earlier requirement of an enrolled owner and a signature for every re
   nothing, and a need that cannot be met refuses the request before a session is paid for.
 - *Cost before decision (TV-1-P3.1).* A request with `--execute` first writes what the provider reports into `consumption/` of the workspace; the campaign
   ledger counts it like every other report, the higher of report and charges for each machine. A commitment carries the figure that its settlement could uncover.
+- *One provider, read only (TV-1-P4).* `provider.RunpodMonitor` turns answers about one manually rented Pod into the existing `Readings`. It has no method
+  that changes anything. Where the facts stand in a real answer is the reviewed file `configs/validation/tv_provider_binding.yaml`; it is `null`, so no
+  real Pod is asked. Replacing the provider means another monitor with the same methods, admitted in `monitor.missing_safeguards`.
+- *Calculated beside observed (TV-1-P4).* With the complete quotation of one allocation (`AllocationQuote`) a researcher's launch may run without a live
+  bill and without a notice feed; then nothing is retried automatically (`ProviderAccounting`). `authorization/liabilities.py` derives from the records
+  what unseen machines, stopped disks and the volume cost. What is billed together is compared together, and the higher figure counts.
+- *One look, one answer (TV-1-P4.1, TV-1-P5).* `RunpodMonitor.look` asks for the Pod once. Identity, figures and everything against work come from that one answer, and
+  nothing of it is dropped. A status 429 or a used-up limit on requests blocks, and nothing is asked again before the stated pause has passed. Every look before the loading applies all conditions, so a later sound look cannot replace an unsafe one.
+- *Exposure (TV-1-P4.1).* If the process died now, the machine would run until its scheduled shutdown plus the guaranteed delay. That has to fit into every remaining
+  limit on time and money at admission, before the loading and at every poll. It is a condition (`campaign_ledger._exposure_problems`) and never a charge.
+- *Supervised shutdown (TV-1-P5).* For TV-1 a quotation of the third form (`SupervisedQuote`) puts a planning allowance of 300 s in the place of the guaranteed delay. It
+  counts in the exposure and bounds nothing: `machine_terms` gives such a machine no end, so only evidence of its end stops its cost. A guaranteed delay keeps its form
+  and its 120 s. `SupervisedPolicy` succeeds the first resource policy, which stays readable; a campaign never changes from one to the other.
+- *Shared infrastructure (TV-1-P5).* A volume says who uses it. A shared one is charged to an allowance inside the primary money of the campaign, once for its whole life;
+  the volume of one phase and the disk of a stopped Pod stay with the phase (`campaign_ledger.infrastructure`).
+- *Documented, reviewed, observed (TV-1-P5).* The mapping from the documentation is a description that only `inspect-provider` uses. The reviewed binding decides executions
+  and is `null`. What a machine or an allocation shows (`ProvisioningEvidence`, software, filesystems) stands in the manifest and never in the sources.
+- *Published files (TV-1-P5).* `artifacts.py` compares seven local files with what the publisher states. A file without a published digest is unresolved; a first
+  observation never becomes the expectation.
+- *A price that was seen stays (TV-1-P5.1).* A valid hourly price that the provider states for an allocation is written with its use before anything is refused, and that
+  allocation is charged at the highest price seen for it, for its whole life. `expenditure` shows ceiling, observed price and counted price apart. A bill is compared with
+  the calculated cost, never added. A price without a known beginning is kept for the Pod and charges nothing by itself.
+- *Look again before the weights (TV-1-P5.1).* The check of the files takes minutes. `load_verified_model` therefore asks the runner for a new look, with every condition of the
+  admission, directly before the weights are read (`TechnicalRunner.before_weights`). A real execution without that supervisor is refused. The loading itself is not interrupted.
+- *Record, then judge (TV-1-P4.1).* `workflow.reconcile` writes valid consumption before it judges any statement. A higher bill or a sight of the running
+  machine opens a final account again.
+- *Storage and environment (TV-1-P4).* `storage_check.py` runs the production primitives on a filesystem, before every launch too. `environment.py`
+  compares the machine with `tv_environment_v2.yaml`; an observation that is not available refuses.
 - *No limits by launch.* A signature could cover other figures. A launch is refused unless configuration and resource policy are the approved ones.
 - *No way to science.* Researcher records are refused for scientific plans, and the gates `multi_metric_*` stay closed to them.
 
-Use: `docs/TV_RESEARCHER_QUICK_START.md`. Details: `docs/TV_1_P3_RESEARCHER_CONTROLLED_EXECUTION_REPORT.md`.
+Use: `docs/TV_RESEARCHER_QUICK_START.md`. Details: `docs/TV_1_P3_RESEARCHER_CONTROLLED_EXECUTION_REPORT.md`,
+`docs/TV_1_P5_SUPERVISED_EXECUTION_AND_READINESS_REPORT.md`.
 
 ### Transitional architecture (M1-M8)
 

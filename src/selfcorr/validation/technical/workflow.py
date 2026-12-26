@@ -30,6 +30,7 @@ from typing import Annotated, Any, Callable, Literal, Mapping, Optional, Sequenc
 from pydantic import Field, model_validator
 
 from ...authorization import researcher as W
+from ...authorization.liabilities import UNCONFIRMED, Liabilities, whole_seconds
 from ...authorization.trust import TrustRefused
 from ...contracts.base import ContractModel
 from ...contracts.common import PosStrictInt, RecordProvenance, Sha256Hex
@@ -39,18 +40,24 @@ from ...errors import SafetyGateError, SchemaError, SelfCorrError
 from ...storage.ids import content_digest
 from . import BANNER
 from . import numerics as N
+from .artifacts import ArtifactManifest, load_artifacts
 from . import qualification as Q
 from .assignments import TechnicalAssignments
 from .calibration import EquivalenceCalibration
 from .campaign import CampaignConfiguration, approved_campaign
 from .campaign_ledger import CampaignLedger
 from .execution import EnvironmentIdentity, FileInventory, PretrainedExecutionPlan, SyntheticExecutionPlan
+from .environment import EnvironmentSpec, environment_problems, load_environment
 from .fixture import FixtureManifest
 from .inspection import SMOKE, smoke_documents
 from .monitor import HostMonitor, Observation, Readings, missing_safeguards, observe as look
 from .plan import PlannedCase, TechnicalPlan
 from .preflight import DeviceFacts, Inspection, implementation_commit, inspect_environment
-from .resources import PriceQuote, ResourcePolicy, approved_resources, loading_problems, quote_problems
+from .resources import (AllocationQuote, PriceQuote, ResourcePolicy, SupervisedPolicy, SupervisedQuote, accounting_of, allocation_problems,
+                        approved_resources, exposure_of, exposure_problems, loading_problems, longest_guarantee, machine_terms, observed_rate, quote_problems,
+                        shared_allowance, shutdown_problems, terms_of, volume_terms)
+from .provider import ProviderUnavailable, ProvisioningEvidence, RunpodMonitor, WrongAnswer, load_binding
+from .storage_check import check_storage, filesystem_identity
 from .supplement import LongDecodeSupplement
 from .work import PlannedWork
 
@@ -96,6 +103,9 @@ class PhaseInputs:
     model_dir: Optional[Path] = None
     tokenizer_dir: Optional[Path] = None
     quote: Optional[PriceQuote] = None
+    artifacts: Optional[ArtifactManifest] = None       # the published files of the model; a real phase always has them
+    provisioned: Optional[ProvisioningEvidence] = None      # what a person saw about this allocation
+    environment: Optional[EnvironmentSpec] = None      # what the software and the accelerator have to be; a real phase always has one
     standard_storage_boundary: Optional[str] = None    # a decision of the researcher, stated and never assumed
     device: Optional[Callable[[], DeviceFacts]] = None  # asks an already provisioned machine; passed on purpose
     clock: Optional[Callable[[], datetime]] = None
@@ -110,8 +120,10 @@ class PhaseInputs:
 
 def tv1_inputs(*, workspace: Optional[Path] = None, output: Optional[Path] = None, model_dir: Optional[Path] = None,
                tokenizer_dir: Optional[Path] = None, quote: Optional[PriceQuote] = None, standard_storage_boundary: Optional[str] = None,
-               device: Optional[Callable[[], DeviceFacts]] = None) -> PhaseInputs:
-    """The real TV-1 from the frozen files of this repository. It takes no other plan, limit, monitor or clock."""
+               device: Optional[Callable[[], DeviceFacts]] = None, pod: Optional[str] = None,
+               provisioned: Optional[ProvisioningEvidence] = None) -> PhaseInputs:
+    """The real TV-1 from the frozen files of this repository. It takes no other plan, limit, monitor or clock. ``pod`` names the
+    rented Pod on which this process runs; it is asked only through the reviewed binding."""
     from ...activations.store.sink import CaptureStorageConfig
     from ...config.registry import Registry
     from .fixture import load_manifest
@@ -119,6 +131,11 @@ def tv1_inputs(*, workspace: Optional[Path] = None, output: Optional[Path] = Non
     from .reference import HYBRID
     from .supplement import load_supplement
 
+    home = output if output is not None and output.is_dir() else Path(".")
+    binding = None if pod is None else load_binding()
+    if pod is not None and binding is None:
+        raise SafetyGateError("no reviewed binding says how the provider's answers are read (configs/validation/tv_provider_binding.yaml); "
+                              "the Pod is not asked")
     m = load_manifest()
     plan, s = technical_plan(m, reference_policy=HYBRID), load_supplement(m)
     configuration, calibration = approved_campaign(m, plan, s)
@@ -130,7 +147,8 @@ def tv1_inputs(*, workspace: Optional[Path] = None, output: Optional[Path] = Non
         work=PlannedWork(plan, s, calibration, checkpoint_seed=m.checkpoint_seed), configuration=configuration,
         policy=approved_resources(m, plan, configuration), documents=documents, storage_config=CaptureStorageConfig.provisional_offline(),
         architecture=model.architecture.model_dump(mode="json"), model_config=model,                  # type: ignore[union-attr]
-        monitor=HostMonitor(output if output is not None and output.is_dir() else Path(".")),
+        monitor=HostMonitor(home) if binding is None else RunpodMonitor(home, binding, str(pod), provisioned=provisioned),
+        environment=load_environment(), artifacts=load_artifacts(), provisioned=provisioned,
         planned_prompt_tokens={c.case_id.removeprefix("natural-"): c.natural_prompt_tokens for c in plan.cases
                                if c.phase == SMOKE and c.group == "natural"},
         workspace=workspace, output=output, model_dir=model_dir, tokenizer_dir=tokenizer_dir, quote=quote,
@@ -140,12 +158,17 @@ def tv1_inputs(*, workspace: Optional[Path] = None, output: Optional[Path] = Non
 # -- the manifest ---------------------------------------------------------------------------------------------------------------
 
 
+NEW_IN_3 = ("artifact_manifest_sha256", "provisioning", "storage")
+
+
 class RunManifest(ContractModel):
     """One frozen, reproducible execution of one phase. It is *planned* and, where files or a machine were looked at,
     *observed*. It is verified only when :func:`run` finds the same again, authorized only by a recorded launch, and
     nothing in it is an empirical result."""
 
-    version: Literal["tv-run-manifest/1"] = "tv-run-manifest/1"
+    # 2 (TV-1-P4): the accounting of a rented machine and the environment. 3 (TV-1-P5): the published files, the evidence of the allocation
+    # and the filesystems. The second one can still be read, with the digest that it had; nothing is prepared, started or continued with it
+    version: Literal["tv-run-manifest/2", "tv-run-manifest/3"] = "tv-run-manifest/3"
     phase: str = Field(min_length=1)
     execution_mode: Literal["researcher_controlled"] = "researcher_controlled"
     synthetic: bool
@@ -162,7 +185,12 @@ class RunManifest(ContractModel):
     resource_policy_sha256: Sha256Hex
     storage_config_sha256: Sha256Hex
     engine: str
-    quote: Optional[PriceQuote]
+    quote: Optional[Annotated[Union[SupervisedQuote, AllocationQuote, PriceQuote], Field(discriminator="version")]]
+    provider_accounting_sha256: Optional[Sha256Hex]    # with the quotation of one allocation; no automatic retry then
+    environment_spec_sha256: Optional[Sha256Hex]
+    artifact_manifest_sha256: Optional[Sha256Hex] = None
+    provisioning: Optional[ProvisioningEvidence] = None
+    storage: Optional[dict[str, dict[str, Optional[str]]]] = None    # place -> the filesystem it was prepared on; none stands for another
     standard_storage_boundary: Optional[Literal["none applies to this phase"]]
     criteria_decision: Optional[str]                   # recorded before the first observation (D-349)
     model_files: Optional[FileInventory]
@@ -176,6 +204,10 @@ class RunManifest(ContractModel):
     def _check(self) -> "RunManifest":
         if not self.documents:
             raise ValueError("a manifest names what it executes")
+        if self.version == "tv-run-manifest/2" and any(getattr(self, k) is not None for k in NEW_IN_3):
+            raise ValueError("a manifest of the second version does not have these fields")
+        if isinstance(self.quote, AllocationQuote) != (self.provider_accounting_sha256 is not None):
+            raise ValueError("the quotation of one allocation and its accounting belong together")
         for k, d in self.documents.items():
             if (type(d) is SyntheticExecutionPlan) != self.synthetic or d.execution_mode != RESEARCHER:
                 raise ValueError(f"{k}: a document of another mode")
@@ -185,7 +217,7 @@ class RunManifest(ContractModel):
 
     @property
     def sha256(self) -> str:
-        return content_digest(self.model_dump(mode="json"))
+        return content_digest(self.model_dump(mode="json", exclude=set(NEW_IN_3) if self.version == "tv-run-manifest/2" else None))
 
     @property
     def unresolved(self) -> list[str]:
@@ -241,7 +273,42 @@ def _inspect(inputs: PhaseInputs) -> Inspection:
     return inspect_environment(
         inputs.manifest, inputs.model_config, architecture=inputs.architecture, precision=first.precision, prompt_ids=[
             c.case_id.removeprefix("natural-") for c in inputs.cases.values() if c.group == "natural"],
-        planned=inputs.planned_prompt_tokens, model_dir=inputs.model_dir, tokenizer_dir=inputs.tokenizer_dir, commit=commit, device=inputs.device)
+        planned=inputs.planned_prompt_tokens, model_dir=inputs.model_dir, tokenizer_dir=inputs.tokenizer_dir, artifacts=inputs.artifacts, commit=commit, device=inputs.device)
+
+
+def _provisioning_problems(inputs: PhaseInputs) -> list[str]:
+    """What a person has to have stated about a rented allocation, and whether it fits quotation and locations (PB11, PB13, MA26). Whether
+    it fits the Pod itself is a question of the monitor, at every look."""
+    q, e = inputs.quote, inputs.provisioned
+    if not isinstance(q, AllocationQuote):
+        return [] if _synthetic(inputs) else ["no quotation of one rented allocation, and so no evidence about it"]
+    if e is None:
+        return ["no evidence of how this allocation was provisioned (on demand, image, volume, mount)"] if (
+            isinstance(q, SupervisedQuote) or not _synthetic(inputs)) else []
+    out = [] if e.simulated == _synthetic(inputs) else ["simulated evidence and a real allocation do not belong together, nor the reverse"]
+    if q.allocation_id != e.allocation_id:
+        out.append("evidence and quotation are about different allocations")
+    if q.volume is None or q.volume.volume_id != e.volume_id:
+        out.append("evidence and quotation name different volumes")
+    mount = Path(e.mount)
+    if not _synthetic(inputs) and not mount.is_mount():
+        out.append("nothing is mounted where the evidence says that the volume lies")
+    for name, place in (("output", inputs.output), ("workspace", inputs.workspace)):
+        if place is not None and not (place.resolve().is_relative_to(mount.resolve()) and (
+                not place.exists() or place.stat().st_dev == mount.stat().st_dev)):
+            out.append(f"the {name} does not lie on the volume of the evidence")
+    return out
+
+
+def _filesystems(inputs: PhaseInputs) -> Optional[dict[str, dict[str, Optional[str]]]]:
+    """What the workspace and the output lie on now. A check of another filesystem says nothing about these."""
+    out = {}
+    for name, place in (("output", inputs.output), ("workspace", inputs.workspace)):
+        if place is None or not place.is_dir():
+            return None
+        x = filesystem_identity(place)
+        out[name] = {"type": x["type"], "source_sha256": x["source_sha256"]}
+    return out
 
 
 def _build(inputs: PhaseInputs) -> tuple[RunManifest, Inspection, dict[str, str]]:
@@ -262,6 +329,23 @@ def _build(inputs: PhaseInputs) -> tuple[RunManifest, Inspection, dict[str, str]
         missing["price quotation"] = "no quotation in which every charge is known"
     if inputs.standard_storage_boundary is None:
         missing["standard storage boundary"] = f"the researcher has not stated that {NO_BOUNDARY}"
+    if inputs.environment is not None:
+        wrong = environment_problems(inputs.environment, seen.software, seen.facts)
+        if wrong:
+            missing["environment"] = "; ".join(wrong)
+    if not _synthetic(inputs):                         # known to be open before anything is acquired or rented
+        if load_binding() is None:
+            missing["provider binding"] = "nobody has reviewed how the provider answers (configs/validation/tv_provider_binding.yaml)"
+        unknown = [] if inputs.artifacts is None else [str(f.name or f.role) for f in inputs.artifacts.files if not f.expected]
+        if unknown:
+            missing["published digests"] = f"not recorded for {', '.join(unknown)} (configs/validation/tv_model_artifacts_v1.yaml)"
+    places = _filesystems(inputs)
+    if places is None:
+        missing["storage"] = "workspace and output have to exist, because the manifest names the filesystems on which they lie"
+    wrong = _provisioning_problems(inputs)
+    if wrong:
+        missing["provisioning evidence"] = "; ".join(wrong)
+    accounting = accounting_of(inputs.quote)
     documents: dict[str, Any] = {}
     for k, d in inputs.documents.items():
         limit = d.workload.natural_prompt_tokens
@@ -280,6 +364,10 @@ def _build(inputs: PhaseInputs) -> tuple[RunManifest, Inspection, dict[str, str]
         numerical_policy_sha256=N.LIMITS.sha256, reference_policy_sha256=inputs.plan.checkpoint_policy_sha256, procedure_sha256=Q.PROCEDURE_SHA256,
         campaign_configuration_sha256=inputs.configuration.sha256, resource_policy_sha256=inputs.policy.sha256,
         storage_config_sha256=inputs.storage_config.digest(), engine=ENGINE, quote=inputs.quote,
+        provider_accounting_sha256=None if accounting is None else accounting.sha256,
+        environment_spec_sha256=None if inputs.environment is None else inputs.environment.sha256,
+        artifact_manifest_sha256=None if inputs.artifacts is None else inputs.artifacts.sha256, provisioning=inputs.provisioned,
+        storage=places,
         standard_storage_boundary=inputs.standard_storage_boundary, criteria_decision=decision, model_files=seen.model,   # type: ignore[arg-type]
         tokenizer_files=None if seen.tokenizer is None else seen.tokenizer.inventory, software=seen.software,
         prompt_tokens={k: len(v.token_ids) for k, v in seen.prompts.items()} if measured else {}, prompt_ids_sha256=content_digest(
@@ -312,7 +400,8 @@ def _requirements(inputs: PhaseInputs) -> dict[str, Any]:
             "currency": inputs.configuration.allocation.currency, "maximum_price_per_hour_minor_units": x.limits.money_minor_units_per_hour,
             "device_free_before_loading_bytes": x.device_free_before_loading_bytes, "host_free_before_loading_bytes": x.host_free_before_loading_bytes,
             "workspace_free_bytes": x.workspace_free_before_execution_bytes, "session_seconds": x.limits.session_seconds,
-            "shutdown_margin_seconds": x.shutdown_margin_seconds, "poll_seconds": x.poll_seconds}
+            "shutdown_margin_seconds": x.shutdown_margin_seconds, "poll_seconds": x.poll_seconds,
+            "kept_for_the_shutdown_seconds": p.protected_seconds, "shared_infrastructure_minor_units": shared_allowance(inputs.policy)}
 
 
 @dataclass(frozen=True)
@@ -419,28 +508,46 @@ def _ask_and_record(inputs: PhaseInputs, manifest: Optional[RunManifest]) -> tup
     if home is None:
         why = "the provider was not asked, because no accounting history of this campaign could hold its answer; what this machine cost is unresolved"
         return Observation(Readings(*[None] * len(Readings._fields)), None, (why,)), [why]
-    seen = look(inputs.monitor)
-    # a record is for good, so fixed charges count only from the acceptable quotation that was prepared and reviewed
+    seen, at = look(inputs.monitor), inputs.clock() if _synthetic(inputs) and inputs.clock else datetime.now(timezone.utc)
+    # a record is for good, so charges of a quotation count only from the acceptable one that was prepared and reviewed
     agreed = q is not None and manifest is not None and manifest.quote == q and not quote_problems(
         q, inputs.policy.profile.limits, inputs.policy.phase, synthetic=_synthetic(inputs), currency=inputs.configuration.allocation.currency)
-    figures = {k: seen.known(k) for k in ("allocated_seconds", "billed_minor_units")} | {"fixed_minor_units": q.surcharge if agreed else None}  # type: ignore[union-attr]
-    told = f"{figures['allocated_seconds']} s and {figures['billed_minor_units']} minor units on allocation {seen.allocation}"
-    if not seen.allocation:
-        r = seen.readings
-        return seen, [f"{r.allocated_seconds} s and {r.billed_minor_units} minor units of an unidentified machine are charged to nothing"] if (
-            r.allocated_seconds or r.billed_minor_units) else []
-    unsettled = [] if agreed or q is None or q.unknown or not q.surcharge else [
-        f"unresolved consumption: fixed charges of {q.surcharge} minor units of a quotation that is not the prepared one are not written down"]
-    if any(figures.values()):
+    unsettled: list[str] = []
+
+    def write(name: str, told: str, figures: dict[str, Optional[int]], **more: Any) -> None:
         try:
-            W.record_consumption(home, plan_sha256=inputs.configuration.plan_sha256, allocation_id=seen.allocation, figures=figures,
-                                 at=inputs.clock() if _synthetic(inputs) and inputs.clock else datetime.now(timezone.utc),
-                                 campaign_id=inputs.campaign_id, phase=inputs.phase, synthetic=_synthetic(inputs))
+            W.record_consumption(home, plan_sha256=inputs.configuration.plan_sha256, allocation_id=name, figures=figures, at=at,
+                                 campaign_id=inputs.campaign_id, phase=inputs.phase, synthetic=_synthetic(inputs), **more)
         except Exception as exc:  # noqa: BLE001 - whatever prevents it, nothing may start and nobody may overlook it
-            return seen, [f"unresolved consumption: {told} could not be written down ({type(exc).__name__}: {exc})"]
+            unsettled.append(f"unresolved consumption: {told} could not be written down ({type(exc).__name__}: {exc})")
+            return
         why = _workspace(inputs)[1]
         if why:                                        # the damaged original, or a part of a copy: nobody can tell from here
             unsettled.append(f"unresolved consumption: {told} is written down in {home} only, and it counts nowhere until that history is usable: {why}")
+
+    volume = volume_terms(q) if agreed else None
+    if volume is not None:                             # it costs money whichever machine answers, or none (TV-1-P4)
+        write(volume[0], f"the price of {volume[0]}", dict.fromkeys(W.FIGURES), volume=volume[1])
+    ours = not isinstance(q, AllocationQuote) or q.allocation_id == seen.allocation                      # the fixed charges are those of one machine
+    figures = {k: seen.known(k) for k in ("allocated_seconds", "billed_minor_units")} | {"fixed_minor_units": q.surcharge if agreed and ours else None}  # type: ignore[union-attr]
+    told = f"{figures['allocated_seconds']} s and {figures['billed_minor_units']} minor units on allocation {seen.allocation}"
+    if seen.price is not None:                         # what an hour costs is known, and not since when: it counts for every life of this Pod (FO10)
+        write(seen.price[0], f"the price of {seen.price[1]} minor units an hour of {seen.price[0]}", dict.fromkeys(W.FIGURES), price={
+            "scope": seen.price[0], "observed_minor_units_per_hour": seen.price[1]})
+    if not seen.allocation:
+        r = seen.readings
+        # the bill is that of the Pod whose id the answer gave, also where its beginning is missing (FO13)
+        pod, mine = getattr(inputs.monitor, "pod", None), getattr(q, "allocation_id", None) if agreed else None
+        if r.billed_minor_units and pod is not None and mine is not None and str(mine).split("@")[0] == pod:
+            write(str(mine), f"a bill of {r.billed_minor_units} minor units for {pod}", dict.fromkeys(W.FIGURES) | {"billed_minor_units": r.billed_minor_units})
+            return seen, unsettled
+        return seen, unsettled + ([f"{r.allocated_seconds} s and {r.billed_minor_units} minor units of an unidentified machine are charged to nothing"] if (
+            r.allocated_seconds or r.billed_minor_units) else [])
+    if not (agreed and ours) and q is not None and not q.unknown and q.surcharge:
+        unsettled.append(f"unresolved consumption: fixed charges of {q.surcharge} minor units of a quotation that is not the prepared one are not written down")
+    machine = machine_terms(q if agreed else None, inputs.policy.phase, seen)
+    if any(figures.values()) or machine is not None:
+        write(seen.allocation, told, figures, **({} if machine is None else {"machine": machine}))
     return seen, unsettled
 
 
@@ -451,12 +558,19 @@ def admission_problems(inputs: PhaseInputs, manifest: RunManifest, ws: Optional[
     limits, phase = inputs.policy.profile.limits, inputs.policy.phase
     seen = seen or look(inputs.monitor)
     out = [f"unresolved: {x}" for x in manifest.unresolved]
-    out += missing_safeguards(inputs.monitor, synthetic=manifest.synthetic, seen=seen)
+    out += missing_safeguards(inputs.monitor, synthetic=manifest.synthetic, seen=seen, terms=terms_of(inputs.quote))
     out += quote_problems(inputs.quote, limits, phase, synthetic=manifest.synthetic, currency=inputs.configuration.allocation.currency)
+    if isinstance(inputs.quote, SupervisedQuote) and not isinstance(inputs.policy, SupervisedPolicy):
+        out.append("a supervised shutdown needs the limits that were approved for it")
+    out += shutdown_problems(inputs.quote, phase) + allocation_problems(inputs.quote, seen, inputs.monitor.now())
+    out += exposure_problems(inputs.quote, limits, phase, seen)
     out += loading_problems(inputs.policy.profile, seen.readings)
     until = seen.known("seconds_until_shutdown")
     if until is not None and until < limits.session_seconds + inputs.policy.profile.shutdown_margin_seconds:
         out.append(f"{until} s until the external shutdown; a session and the time to publish need more")
+    if isinstance(inputs.quote, AllocationQuote) and until is not None and inputs.quote.valid_until <= inputs.monitor.now() + timedelta(
+            seconds=limits.session_seconds):
+        out.append("the quotation expires before one session can end")
     if inputs.output is None:
         out.append("no output location was named")
     elif inputs.output.resolve().is_relative_to(W.T._source_checkout()):
@@ -484,7 +598,11 @@ def launch_summary(inputs: PhaseInputs, manifest: RunManifest, problems: Sequenc
         f"{r['maximum_price_per_hour_minor_units'] / 100:.2f} {unit} per hour at most",
         f"machine time:    at most {p['gpu_seconds']} s, retries {q['gpu_seconds']} s",
         f"hardware:        {d.environment.device or 'not observed'}, {d.environment.device_memory_bytes or 'unknown'} bytes",
-        f"output:          {inputs.output or 'not named'}", f"accounting:      {manifest.accounting_id or 'not established'}",
+        *(["accounting:      by the calculated price where no bill is available; automatic retries are disabled"] if manifest.provider_accounting_sha256 else []),
+        *([f"shutdown:        scheduled by the provider and SUPERVISED BY YOU; {manifest.quote.shutdown_planning_seconds} s are planned for it and guaranteed "
+           "by nobody. A running or hung kernel is not interrupted. The machine costs money until you have confirmed that it is released"]
+          if isinstance(manifest.quote, SupervisedQuote) else []),
+        f"output:          {inputs.output or 'not named'}", f"history:         {manifest.accounting_id or 'not established'}",
         f"admission:       {'REFUSED' if problems else 'ADMITTED; every operation is admitted again by the ledger'}", *(f"  - {x}" for x in problems)])
 
 
@@ -542,7 +660,9 @@ def _launch(inputs: PhaseInputs, ws: W.ResearcherWorkspace, manifest: RunManifes
         execution_mode=RESEARCHER, policies=d.policies(
             campaign_id=manifest.campaign_id, campaign_configuration_sha256=manifest.campaign_configuration_sha256,
             resource_policy_sha256=manifest.resource_policy_sha256, campaign_phase=manifest.phase, price_quote_sha256=manifest.quote.sha256,  # type: ignore[union-attr]
-            criteria_decision=str(manifest.criteria_decision), manifest_sha256=manifest.sha256))
+            criteria_decision=str(manifest.criteria_decision), manifest_sha256=manifest.sha256, **(
+                {} if manifest.provider_accounting_sha256 is None else {
+                    "provider_accounting_sha256": manifest.provider_accounting_sha256, "automatic_retries": "disabled"})))
     _keep_manifest(ws, manifest)
     return W.record_launch(ws, plan, manifest.sha256)
 
@@ -619,12 +739,22 @@ def run(inputs: PhaseInputs, manifest: Optional[RunManifest], *, execute: bool =
         f"not what was prepared: {x}" for x in _differences(RunManifest.model_validate(manifest.model_dump(mode="json")), current)]
     manifest = manifest or current
     problems = [*changed, *unaccounted, *(f"{k}: {v}" for k, v in missing.items()), *admission_problems(inputs, current, ws, machine)]
+    if execute is True:                                # now and here, so no earlier report can stand for another filesystem (ES12, PI11)
+        for name, place in (("output", inputs.output), ("workspace", None if ws is None else ws.directory)):
+            if place is not None:
+                problems += [f"storage of the {name}: {x}" for x in check_storage(
+                    place, thorough=not _synthetic(inputs), lasting=not _synthetic(inputs)).problems]
     interrupted = [] if ws is None else [x for x in _launches(inputs, ws) if _interrupted(ws, x)]
     if interrupted and not take_over:
         problems.append(f"{interrupted[0].plan.execution_id} has an open session: it is running or was interrupted. State how it is known to have ended")
     open_ = [] if problems or ws is None or interrupted else _open_findings(inputs, ws)
     problems += [f"open incident: {x}" for x in open_]
     say(launch_summary(inputs, manifest, problems))
+    exposed = None if machine is None else exposure_of(inputs.quote, machine)
+    if exposed is not None:
+        rate = None if machine is None else observed_rate(inputs.quote, machine)
+        say(f"exposure:        up to {inputs.policy.profile.limits.money(exposed.seconds, rate)} minor units more if this process dies now: {exposed.seconds} s until the "
+            "external shutdown " + ("is planned to have taken effect" if isinstance(inputs.quote, SupervisedQuote) else "has taken effect") + "; it has to fit into what is left of the limits")
     if execute is not True:
         raise NotRequested("nothing was started: an execution is requested explicitly (--execute)")
     if problems or ws is None:
@@ -863,11 +993,23 @@ def _judged(inputs: PhaseInputs, ws: W.ResearcherWorkspace, r: _Reading) -> dict
         "executions": [{"execution_id": x.plan.execution_id, "manifest_sha256": x.manifest_sha256, "researcher": x.researcher,
                         "launched_at": x.launched_at.isoformat()} for x in r.launches],
         "cases": cases, "contradictions": list(e.problems), "incidents": [s.record() for s in states], "open_incidents": len(open_),
-        "resources": r.ledger.report(), "reasons": [f"{k}: {v}" for k, v in bad.items()], "next_step": step, "permits": [],
+        "resources": r.ledger.report(), "separately": _separately(r.ledger.report(), required, bool(e.problems) or bool(open_)), "reasons": [f"{k}: {v}" for k, v in bad.items()], "next_step": step, "permits": [],
         "decisions": [{"id": d.decision.reconciliation_id, "kind": d.decision.kind, "researcher": d.researcher, "at": d.decision.decided_at.isoformat(),
                        "cryptographically_verified": False} for d in ws.decisions()],
         "qualification": {"label": q.label, "verdict": q.verdict.verdict, "reasons": list(q.verdict.reasons)[:8], "sha256": q.sha256,
                           "meaning": "one phase qualifies nothing by itself"}, "scientific_execution": "NO-GO"}
+
+
+def _separately(report: dict[str, Any], required: dict[str, str], doubted: bool) -> dict[str, str]:
+    """Four questions with an answer of their own each (TV-1-P5, FO17). None of them waits for another."""
+    scopes = report.get("expenditure", {}).get("scopes", {})
+    machines = {k: x for k, x in scopes.items() if not k.startswith("volume:")}
+    return {"execution": "complete" if required and not {"incomplete", "not_run", "blocked"} & set(required.values()) else "incomplete",
+            "evidence": "valid" if not doubted and all(v == "pass" for v in required.values()) else "not established",
+            "compute_release": "no rented machine is recorded" if not machines else "confirmed" if not any(
+                m["not_released"] for m in machines.values()) else "not confirmed: it counts as costing money",
+            "financial_finality": "no rented machine is recorded" if not scopes else "final" if not any(x["lacks"] for x in scopes.values()) else
+            "pending: a later bill can still raise it"}
 
 
 # -- decisions -------------------------------------------------------------------------------------------------------------------------
@@ -898,6 +1040,138 @@ def decide_incident(inputs: PhaseInputs, incident_id: str, route: str, *, explan
         "subject": p["subject"], "from_implementation": p["from_implementation"], "to_implementation": p["to_implementation"]}
     return W.record_decision(ws, kind=p["kind"], operation=p["operation"], explanation=explanation, report_ref=report_ref, supersedes=supersedes,
                              now=_now(inputs, ws), **more)
+
+
+def _volume_of(known: Liabilities, name: str, released_at: Optional[str] = None) -> dict[str, Any]:
+    v = known.volumes[name]
+    return {"since": v.since.isoformat(), "minor_units_per_month": v.per_month, "released_at": released_at or (v.released_at and v.released_at.isoformat()),
+            **({} if v.used_by is None else {"used_by": v.used_by})}
+
+
+def _bound_of(state: Any, now: datetime, known: Liabilities, inputs: PhaseInputs) -> Optional[str]:
+    """Until when a machine that was seen running can run now. Only a delay that was guaranteed before bounds it, with the most that any
+    guarantee may be; a lock, a restart policy, or a shutdown that is gone or has passed takes the earlier bound away."""
+    old = known.machines.get(state.allocation)
+    armed = state.shutdown_at is not None and state.shutdown_at > now and state.statements["unlocked"] and state.statements["never_restarts"]
+    return (state.shutdown_at + timedelta(seconds=longest_guarantee(inputs.policy.phase))).isoformat() if armed and old is not None and old.bounded_until else None
+
+
+def reconcile(inputs: PhaseInputs, name: str, *, report_ref: str, ended_at: Optional[datetime] = None, released_at: Optional[datetime] = None,
+              billed_minor_units: Optional[int] = None, stopped_minor_units_per_hour: Optional[int] = None, final: bool = False) -> dict[str, Any]:
+    """Complete the account of one machine or volume after it was used (PM9): its end, its release and its bill, from the provider where
+    a monitor can ask it and from the researcher where only a person saw it. It starts nothing and permits nothing. A lower bill
+    lowers no charge; an established end replaces the time until which the machine had to be counted as running.
+
+    What was observed and what is stated are kept apart (TV-1-P4.1, R2). A valid bill and the time for which the machine was seen
+    running are written down first, by themselves. Only then the statements about its end, its release and its finality are judged; one
+    that is refused leaves that consumption where it is and becomes no evidence."""
+    ws, monitor = _usable(inputs), inputs.monitor
+    now, plan = monitor.now(), inputs.configuration.plan_sha256
+    known, asked = Liabilities(ws.consumption(plan)), {}
+    pod = known.machines.get(name)
+    if pod is None and name not in known.volumes:
+        raise WorkflowRefused("nothing to reconcile", [f"no record of a machine or volume {name!r}; known: {sorted({*known.machines, *known.volumes})}"])
+    if any(x is not None and (type(x) is not int or x < 0) for x in (billed_minor_units, stopped_minor_units_per_hour)):
+        raise WorkflowRefused("no amount", ["a bill or price is a whole number of minor units"])
+    if pod is None and stopped_minor_units_per_hour is not None:
+        raise WorkflowRefused("no amount", ["a volume has the price of its quotation"])
+    if not report_ref.strip():
+        raise WorkflowRefused("no reference", ["what the account relies on is named"])
+    problems: list[str] = []
+    wrong: list[str] = []
+    bills = [billed_minor_units]
+    state = None
+
+    def ask(what: str, source: Callable[[str], Any]) -> Any:
+        """One that fails takes nothing of the other with it."""
+        try:
+            return source(pod.scope)                                                                 # type: ignore[union-attr]
+        except ProviderUnavailable as exc:
+            asked[what] = str(exc)
+            wrong.extend([str(exc)] if isinstance(exc, WrongAnswer) else [])
+        except Exception as exc:  # noqa: BLE001 - its text can hold what the provider said
+            asked[what] = f"the answer could not be read ({type(exc).__name__})"
+            wrong.append(asked[what])
+
+    def priced(allocation: str) -> dict[str, int]:
+        """The price in this answer if it is about this life, with what the quotation of this machine is known to add to it."""
+        old, told = known.machines.get(allocation), state is not None and state.allocation == allocation and state.hourly_minor_units is not None
+        return {**({"observed_minor_units_per_hour": state.hourly_minor_units} if told else {}), **(
+            {"beside_minor_units_per_hour": old.beside} if old is not None and old.beside else {}), **(
+                {"extra_seconds": old.extra, "quoted_minor_units_per_hour": old.quoted} if old is not None and old.extra else {})}
+
+    if pod is not None and hasattr(monitor, "state"):
+        state = ask("state", monitor.state)
+        bills.append(ask("bill", monitor.bill))
+        if state is not None:
+            asked["running"] = state.statements["running"]
+    same = state is not None and state.allocation == name
+    running = state is not None and not state.stale and state.statements["running"]
+    bill = max((b for b in bills if b is not None), default=None)
+    about = dict(plan_sha256=plan, at=now, campaign_id=inputs.campaign_id, synthetic=_synthetic(inputs), reconciled_with=report_ref)
+
+    def write(told: str, name: str, **figures: Any) -> None:
+        more = {k: figures.pop(k) for k in ("machine", "volume", "final_reference", "price") if k in figures}
+        try:
+            W.record_consumption(ws.directory, allocation_id=name, figures=dict.fromkeys(W.FIGURES) | figures, **about, **more)      # type: ignore[arg-type]
+        except Exception as exc:  # noqa: BLE001 - nobody may overlook that it is missing
+            raise WorkflowRefused("unresolved consumption", [f"{told} could not be written down ({type(exc).__name__}: {exc})"]) from exc
+
+    # first the consumption, whatever becomes of the statements
+    if bill is not None:
+        write(f"a bill of {bill} minor units for {name}", name, billed_minor_units=bill, **({} if pod is not None else {"volume": _volume_of(known, name)}))
+    if running and state.started_at is not None and state.started_at <= now:                         # this life, or another one of the same Pod
+        write(f"that {state.allocation} is running", state.allocation, allocated_seconds=whole_seconds(state.started_at, now), machine={
+            "scope": pod.scope, "started_at": state.started_at.isoformat(), "bounded_until": _bound_of(state, now, known, inputs),   # type: ignore[union-attr]
+            "ended_at": None, "released_at": None, "stopped_minor_units_per_hour": pod.stopped_rate, **priced(state.allocation)})   # type: ignore[union-attr]
+    elif state is not None and state.hourly_minor_units is not None:                                 # a price that is seen only now (TV-1-P5.1)
+        if same and state.hourly_minor_units <= (pod.observed_rate or 0):                              # type: ignore[union-attr]
+            pass                                       # it is written down already
+        elif same:
+            write(f"the price of {name}", name, machine={
+                "scope": pod.scope, "started_at": pod.started_at.isoformat(), "bounded_until": pod.bounded_until and pod.bounded_until.isoformat(),      # type: ignore[union-attr]
+                "ended_at": None, "released_at": None, "stopped_minor_units_per_hour": pod.stopped_rate, **priced(name)})            # type: ignore[union-attr]
+        else:                                          # of an unknown or an unrecorded life: it counts for every one of this Pod
+            write(f"the price of {pod.scope}", pod.scope, price={"scope": pod.scope, "observed_minor_units_per_hour": state.hourly_minor_units})         # type: ignore[union-attr]
+    known = Liabilities(ws.consumption(plan))
+    pod = known.machines.get(name)
+
+    # then what is stated about the machine or the volume
+    if state is not None and state.stale:
+        wrong.append("the answer about its state is stale")
+    elif running and (released_at or final or (ended_at and same)):
+        problems.append("the provider says that this machine is running")
+    elif state is not None and state.ended and same and ended_at is None and not running:
+        ended_at = now                                 # it was seen to have ended; when exactly, nobody knows
+    if final and wrong:                                # silence can be answered by a person; a contradiction is cleared up first
+        problems += [f"nothing is final while the provider contradicts it: {x}" for x in wrong]
+    begun = pod.started_at + timedelta(seconds=max(pod.observed_seconds - 1, 0)) if pod is not None else known.volumes[name].since
+    for what, t in (("end", ended_at), ("release", released_at)):
+        if t is not None and not (t.tzinfo is not None and begun <= t <= now):
+            problems.append(f"its {what} lies before the last observation or in the future")
+    if pod is None and ended_at is not None:
+        problems.append("a volume is released, it does not end")
+    if problems:
+        raise WorkflowRefused("this account is not possible" + ("" if bill is None else "; the bill is recorded and stays charged"), problems)
+    text = {k: None if t is None else t.astimezone(timezone.utc).isoformat() for k, t in (("ended_at", ended_at), ("released_at", released_at))}
+    if pod is not None:
+        more: dict[str, Any] = {"machine": {
+            "scope": pod.scope, "started_at": pod.started_at.isoformat(), "bounded_until": pod.bounded_until and pod.bounded_until.isoformat(), **text,
+            "stopped_minor_units_per_hour": pod.stopped_rate if stopped_minor_units_per_hour is None else stopped_minor_units_per_hour, **priced(name)}}
+    else:
+        more = {"volume": _volume_of(known, name, text["released_at"])}
+    if any(text.values()) or stopped_minor_units_per_hour is not None:
+        write(f"the end or release of {name}", name, **more)
+    if final:                                          # what was found is kept, also where it is not enough
+        lacks = [x for x in Liabilities(ws.consumption(plan)).outstanding(known.scope(name)) if x != UNCONFIRMED]
+        if lacks:
+            raise WorkflowRefused("this account is not complete; what was found is recorded, and it stays outstanding", [f"it lacks {x}" for x in lacks])
+        write(f"that the bill of {name} is final", name, billed_minor_units=bill, **more, final_reference=report_ref)
+    after = Liabilities(ws.consumption(plan))
+    scopes = sorted({m.scope for m in after.machines.values()} | set(after.volumes))
+    return {"document": "tv-reconciliation/1", "banner": BANNER if _synthetic(inputs) else None, "account": known.scope(name), "observed_minor_units": bill,
+            "not_answered": asked, "outstanding": {k: x for k in scopes if (x := after.outstanding(k))}, "permits": [],
+            "note": "nothing was started and no charge was lowered"}
 
 
 def _usable(inputs: PhaseInputs) -> W.ResearcherWorkspace:

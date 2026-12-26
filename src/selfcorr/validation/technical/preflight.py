@@ -16,6 +16,7 @@ import json
 import os
 import platform
 import struct
+import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, NamedTuple, Optional, Sequence
 
@@ -38,10 +39,24 @@ def _plain_directory(root: Path) -> Path:
     root = Path(root)
     if not root.is_absolute() or not root.is_dir():
         raise SafetyGateError("an existing local directory is named by its absolute path; names are never resolved")
+    if is_link(root) or ".." in root.parts:
+        raise SafetyGateError("the named directory is a link, or its path leads back over another one; the directory itself is named")
     return root
 
 
-def take_inventory(root: Path) -> FileInventory:
+def is_link(path: Path) -> bool:
+    """A symbolic link or a junction of Windows. The place where a volume is mounted is none, although Windows marks it in the same way (TV-1-P5.1, MA5)."""
+    return os.path.islink(path) or (getattr(os.path, "isjunction", lambda _p: False)(path) and not os.path.ismount(path))
+
+
+class ReadMeter:
+    """What reading and hashing files really processed: bytes and seconds of the monotonic clock (TV-1-P5.1)."""
+
+    def __init__(self, clock: Callable[[], float] = time.perf_counter):
+        self.clock, self.bytes, self.seconds, self.files = clock, 0, 0.0, 0
+
+
+def take_inventory(root: Path, meter: Optional[ReadMeter] = None) -> FileInventory:
     """Every file below ``root`` with size and SHA-256. A link could point elsewhere later, so none is accepted."""
     root, files = _plain_directory(root), []
     for p in sorted(root.rglob("*")):
@@ -49,11 +64,13 @@ def take_inventory(root: Path) -> FileInventory:
         if p.is_symlink() or junction(p):
             raise SafetyGateError(f"{p.relative_to(root).as_posix()}: a link is no verified local file")
         if p.is_file():
-            h, size = hashlib.sha256(), 0
+            h, size, begun = hashlib.sha256(), 0, None if meter is None else meter.clock()
             with open(p, "rb") as fh:
                 while chunk := fh.read(1 << 20):
                     h.update(chunk)
                     size += len(chunk)
+            if meter is not None and begun is not None:
+                meter.bytes, meter.seconds, meter.files = meter.bytes + size, meter.seconds + (meter.clock() - begun), meter.files + 1
             files.append(FileEntry(path=p.relative_to(root).as_posix(), size_bytes=size, sha256=h.hexdigest()))
     if not files:
         raise SafetyGateError("the directory holds no file")
@@ -127,11 +144,11 @@ def architecture_digest(architecture: Mapping[str, Any]) -> str:
 
 
 def inspect_model_files(root: Path, architecture: Mapping[str, Any], *, dtype: str = "bfloat16",
-                        parameters: Optional[int] = None) -> ModelFiles:
+                        parameters: Optional[int] = None, meter: Optional[ReadMeter] = None) -> ModelFiles:
     """The files against the planned architecture: configuration, shard index and the header of every shard. Weight
     values are hashed by the inventory and otherwise not looked at."""
     root = _plain_directory(root)
-    inv, problems = take_inventory(root), []
+    inv, problems = take_inventory(root, meter), []
     names = [f.path for f in inv.files]
     problems += [f"{n}: executable or pickled content is not accepted" for n in names if n.lower().endswith(_FORBIDDEN)]
     cfg = _json_file(root / "config.json")
@@ -266,14 +283,62 @@ def measure_prompts(m: FixtureManifest, tokenizer: Any, *, planned: Optional[Map
 class DeviceFacts(NamedTuple):
     device: str                                        # e.g. "cpu" or the reported product name
     memory_bytes: int
-    driver: str
+    driver: str                                        # the build of the host driver, or why it is not known
+    details: Mapping[str, str] = {}                    # the other levels, each by itself (MA18); see :func:`accelerator_facts`
 
 
-def software_identity(driver: str = "") -> dict[str, str]:
+UNAVAILABLE = "unavailable"
+
+
+def software_identity(driver: str = "", details: Mapping[str, str] = {}) -> dict[str, str]:
     from ...generation.models import library_versions
 
-    return {**library_versions(), "python": platform.python_version(), "platform": platform.platform(),
-            "driver": driver}
+    return {**library_versions(), "python": platform.python_version(), "platform": platform.platform(), "os": _system(),
+            "machine": platform.machine(), "driver": driver, **details}
+
+
+def _system() -> str:
+    """Name and version of the distribution, as its own release file states them."""
+    try:
+        x = platform.freedesktop_os_release()
+        return f"{x['ID']} {x['VERSION_ID']}"
+    except (OSError, KeyError, AttributeError):
+        return UNAVAILABLE
+
+
+def driver_build() -> str:
+    """The version of the kernel driver, from the kernel module itself or from the tool of the driver. Not a CUDA version."""
+    import re
+    import subprocess
+
+    try:
+        found = re.search(r"Kernel Module(?: for \S+)?\s+(\d+(?:\.\d+){1,3})\b", Path("/proc/driver/nvidia/version").read_text(encoding="utf-8"))
+        if found:
+            return found[1]
+    except OSError:
+        pass
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], capture_output=True, text=True, timeout=10)
+        lines = set(r.stdout.split()) if r.returncode == 0 else set()
+        if len(lines) == 1 and re.fullmatch(r"\d+(\.\d+){1,3}", text := lines.pop()):
+            return text
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return UNAVAILABLE
+
+
+def driver_cuda_level() -> str:
+    """The newest CUDA level that the driver supports, from ``cuDriverGetVersion``: a public function of the driver library that needs no
+    context and no part of PyTorch (MA19)."""
+    import ctypes
+
+    try:
+        lib, value = ctypes.CDLL("libcuda.so.1"), ctypes.c_int(0)
+        if lib.cuDriverGetVersion(ctypes.byref(value)) == 0 and value.value >= 1000:
+            return f"{value.value // 1000}.{value.value % 1000 // 10}"
+    except (OSError, AttributeError):
+        pass
+    return UNAVAILABLE
 
 
 def host_memory_bytes() -> int:
@@ -295,17 +360,20 @@ def cpu_facts() -> DeviceFacts:
     return DeviceFacts("cpu", host_memory_bytes(), "none")
 
 
-def accelerator_facts(torch_like) -> DeviceFacts:
-    """The one accelerator of a production run, from the installed ``torch``. Tests pass a stand-in; offline nothing
-    ever passes the real module here (:func:`observe` asks for authority first)."""
+def accelerator_facts(torch_like, *, build: Callable[[], str] = driver_build, level: Callable[[], str] = driver_cuda_level) -> DeviceFacts:
+    """The one accelerator of a production run, from the installed ``torch`` and the driver. Tests pass a stand-in; offline nothing
+    ever passes the real module here (:func:`observe` asks for authority first). Driver build, CUDA level of the driver, CUDA runtime of
+    PyTorch and compute capability are separate observations; one that cannot be made says so and is never derived from another."""
     cuda = torch_like.cuda
     if not cuda.is_available() or cuda.device_count() != 1:
         raise SafetyGateError("exactly one visible accelerator is needed")
     p = cuda.get_device_properties(0)
-    if not cuda.is_bf16_supported():
-        raise SafetyGateError(f"{p.name}: no BF16 support; there is no fallback precision")
-    return DeviceFacts(str(p.name), int(p.total_memory),
-                       f"cuda {torch_like.version.cuda}; driver {torch_like._C._cuda_getDriverVersion()}")
+    if not cuda.is_bf16_supported(including_emulation=False):
+        raise SafetyGateError(f"{p.name}: no native BF16 support; there is no fallback precision")
+    major, minor = getattr(p, "major", None), getattr(p, "minor", None)
+    return DeviceFacts(str(p.name), int(p.total_memory), build(), {
+        "driver_cuda": level(), "cuda_runtime": str(torch_like.version.cuda or UNAVAILABLE), "bf16": "native",
+        "compute_capability": UNAVAILABLE if major is None or minor is None else f"{major}.{minor}"})
 
 
 def implementation_commit() -> str:
@@ -339,7 +407,7 @@ def observe(authority, model_dir: Path, tokenizer: VerifiedTokenizer, *, attenti
     return ObservedEnvironment(
         model_files_sha256=take_inventory(model_dir).sha256, tokenizer_files_sha256=tokenizer.inventory.sha256,
         special_tokens=tokenizer.special, prompt_template_sha256=tokenizer.template_sha256, implementation_commit=commit,
-        software_sha256=content_digest(software_identity(facts.driver)), device=facts.device,
+        software_sha256=content_digest(software_identity(facts.driver, facts.details)), device=facts.device,
         device_memory_bytes=facts.memory_bytes, attention_backend=attention,
         observed_by="selfcorr.validation.technical.preflight")
 
@@ -358,12 +426,16 @@ class Inspection(NamedTuple):
 
 def inspect_environment(m: FixtureManifest, model_cfg, *, architecture: Mapping[str, Any], precision: str, prompt_ids: Sequence[str],
                         planned: Optional[Mapping[str, int]] = None,
-                        model_dir: Optional[Path] = None, tokenizer_dir: Optional[Path] = None, commit: Callable[[], str] = implementation_commit,
+                        model_dir: Optional[Path] = None, tokenizer_dir: Optional[Path] = None, artifacts: Any = None, commit: Callable[[], str] = implementation_commit,
                         device: Optional[Callable[[], DeviceFacts]] = None) -> Inspection:
     """What this computer already has. It breaks the circle in which an observation needed an authorization whose content is that
     observation. It hashes local files, reads headers, configuration and tokenizer, and renders the planned prompts. It loads no
     weights, runs no forward, downloads and provisions nothing. A machine is asked only through ``device``, which a caller
-    passes on purpose; without it the machine is reported as not inspected."""
+    passes on purpose; without it the machine is reported as not inspected. ``artifacts``: the published files, which the local ones have
+    to be (:mod:`.artifacts`)."""
+    from .artifacts import compare, model_problems
+
+    listed = [] if artifacts is None else model_problems(artifacts, model_cfg)
     facts: dict[str, Any] = {}
     missing: dict[str, str] = {}
     model = tok = software = None
@@ -377,8 +449,9 @@ def inspect_environment(m: FixtureManifest, model_cfg, *, architecture: Mapping[
     else:
         try:
             files = inspect_model_files(model_dir, architecture, dtype=PRECISIONS[precision], parameters=model_cfg.parameters)
-            if files.problems:
-                missing["model files"] = "; ".join(files.problems)
+            wrong = listed + ([] if artifacts is None else compare(artifacts, "model", model_dir, files.inventory)[1]) + files.problems
+            if wrong:
+                missing["model files"] = "; ".join(wrong)
             else:
                 model = files.inventory
                 facts["model_files_sha256"] = model.sha256
@@ -391,8 +464,9 @@ def inspect_environment(m: FixtureManifest, model_cfg, *, architecture: Mapping[
         try:
             tok = inspect_tokenizer(tokenizer_dir, model_cfg, m.prompt_template)
             prompts, problems = measure_prompts(m, tok.tokenizer, planned=planned, prompt_ids=prompt_ids)
-            if tok.problems:
-                missing["tokenizer files"] = "; ".join(tok.problems)
+            wrong = listed + ([] if artifacts is None else compare(artifacts, "tokenizer", tokenizer_dir, tok.inventory)[1]) + tok.problems
+            if wrong:
+                missing["tokenizer files"] = "; ".join(wrong)
             else:
                 facts |= {"tokenizer_files_sha256": tok.inventory.sha256, "special_tokens": tok.special, "prompt_template_sha256": tok.template_sha256}
             if problems:
@@ -406,7 +480,7 @@ def inspect_environment(m: FixtureManifest, model_cfg, *, architecture: Mapping[
     else:
         try:
             found = device()
-            software = software_identity(found.driver)
+            software = software_identity(found.driver, found.details)
             facts |= {"device": found.device, "device_memory_bytes": found.memory_bytes, "software_sha256": content_digest(software)}
         except SafetyGateError as exc:
             missing["machine"] = str(exc)
@@ -451,12 +525,17 @@ def export_offline_fixture(model, tokenizer, model_dir: Path, tokenizer_dir: Pat
 
 
 def load_verified_model(authority, plan: PretrainedExecutionPlan, observed: ObservedEnvironment, model_dir: Path,
-                        architecture: Mapping[str, Any], *, parameters: Optional[int] = None):
+                        architecture: Mapping[str, Any], *, parameters: Optional[int] = None, supervisor=None):
     """The planned model from verified local files, on the planned device, in the planned precision and with the planned
-    attention implementation. Permission and files are checked again immediately before they are used."""
+    attention implementation. Permission and files are checked again immediately before they are used.
+
+    Reading and hashing the files can take minutes. ``supervisor``, the runner whose session pays for them, therefore looks at the machine
+    again after that and directly before the weights (TV-1-P5.1, SD15, SD16, PB16). Without one, or with one of another execution, no real
+    model is loaded; a synthetic identity loads only a random fixture that this process exported."""
     from ...generation.authority import _register_verified
 
     require_executable(plan, observed, authority)
+    _supervised(authority, supervisor)
     dtype = PRECISIONS[plan.precision]
     if architecture_digest(architecture) != plan.architecture_sha256:
         raise SafetyGateError("the architecture is not the planned one")
@@ -471,7 +550,9 @@ def load_verified_model(authority, plan: PretrainedExecutionPlan, observed: Obse
     import torch
     from transformers import LlamaForCausalLM
 
-    authority.check()
+    if supervisor is not None:
+        supervisor.before_weights()
+    authority.check()                                  # after the look: it can take time as well
     model, info = LlamaForCausalLM.from_pretrained(
         str(model_dir), local_files_only=True, use_safetensors=True, trust_remote_code=False,
         dtype=getattr(torch, dtype), attn_implementation=plan.environment.attention_backend, output_loading_info=True)
@@ -490,6 +571,17 @@ def load_verified_model(authority, plan: PretrainedExecutionPlan, observed: Obse
         _adopt_fixture(model, digest)
     _register_verified(model, authority, model_files_sha256=digest)
     return model
+
+
+def _supervised(authority, supervisor) -> None:
+    from .runner import TechnicalRunner
+
+    if supervisor is None:
+        if not authority.synthetic:
+            raise SafetyGateError("a real model is loaded only by the runner that supervises its session")
+    elif not isinstance(supervisor, TechnicalRunner) or supervisor.authority is not authority or (
+            not authority.synthetic and (type(supervisor) is not TechnicalRunner or any(callable(getattr(TechnicalRunner, k, None)) for k in vars(supervisor)) or supervisor.policy is None)):
+        raise SafetyGateError("the model would be loaded without the supervision of this execution")
 
 
 def _adopt_fixture(model, digest: str) -> None:

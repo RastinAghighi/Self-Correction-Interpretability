@@ -545,3 +545,53 @@ Details: `docs/TV_1_P3_RESEARCHER_CONTROLLED_EXECUTION_REPORT.md`.
 | OL7, OL9: a bill that a released reservation covered | `campaign_ledger.commitment` | `test_a_bill_that_a_reservation_covered_survives_the_end_of_the_process` | Implemented, awaiting real empirical evidence | the sources of a provider |
 
 Details: `docs/TV_1_P3_1_WORKFLOW_INTEGRITY_CORRECTIONS_REPORT.md`.
+
+## 15. TV-1-P4: provider, environment and storage
+
+| Condition | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|
+| PF1-PF5, PI1-PI6: one manual on-demand H200, read only | `provider.py`, `resources.AllocationQuote` | `test_an_unsafe_machine_loads_nothing`, `test_the_adapter_can_change_nothing` | Implemented, awaiting real empirical evidence | the binding to real answers |
+| PM4-PM10, PM17, ES15: calculated and observed cost | `authorization/liabilities.py`, `campaign_ledger._rows` | `test_tv_p4_accounting.py`, `test_tv_p4_reconciliation.py` | Implemented and verified offline | real bills |
+| PM11-PM13, PI9: no notice feed, no automatic retry | `monitor.Terms`, `campaign_ledger._repeatable` | `test_even_a_proven_interruption_is_not_repeated_automatically` | Implemented and verified offline | - |
+| PF8, PM14-PM16: independent shutdown | `provider.understand`, `resources.shutdown_problems` | `test_an_incomplete_quotation_loads_nothing`, `test_a_change_stops_the_work_at_the_next_poll` | Implemented, awaiting real empirical evidence | a guaranteed bound of its delay |
+| PM18: credentials | `provider.HttpsTransport` | `test_nothing_of_the_provider_or_the_credential_is_repeated` | Implemented and verified offline | - |
+| ES1-ES8, ES16, ES17: environment | `environment.py`, `tv_environment_v1.yaml` | `test_the_environment_is_specified_and_not_claimed` | Specified | image, CUDA build and driver |
+| ES10-ES14, PI11: filesystem | `storage_check.py` | `test_a_filesystem_that_does_something_else_is_found`, `test_a_marker_shows_a_replacement_only_to_another_machine` | Verified on local NTFS only | the network volume |
+| ES19: no standard storage boundary for TV-1 | `workflow.NO_BOUNDARY` | `test_the_stated_absence_of_a_boundary_removes_no_obligation` | Implemented and verified offline | - |
+
+All 70 conditions one by one: `docs/TV_1_P4_PROVIDER_ENVIRONMENT_AND_STORAGE_REPORT.md`.
+
+## 16. TV-1-P4.1: observation, reconciliation and shutdown exposure
+
+| Condition | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|
+| PM11, PM14, PM15, PM17: no answer of a look is lost (R1) | `provider.RunpodMonitor.conditions`, `monitor.observe`, `campaign_ledger.unsafe` | `test_whichever_answer_shows_it_the_look_refuses_and_keeps_the_cost`, `test_no_answer_on_the_way_to_the_loading_is_ignored`, `test_running_work_stops_at_the_poll_that_saw_it` | Implemented, awaiting real empirical evidence | the binding to real answers |
+| PM7-PM9, PM17, PI8: consumption before statements (R2) | `workflow.reconcile` | `test_a_bill_of_1001_cents_survives_the_refused_finalization`, `test_no_refusal_loses_the_bill` | Implemented and verified offline | real bills |
+| D3: finality rests on evidence | `authorization/liabilities.py` | `test_a_higher_bill_after_the_last_word_opens_the_account_again` | Implemented and verified offline | - |
+| D4: the exposure fits into every remaining limit | `resources.exposure_of`, `campaign_ledger._exposure_problems` | `test_the_latest_shutdown_of_an_unused_phase`, `test_the_money_can_bind_first`, `test_the_whole_smoke_fits_by_four_seconds` | Implemented, awaiting real empirical evidence | a guaranteed bound of the delay (D1) |
+| D2: 10 USD for shared infrastructure | - | - | Decided, implementation deferred to the next resource policy | that increment |
+
+Details: `docs/TV_1_P4_1_PROVIDER_SAFETY_AND_RECONCILIATION_REPORT.md`.
+
+## 17. TV-1-P5: supervised execution, model preparation, finance and provider
+
+| Condition | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|
+| SD1-SD18: supervised shutdown | `resources.SupervisedQuote`, `SupervisedPolicy`, `exposure_of`, `machine_terms` | `test_the_latest_stop_of_an_unused_allocation`, `test_passing_the_stop_and_the_allowance_ends_no_liability` | Implemented, awaiting real empirical evidence | a real scheduled stop |
+| MA1-MA27: model and environment | `artifacts.py`, `environment.py`, `preflight.accelerator_facts` | `test_tv_p5_artifacts.py`, `test_the_environment_is_specified_and_not_claimed` | Implemented; nothing real observed | acquisition, three published digests, the machine |
+| FO1-FO22: money | `campaign_ledger.infrastructure`, `liabilities.Volume`, `workflow._separately` | `test_who_pays_for_the_volume`, `test_the_partition_of_the_approved_money` | Implemented and verified offline | real bills |
+| PB1-PB29: provider | `provider.RunpodMonitor.look`, `DocumentedMapping`, `ProvisioningEvidence`, `inspect_pod` | `test_every_unsafe_field_refuses_before_the_loading`, `test_an_inspection_is_one_request_that_permits_nothing` | Implemented on invented answers | the reviewed binding |
+
+This closes D2 of section 16 and replaces D1 (a guaranteed delay) for a supervised TV-1. All 96 conditions one by one: `docs/TV_1_P5_SUPERVISED_EXECUTION_AND_READINESS_REPORT.md`.
+
+## 18. TV-1-P5.1: accounting and loading corrections
+
+| Condition | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|
+| FO10, FO12, FO13, FO16, SD11, SD15: a higher observed price stays with its allocation (R1) | `liabilities.Liabilities.observed_rate`, `campaign_ledger._keep_price`, `workflow._ask_and_record` | `test_tv_p51_corrections.py` | Implemented and verified offline | real prices and bills |
+| SD15, SD16, PB16: a new look after the check of the files (R2) | `runner.before_weights`, `preflight.load_verified_model` | `test_tv_p51_corrections.py` | Implemented on simulated providers | the reviewed binding |
+| PB5, PB21: an inspection belongs to the Pod that was asked for (A1) | `provider.inspect_pod` | `test_tv_p51_corrections.py` | Implemented on invented answers | a real answer |
+| MA5: no linked artifact directory (A2) | `preflight.is_link` | `test_tv_p51_corrections.py` | Verified with junctions; symbolic links where the system permits them | - |
+| MA27: throughput of the verification (A3) | `preflight.ReadMeter`, `artifacts.py` | `test_tv_p51_corrections.py` | Implemented; nothing real measured | the volume |
+
+Details: `docs/TV_1_P5_1_ACCOUNTING_AND_LOADING_CORRECTIONS_REPORT.md`.

@@ -30,7 +30,8 @@ from ..validation.technical.fixture import load_manifest
 from ..validation.technical.monitor import InfrastructureEvent, Readings, session_name
 from ..validation.technical.reference import ReferenceWork
 from ..validation.technical.resources import (METADATA_METHOD, METADATA_PRIMARY, METADATA_RETRY, OperationLimits, OperationProfile,
-                                              PhaseAllocation, Pool, PriceQuote, ResourcePolicy, ScopeBinding)
+                                              PhaseAllocation, Pool, PriceQuote, ResourcePolicy, ScopeBinding,
+                                              SupervisedPolicy)
 from ..validation.technical.runner import TechnicalRunner, dense_policy
 from ..validation.technical.work import PlannedWork
 from .m8_authorization import T0, DisposableSigner, plan_for
@@ -274,10 +275,11 @@ class SyntheticCampaign:
 
 def mini_resources(w: SyntheticCampaign, *, primary: Optional[dict[str, int]] = None, retry: Optional[dict[str, int]] = None,
                    administrative: int = 4 << 20, protected: int = 120, limits: Optional[OperationLimits] = None,
-                   **pools: Any) -> ResourcePolicy:
+                   shared: Optional[int] = None, **pools: Any) -> ResourcePolicy:
     """A resource policy for the miniature smoke. SYNTHETIC figures of its own, not the approved ones: these fixtures have
     other lengths, dimensions and rates. ``primary`` and ``retry`` replace amounts, ``pools`` such as
-    ``primary_metadata`` or ``retry_reference_forwards`` the rest."""
+    ``primary_metadata`` or ``retry_reference_forwards`` the rest. ``shared``: the second version, with that much money for shared
+    infrastructure (TV-1-P5)."""
     cases = tuple(c.case_id for c in w.plan.cases if c.phase == "TV-1")
     env = dict(external_calls=0)
 
@@ -285,8 +287,9 @@ def mini_resources(w: SyntheticCampaign, *, primary: Optional[dict[str, int]] = 
         g = {k: pools.get(f"{name}_{k}", v) for k, v in (("reference_forwards", 400), ("reference_tokens", 100_000), ("metadata_bytes", GIB))}
         return Pool(amounts=Amounts(**{**env, **amounts, **(over or {})}), **g)
 
-    return ResourcePolicy(
-        predecessor_sha256=w.configuration.sha256, metadata_primary_bytes=pools.get("campaign_primary_metadata", METADATA_PRIMARY),
+    kind, more = (ResourcePolicy, {}) if shared is None else (SupervisedPolicy, {"infrastructure": {"money_minor_units": shared}})
+    return kind(
+        **more, predecessor_sha256=w.configuration.sha256, metadata_primary_bytes=pools.get("campaign_primary_metadata", METADATA_PRIMARY),
         metadata_retry_bytes=pools.get("campaign_retry_metadata", METADATA_RETRY), phase=PhaseAllocation(
             name="TV-1", case_ids=cases, administrative_bytes=administrative, protected_seconds=protected,
             primary=pool("primary", dict(questions=4, generation_attempts=22, generated_tokens=580, storage_bytes=6 * GIB,

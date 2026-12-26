@@ -153,7 +153,7 @@ class TopicEmbedder:
 
     def spec(self) -> dict:
         return {"backend": "topic-fixture", "dim": self.dim, "test_only": True,
-                "topics": sorted(self.topics.items())}
+                "topics": [list(x) for x in self.topics.items()]}      # in their order: the first one that a text contains decides
 
     def _lexical(self, text: str) -> np.ndarray:
         v = np.zeros(self.dim, dtype=np.float32)

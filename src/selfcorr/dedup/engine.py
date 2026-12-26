@@ -43,7 +43,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Literal, Optional
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Sequence
 
 import numpy as np
 from pydantic import Field
@@ -189,9 +189,16 @@ def scope_datasets(registry: "Registry", pool: "MasterPoolConfig") -> tuple[list
 
 
 def select_inputs(registry: "Registry", data_root: Path, pool: "MasterPoolConfig", *,
-                  allow_missing_discovery: bool = False) -> tuple[list[DedupInput], dict[str, str]]:
-    """Latest complete *full* preparation per inventory source. Every protected dataset is mandatory (D-013)."""
+                  allow_missing_discovery: bool = False, only_discovery: Optional[Sequence[str]] = None,
+                  ) -> tuple[list[DedupInput], dict[str, str]]:
+    """Latest complete *full* preparation per inventory source. Every protected dataset is mandatory (D-013).
+    ``only_discovery`` narrows the discovery sources (never the protected ones) to a profiled inventory."""
     discovery, protected = scope_datasets(registry, pool)
+    if only_discovery is not None:
+        outside = sorted(set(only_discovery) - set(discovery))
+        if outside:
+            raise ConfigError(f"not in the scope of the master-pool inventory: {outside}")
+        discovery = [d for d in discovery if d in set(only_discovery)]
     inputs: list[DedupInput] = []
     missing: dict[str, str] = {}
     for ds_id in protected + discovery:
@@ -223,6 +230,32 @@ def select_inputs(registry: "Registry", data_root: Path, pool: "MasterPoolConfig
     if len(namespaces) > 1:
         raise SafetyGateError(f"inputs mix namespaces {sorted(namespaces)} (fixture/sample data with scientific data)")
     return inputs, missing
+
+
+def source_membership(rec: ProblemRecord, registry: "Registry") -> SourceMembership:
+    """The complete provenance of one source record, with protection taken from the registry."""
+    ds = registry.datasets[rec.source_dataset]
+    return SourceMembership(
+        source_record_id=rec.problem_id, dataset_id=rec.source_dataset, dataset_revision=rec.source_revision,
+        source_config=rec.source_config, source_split=rec.source_split, original_row_id=rec.original_row_id,
+        question_sha256=rec.question_sha256 or question_digest(rec.question), question_text=rec.question,
+        reference_answer=rec.reference_answer,
+        reference_solution_available=None if rec.reference_solution is None else bool(rec.reference_solution),
+        difficulty=rec.difficulty, difficulty_scale=rec.difficulty_scale if rec.difficulty is not None else None,
+        domain=list(rec.topic), license=ds.license.spdx,
+        answer_verification=rec.answer_check.status if rec.answer_check else None, protected=ds.protected)
+
+
+def reference_reliability(rec: ProblemRecord) -> str:
+    flags = set(rec.eligibility.flags) if rec.eligibility else set()
+    return ("model_generated" if "model_generated_reference" in flags else
+            "majority_vote" if "reference_is_majority_vote" in flags else "source_reported")
+
+
+def record_task_context(rec: ProblemRecord, registry: "Registry"):
+    return assess_task_context(
+        rec.question, adapter=registry.datasets[rec.source_dataset].adapter, metadata=rec.source_metadata,
+        answer_kind="choice" if rec.answer_check and rec.answer_check.method == "choice_letter" else None)
 
 
 def verify_prepared_inputs(state: dict, *, shards: bool) -> list[str]:
@@ -553,19 +586,6 @@ class DedupEngine:
 
     # -- stages -----------------------------------------------------------------------------------------------
 
-    def _membership(self, rec: ProblemRecord, protected: bool) -> dict:
-        ds = self.registry.datasets[rec.source_dataset]
-        q_sha = rec.question_sha256 or question_digest(rec.question)
-        return SourceMembership(
-            source_record_id=rec.problem_id, dataset_id=rec.source_dataset, dataset_revision=rec.source_revision,
-            source_config=rec.source_config, source_split=rec.source_split, original_row_id=rec.original_row_id,
-            question_sha256=q_sha, question_text=rec.question, reference_answer=rec.reference_answer,
-            reference_solution_available=None if rec.reference_solution is None else bool(rec.reference_solution),
-            difficulty=rec.difficulty, difficulty_scale=rec.difficulty_scale if rec.difficulty is not None else None,
-            domain=list(rec.topic), license=ds.license.spdx,
-            answer_verification=rec.answer_check.status if rec.answer_check else None,
-            protected=protected).model_dump(mode="json")
-
     def _stage_collect(self, run: DedupRun, conn: sqlite3.Connection, state: dict) -> None:
         done = set(state.setdefault("collected", []))
         skipped = state.setdefault("not_eligible", {})
@@ -579,7 +599,6 @@ class DedupEngine:
                 raise SafetyGateError(f"prepared input {ds_id} failed verification: {problems}")
             m = json.loads((Path(inp["prepared"]) / "manifest.json").read_text(encoding="utf-8"))
             n_skip = 0
-            ds_cfg = self.registry.datasets[ds_id]
             for shard in m["shards"]:
                 rows = []
                 for rec in read_jsonl(Path(inp["prepared"]) / shard["relpath"], expected=ProblemRecord):
@@ -591,14 +610,9 @@ class DedupEngine:
                     if not protected and (rec.eligibility is None or rec.eligibility.status != "accepted"):
                         n_skip += 1
                         continue
-                    flags = set(rec.eligibility.flags) if rec.eligibility else set()
-                    reliability = ("model_generated" if "model_generated_reference" in flags else
-                                   "majority_vote" if "reference_is_majority_vote" in flags else "source_reported")
-                    ctx = assess_task_context(
-                        rec.question, adapter=ds_cfg.adapter, metadata=rec.source_metadata,
-                        answer_kind="choice" if rec.answer_check and rec.answer_check.method == "choice_letter"
-                        else None)
-                    meta = {"membership": self._membership(rec, protected), "reliability": reliability,
+                    ctx = record_task_context(rec, self.registry)
+                    meta = {"membership": source_membership(rec, self.registry).model_dump(mode="json"),
+                            "reliability": reference_reliability(rec),
                             "answer_status": rec.answer_check.status if rec.answer_check else None,
                             "task_context": ctx.to_dict()}
                     norm = normalize(rec.question, self.cfg.normalization)
@@ -699,6 +713,7 @@ class DedupEngine:
             return
         n = self._n(conn)
         conn.execute("DELETE FROM candidates WHERE method LIKE 'minhash_%'")
+        caps: dict = {}
         if mc.backend == "native":
             nc = mc.native
             a, b = native_params(nc)
@@ -709,17 +724,23 @@ class DedupEngine:
                     texts = [normalize(t, self.cfg.normalization) for t in self._texts(conn, lo, hi)]
                     _save_npy(path, np.stack([native_signature(t, a, b, nc.shingle_chars) for t in texts]))
                 parts.append(path)
-            pairs = native_candidates(np.concatenate([np.load(p) for p in parts]), nc) if parts else []
+            pairs = native_candidates(np.concatenate([np.load(p) for p in parts]), nc, caps) if parts else []
         else:
             reader = sqlite3.connect(str(run.path / "work.sqlite"))   # streamed: no full materialization
             try:
                 texts = (q for (q,) in reader.execute("SELECT question FROM items ORDER BY idx"))
-                pairs = datatrove_candidates(texts, mc.datatrove, run.path / "minhash_datatrove", n_expected=n) \
+                pairs = datatrove_candidates(texts, mc.datatrove, run.path / "minhash_datatrove", n_expected=n,
+                                             stats=caps) \
                     if n else []
             finally:
                 reader.close()
         conn.executemany("INSERT OR IGNORE INTO candidates VALUES (?, ?, ?, ?)",
                          [(i + 1, j + 1, f"minhash_{mc.backend}", s) for i, j, s in pairs])
+        # GD-I1: what the group cap of the backend left out is reported with the run
+        caps["members_of_capped_groups"] = len(caps.get("members_of_capped_groups", ()))
+        if "members_without_signature" in caps:
+            caps["members_without_signature"] = len(caps["members_without_signature"])
+        state.setdefault("metrics", {})["minhash_group_cap"] = caps
 
     def _stage_embed(self, run: DedupRun, conn: sqlite3.Connection, state: dict) -> None:
         sc = self.cfg.semantic

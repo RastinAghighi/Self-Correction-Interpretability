@@ -1,7 +1,7 @@
 # Researcher Quick Start: technical validation
 
 For the researcher who starts and supervises TV-1 personally. **Today nothing real can be started, and no command here acquires, rents or pays
-for anything.** Background: `docs/TV_1_P3_RESEARCHER_CONTROLLED_EXECUTION_REPORT.md`.
+for anything.** Background: `docs/TV_1_P5_SUPERVISED_EXECUTION_AND_READINESS_REPORT.md`.
 
 ## Which mode is it?
 
@@ -26,19 +26,109 @@ computer and the provider do not offer. Nothing is authorized by preparing.
 
 ## 2. Close the open items, in this order
 
+Four things stay apart, and each needs its own permission: **looking** (a published listing, one read-only request), **acquiring** files, **renting** a machine,
+**executing**. No command of the first three can start an execution.
+
+### Before the commit, without a GPU
+
 | Step | You need | Command or act |
 |---|---|---|
 | A1 | the review of the code | - |
 | A2 | one accounting history | `tv.py init-accounting --workspace DIR --researcher NAME [--place PATH]`; write the printed id into `configs/validation/tv_campaign_accounting.yaml` |
-| A3 | a clean commit | commit; no other file may be left, also no untracked one (`tatus --short` counts) |
-| A4 | your approval of the frozen criteria, before the first observation | `tv.py approve-criteria --phase TV-1 --workspace DIR --explanation ... --report ...` |
-| A5 | your decision about a standard storage boundary | `--no-standard-storage-boundary` with every later command, if none applies |
-| B | **separately authorized:** the pinned model and tokenizer files | `prepare ... --model-dir DIR --tokenizer-dir DIR` |
-| C | **separately authorized:** provider, price, safeguards, machine | a quotation file (`--quote`), sources for bill, time, notices and an independent shutdown; then `prepare ... --inspect-machine` on that machine |
+| A3 | the published digests of `config.json`, `generation_config.json` and `model.safetensors.index.json` at the pinned revision | from the listing of the publisher (git blob id or SHA-256), with its source, into `configs/validation/tv_model_artifacts_v1.yaml`. Never from a file that you downloaded |
+| A4 | the reviewed binding of the provider | on any running Pod of yours, also a CPU Pod: `tv.py inspect-provider --pod ID` (one GET). It has to say `matched` for the identity of the Pod; otherwise its fields belong to nobody and it proposes nothing. Compare, complete from the documentation what the report leaves open, write `configs/validation/tv_provider_binding.yaml` |
+| A5 | a clean commit | commit; no other file may be left, also no untracked one (`tatus --short` counts) |
+| A6 | your approval of the frozen criteria, before the first observation | `tv.py approve-criteria --phase TV-1 --workspace DIR --explanation ... --report ...` |
+| A7 | your decision about a standard storage boundary | `--no-standard-storage-boundary` with every later command, if none applies |
 
 `--place` is the path at which the workspace will lie on the executing machine. It counts there and nowhere else. Keep it on storage that outlives
-the machine: a lost history is refused and never started again.
-On Windows keep workspace and output paths short (paths end at 260 characters unless long paths are enabled).
+the machine: a lost history is refused and never started again. On Windows keep workspace and output paths short (paths end at 260 characters).
+
+### The model, before the H200 is rented (separately authorized acquisition)
+
+Model `deepseek-ai/DeepSeek-R1-Distill-Llama-8B`, revision `6a6f4aa4197940add57724a7707d069478df56b1`, about 16.1 GB, exactly seven files in two directories:
+
+| Directory | Files |
+|---|---|
+| model | `config.json`, `generation_config.json`, `model.safetensors.index.json`, and the two shards that the index names |
+| tokenizer | `tokenizer.json`, `tokenizer_config.json` |
+
+1. Create the persistent network volume, 100 GB as a plan, in a region that offers the H200. It costs money from this moment until you delete it.
+2. Bring the files onto it, outside Git and outside the image, in one of two ways: from a CPU Pod in the same region that has the volume mounted, or through the S3 interface
+   of the volume where the region has one. Files above 500 MB, so both shards, need a multipart transfer there. Copy ordinary files: a cache with links is refused, and so is
+   any other file or folder beside the seven, such as the `.cache` that a download tool leaves.
+3. On the machine that has the volume mounted: `tv.py verify-model --model-dir DIR --tokenizer-dir DIR`. It has to print `VERIFIED`. A file without a published digest stays
+   `unresolved`, however right it looks. Both directories have to be ordinary ones: a link or a junction is refused, a mounted volume is not. Load directly from the volume; a local
+   copy is worth it only if measured time says so. **The command prints how many bytes it read, how long that took and the bytes per second.** That is what this one pass of
+   hashing delivered with the caches as they were: no bandwidth of the volume and no promise about another machine. For planning: looking at the environment reads the model once
+   before a session is reserved, where the 300 s do not run but the machine costs money. Inside each of the three sessions the check of the files and the loading read the 16.1 GB
+   again; a cache can keep a part of it from the volume. The transfer to the device and the fingerprint of the loaded weights take time as well.
+4. `tv.py check-storage --target VOLUME_DIR --leave-marker` here, and `--verify-marker FILE --sha256 DIGEST` on the next machine. Only another machine shows anything about a
+   replacement, and a check of your own disk shows nothing about the volume. Every start checks workspace and output again.
+
+## Machine (separately authorized; nothing here was tried on a real one)
+
+One on-demand H200 Pod in the secure cloud, rented by hand and **supervised by you**. No command rents, stops or changes anything.
+
+**Environment** (`configs/validation/tv_environment_v2.yaml`): Ubuntu 24.04, x86-64, Python 3.12, `torch 2.14.0+cu130`, transformers 5.20.2, tokenizers 0.23.3, safetensors 0.8.0,
+numpy 2.5.5. cu126 only after its own evidence and requalification. `check-environment --inspect-machine` shows driver build, CUDA level of the driver, CUDA runtime of PyTorch, compute
+capability and native BF16 one by one; what cannot be read is refused. Use an image by its digest. Put neither model files nor a credential into it.
+
+**Settings:** restart policy `NEVER`, not locked, `stopAt` set.
+
+| | Seconds |
+|---|---|
+| conservative work with three sessions | 1,556 |
+| time to publish before the stop | 120 |
+| planned for the shutdown, **guaranteed by nobody** | 300 |
+| together | 1,976 |
+| primary time of TV-1 | 2,700 |
+| left for the preparation on the machine | 724 |
+
+The time counts from the start of the Pod, idle or not. For an unused phase `stopAt` is **at most 2,400 s after the start**. Every earlier second, Pod or charge makes it earlier; a later one is
+refused before the loading, and work stops if it is moved. These are calculations, no measured durations. If less is left, work is refused or stops safely and stays incomplete.
+Python cannot interrupt a running or hung kernel. **Watch the Pod, and confirm yourself that it stopped and was released**: until then it counts as costing money, also after `stopAt`.
+
+1. Rent, and write `provisioned.json` from what you see there. It is about this start of this Pod only:
+
+```json
+{"version": "tv-provisioning-evidence/1", "simulated": false, "allocation_id": "POD@START", "on_demand": true, "image": "NAME@sha256:DIGEST", "data_center": "ID",
+ "volume_id": "ID", "mount": "/workspace", "seen_in": "which page or receipt showed it", "stated_by": "NAME", "stated_at": "TIME"}
+```
+
+2. `check-environment --inspect-machine`, `check-storage --verify-marker ...`, `prepare ... --pod ID --quote quote.json --inspect-machine`. With `"allocation_id": null` in the quotation it
+   prints the id of this start of the Pod.
+3. Complete both files and run `prepare` again with `--provisioned provisioned.json` and `--out`. A restarted Pod is another allocation and needs both again, but no new commit.
+4. `run ... --pod ID --quote quote.json --provisioned provisioned.json --inspect-machine --manifest FILE --execute`.
+
+The credential is only in the environment variable that the binding names, with permission to read Pods and nothing more. No bill is asked for unless the binding names a source.
+
+```json
+{"version": "tv-price-quote/3", "simulated": false, "provider": "Runpod", "currency": "USD", "instance": "one on-demand H200, secure cloud",
+ "evidence": "where and when the figures were read", "allocation_id": null, "quoted_at": "TIME", "valid_until": "TIME",
+ "hourly_minor_units": null, "storage_minor_units_per_hour": null, "billing_increment_seconds": null, "minimum_seconds": null,
+ "startup_minor_units": null, "transfer_minor_units": null, "shutdown_minor_units": null, "commitment_minor_units": null,
+ "stopped_minor_units_per_hour": null, "other_minor_units": null,
+ "volume": {"volume_id": "ID", "size_gb": 100, "minor_units_per_month": null, "billed_since": "TIME", "used_by": "shared"},
+ "shutdown_arrangement": "scheduled by the provider, supervised by the researcher; no guaranteed delay", "shutdown_planning_seconds": 300}
+```
+
+Amounts are cents, rounded up. `null` means unknown and refuses; write 0 only for a charge that you know does not apply. **Money:** 125 USD for the execution of all phases, 10 USD for
+infrastructure that phases share, 15 USD for retries; TV-1 has 7 and 3 of it. A volume with `"used_by": "shared"` is paid from the 10 USD, once, by the hour from its creation to its
+release, with or without a GPU. With `"used_by": "TV-1"` TV-1 pays for it. The first statement decides. A quotation that does not say it leaves the volume to TV-1. Do not put a price of the volume into `other_minor_units` too.
+
+A provider that guarantees in writing to stop within 120 s can still be used with the earlier form `tv-price-quote/2`.
+
+**Afterwards.** Stop and release the Pod yourself. Until its end is known it counts as running. Then, as often as something new is known:
+
+```
+python scripts/tv.py reconcile --phase TV-1 --account POD@START --report "what you rely on" [--ended-at TIME] [--released-at TIME]
+                               [--billed-minor-units N] [--final]  <the same locations>
+```
+
+The account of the volume is `volume:ID`. A valid bill is recorded even if `--final`, an end or a release is refused. `--final` is your statement that the bill is complete;
+a higher bill or a running machine opens the account again. It never lowers a charge and starts nothing. `analyze` lists
+calculated, observed and retained cost and what each account still lacks. After an interruption nothing is repeated automatically.
 
 ## 3. Start it (only after the experiment and its cost are authorized)
 
@@ -66,6 +156,9 @@ python scripts/tv.py analyze --phase TV-1 --out NEW_DIR  <the same locations>
 | investigation open | an incident needs a decision that its evidence supports: `tv.py decide --incident ID --route ROUTE ...` |
 | failed | a result contradicts the criteria. No decision passes it |
 | complete | this phase only. It qualifies nothing by itself and starts nothing |
+
+`analyze` answers four questions separately: is the execution complete, is the evidence valid, is the machine released, is the bill final. You can study the evidence while the
+bill is open; a later higher bill opens the account again.
 
 `tv.py withdraw` ends a launch or a decision; a decision can also replace earlier ones with `--supersedes`.
 

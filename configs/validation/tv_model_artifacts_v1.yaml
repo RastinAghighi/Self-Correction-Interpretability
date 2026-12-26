@@ -1,0 +1,42 @@
+# The seven files of the subject model (TV-1-P5; MA1-MA8). A SPECIFICATION: nothing was downloaded or read to write it.
+#
+# `sha256` and `git_blob_sha1` are what the publisher states, never what a local copy happened to have. One of them has to be known for
+# every file before a real TV-1 can run; `null` is unresolved and refuses. Small files of a Hub repository are listed with their git blob
+# id, large ones with their SHA-256. Fill the entries from the listing of the pinned revision, name it in `source`, and commit this file
+# before the implementation commit of TV-1. Do NOT copy a digest from a file that was just downloaded.
+#
+# The names of the two shards are not recorded anywhere in this repository, so none is invented: they are read from the index, which has
+# to name exactly two in the standard numbering, and the digests below decide whether they are the published ones.
+format: tv-model-artifacts/1
+repository: deepseek-ai/DeepSeek-R1-Distill-Llama-8B
+revision: "6a6f4aa4197940add57724a7707d069478df56b1"
+parameters: 8030261248
+dtype: BF16
+files:
+  - {role: config, name: config.json, place: model, sha256: null, git_blob_sha1: null, source: null}
+  - {role: generation_config, name: generation_config.json, place: model, sha256: null, git_blob_sha1: null, source: null}
+  - {role: index, name: model.safetensors.index.json, place: model, sha256: null, git_blob_sha1: null, source: null}
+  - role: shard_1
+    name: null
+    place: model
+    sha256: 7e6b24744354ef4ba547547cc758339090f46ba2da917845cfc69f7d4ded9edb
+    git_blob_sha1: null
+    source: published value, stated in the approved requirements of TV-1-P5 (MA6); not observed locally
+  - role: shard_2
+    name: null
+    place: model
+    sha256: 19fb83b79bd0d06d49b7cf6f86b83f5183cd292aa2c028d633ca4fceac1ae742
+    git_blob_sha1: null
+    source: published value, stated in the approved requirements of TV-1-P5 (MA6); not observed locally
+  - role: tokenizer
+    name: tokenizer.json
+    place: tokenizer
+    sha256: b9c9eb63a8e03059914880f918cd28a880dec8b6e15e4461e1ff677e3743dbb8
+    git_blob_sha1: null
+    source: configs/models/deepseek_r1_distill_llama_8b.yaml
+  - role: tokenizer_config
+    name: tokenizer_config.json
+    place: tokenizer
+    sha256: 8ac8c85fb242563c2260baec0909debd69d718af6a0b3d90e6cab62b4d341cd5
+    git_blob_sha1: null
+    source: configs/models/deepseek_r1_distill_llama_8b.yaml

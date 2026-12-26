@@ -1,9 +1,10 @@
 # TV-1 offline readiness proposal
 
-Generated on 2026-12-25 by `python scripts/tv_bounded_execution.py propose-tv1 --out DIR`, which also writes the same content as JSON and the
-metadata report. The figures come from the frozen plan, fixture and approved limits and are unchanged since TV-1-P2. New since TV-1-P3 is the
-checklist for researcher-controlled execution; the list for managed execution is kept. "What the execution path answers today" describes managed
-execution in the working tree of that day; for the researcher's workflow `python scripts/tv.py prepare --phase TV-1` answers the same question.
+Generated on 2026-12-26 by `python scripts/tv_bounded_execution.py propose-tv1 --out DIR`, which also writes the same content as JSON and the
+metadata report. The scientific figures come from the frozen plan, fixture and limits and are unchanged since TV-1-P2. New since TV-1-P5: 2,700 s of primary
+time, the calculation for a supervised shutdown, the parts of the money, the kinds of storage, and the published digests and the provider binding as open items.
+"What the execution path answers today" describes managed execution in the working tree of that day; for the researcher's workflow
+`python scripts/tv.py prepare --phase TV-1` answers the same question.
 
 **NOT ADMITTED** · OFFLINE / SYNTHETIC - validation levels 2-5 unestablished - scientific execution NO-GO
 
@@ -71,7 +72,7 @@ This document permits nothing: no acquisition, provisioning, download, spending 
 
 ### Limits of TV-1
 
-Resource policy `6273352fff2f627326b43bb7e9214d8b4afc078df87f3fa1eb4ab2d689df29f1`, approved limits (TV-1-P2 D1-C, D2-C); they admit nothing. Predecessor: campaign configuration `3419692fee9a9e39cc3751753d7fe51309738397442c95890194892aa1076085`, unchanged. Observed only later: model and tokenizer file digests, implementation commit, software identity, device and its memory, price quotation, identity of the allocation.
+Resource policy `4a9ac5888c2b18d62a6cdae59a1899f50393bc9ce9953890006dbb3f11edadb2`, approved limits (TV-1-P2 D1-C, D2-C; TV-1-P5 SD9, SD12, FO3); they admit nothing. Predecessor: campaign configuration `3419692fee9a9e39cc3751753d7fe51309738397442c95890194892aa1076085`, unchanged. Observed only later: model and tokenizer file digests, implementation commit, software identity, device and its memory, price quotation, identity of the allocation.
 
 | Limit | Primary | Retry reserve |
 |---|---|---|
@@ -79,7 +80,7 @@ Resource policy `6273352fff2f627326b43bb7e9214d8b4afc078df87f3fa1eb4ab2d689df29f
 | generation attempts | 22 | 22 |
 | generated tokens | 580 | 580 |
 | storage bytes | 6442450944 | 2147483648 |
-| gpu seconds | 1800 | 900 |
+| gpu seconds | 2700 | 900 |
 | external calls | 0 | 0 |
 | money minor units | 700 | 300 |
 | reference forwards | 128 | 128 |
@@ -88,7 +89,7 @@ Resource policy `6273352fff2f627326b43bb7e9214d8b4afc078df87f3fa1eb4ab2d689df29f
 
 Sessions: each session reserves its own seconds before it loads; time that the allocation cost before it is charged with it. All of it comes from the primary limits of the campaign and of TV-1; a restart renews nothing.
 
-Kept: time to shut down, the administrative share, and inside each reservation the bytes that record its own end and its repair. 120 s and 16777216 bytes.
+Kept: time to shut down, the administrative share, and inside each reservation the bytes that record its own end and its repair. 300 s and 16777216 bytes.
 
 ### Time and money at the rate floors
 
@@ -100,18 +101,30 @@ Kept: time to shut down, the administrative share, and inside each reservation t
 | hidden_states | 4 | 48 | 48 |
 | all | 30 | 563 | 656 |
 
-With 3 sessions of 300 s: 1556 of 1800 s, 244 s left, 124 s of them after the time to shut down. Largest reference operation: 61 s. At the ceiling price: 161 + 201 + 27 cents, before any charge of a provider beside the hours. Basis: rate floors are assumptions of admission, not measured throughput; no H200 was measured. USD 8.00 per hour is a ceiling, no observed price; USD 10.00 for the phase is no permission to spend.
+With 3 sessions of 300 s: 1556 of 2700 s, 1144 s left, 844 s of them after the time to shut down. Largest reference operation: 61 s. At the ceiling price: 161 + 201 + 67 cents, before any charge of a provider beside the hours. Basis: rate floors are assumptions of admission, not measured throughput; no H200 was measured. USD 8.00 per hour is a ceiling, no observed price; USD 10.00 for the phase is no permission to spend.
+
+Supervised shutdown: 1556 s of conservative work + 120 s to publish + 300 s planned for the shutdown = 1976 of 2700 s; 724 s remain for the preparation on the machine. The scheduled stop of an unused allocation is at most 2400 s after its start. This is a calculation, neither a measurement nor a guarantee: nobody guarantees how long a stop takes.
+
+Money of the campaign in cents: execution 12500, shared infrastructure 1000, retries 1500.
+
+| Storage | What is known |
+|---|---|
+| dense activation capture | 189530112 bytes at most in TV-1, raw size of the planned positions |
+| temporary processing | 12845056 bytes at the peak, beside the free space that is asked for |
+| provisioned storage | the volume of the quotation, paid by the hour from its creation to its release, full or empty |
+| retained scientific activations | undecided; nothing of TV-1 enters a scientific population, and no cost is derived from the capture volume |
+| metadata and evidence | 154316112 bytes at most in TV-1, beside the activations |
 
 | Invented tariff | Reserved, cents | Fits | Why not |
 |---|---|---|---|
-| billed by the second | 389 | True | - |
-| billed by the minute | 403 | True | - |
-| billed by the minute, a machine for each session | 431 | True | - |
-| ten minutes at least, start 50 | 573 | True | - |
-| whole hours | 1189 | False | 1189 needed, 700 approved |
-| storage beside the machine | 389 | True | - |
-| commitment of 500 | 889 | False | 889 needed, 700 approved |
-| above the approved ceiling | 389 | False | 801 per hour, at most 800 |
+| billed by the second | 429 | True | - |
+| billed by the minute | 443 | True | - |
+| billed by the minute, a machine for each session | 471 | True | - |
+| ten minutes at least, start 50 | 613 | True | - |
+| whole hours | 1229 | False | 1229 needed, 700 approved |
+| storage beside the machine | 429 | True | - |
+| commitment of 500 | 929 | False | 929 needed, 700 approved |
+| above the approved ceiling | 429 | False | 801 per hour, at most 800 |
 | unknown storage charge | None | False | unknown: storage_minor_units_per_hour |
 
 ### Metadata and storage
@@ -177,26 +190,28 @@ No enrolment, key or signature is needed. Nothing here is authorized by being li
 | metadata bound (G6) | satisfied offline | - | approved, enforced and reviewed; the manifest names the digest of the resource policy |
 | operation limits | satisfied offline | - | approved, enforced and reviewed; a launch that names other limits is refused |
 | standard storage boundary | still required | - | a scientific decision of the researcher: `--no-standard-storage-boundary`, or a plan with one |
+| published digests of the small model files | still required | - | the published digests of config.json, generation_config.json and the index at the pinned revision, from the listing of the publisher, written into configs/validation/tv_model_artifacts_v1.yaml. Looking at the listing needs network access and your permission; no file is downloaded for it |
+| reviewed provider binding | awaits a separate owner authorization | - | one read-only look at a Pod that exists anyway, such as the CPU Pod that receives the model: `tv.py inspect-provider --pod ID`. A person reviews the answer and writes the binding into configs/validation/tv_provider_binding.yaml. It needs no manifest, no GPU and no earlier run, and it comes before the commit |
 | clear incident record | satisfied offline | - | nothing was executed, so nothing is open; every later run derives it again before it starts |
 | cumulative accounting history | still required | independent closure review | `tv.py init-accounting` once; the owner writes its id into configs/validation/tv_campaign_accounting.yaml. This comes before the commit, because the commit covers that file |
-| clean implementation commit | still required | independent closure review; cumulative accounting history | the owner's commit; the working tree must hold no other file, also no untracked one |
+| clean implementation commit | still required | independent closure review; cumulative accounting history; published digests of the small model files; reviewed provider binding | the owner's commit; the working tree must hold no other file, also no untracked one |
 | approval of the criteria | replaced by the researcher-controlled workflow | cumulative accounting history; clean implementation commit | still a decision before the first observation: `tv.py approve-criteria` records it with the time of that moment, without a signature |
 
 ### B. Needs the separately authorized acquisition of the model files
 
 | Item | Status | After | How |
 |---|---|---|---|
-| acquisition of model and tokenizer files | awaits a separate owner authorization | - | the pinned revision as local files; no command here downloads |
-| file identities | awaits real evidence | acquisition of model and tokenizer files | `tv.py prepare --model-dir --tokenizer-dir`; it needs no authorization and no machine |
+| acquisition of model and tokenizer files | awaits a separate owner authorization | - | the pinned revision as seven local files on the persistent volume, before the GPU is rented; no command here downloads |
+| file identities | awaits real evidence | acquisition of model and tokenizer files | `tv.py verify-model`, then `tv.py prepare --model-dir --tokenizer-dir`; both need no authorization and no GPU |
 | real prompt lengths | awaits real evidence | file identities | the same `prepare`; no model is loaded |
 
 ### C. Needs separately authorized provisioning or information of a provider
 
 | Item | Status | After | How |
 |---|---|---|---|
-| provider and price | awaits a separate owner authorization | - | a quotation in which every charge is known, within the approved ceilings |
-| safeguard sources | awaits a separate owner authorization | provider and price | billing, allocation time and identity, notices and an armed independent shutdown, implemented for the chosen provider and tested |
-| machine and software environment | awaits a separate owner authorization | provider and price; clean implementation commit | `tv.py prepare --inspect-machine` on the provisioned machine, before the manifest is final |
+| provider and price | awaits a separate owner authorization | - | a quotation in which every charge is known, within the approved ceilings: form `tv-price-quote/3` for the supervised shutdown, with who uses the volume |
+| safeguard sources | awaits a separate owner authorization | provider and price; reviewed provider binding | the scheduled stop, the start and the state of the Pod through the reviewed binding, and the provisioning evidence of this allocation. A bill is optional; a source of notices does not exist, so nothing is repeated automatically |
+| machine and software environment | awaits a separate owner authorization | provider and price; clean implementation commit | `tv.py check-environment --inspect-machine`, `tv.py check-storage` on the volume and `tv.py prepare --inspect-machine` on the provisioned machine. What they find stands in the manifest, not in the sources |
 | complete execution documents | awaits real evidence | file identities; real prompt lengths; machine and software environment; safeguard sources; operation limits; metadata bound (G6); standard storage boundary; approval of the criteria | `prepare` writes them into one manifest; it is complete when nothing is unresolved |
 
 ### D. Needs the explicitly authorized experiment
@@ -209,6 +224,7 @@ No enrolment, key or signature is needed. Nothing here is authorized by being li
 
 - An observation of the environment needed an authorization whose text is that observation: `prepare` inspects without an authority and grants none; the execution observes everything again.
 - The incident record waited for the authorization that it is a condition of: before the first launch it is empty; afterwards every run derives it first.
+- What a rented machine shows had to be committed, and the commit had to exist before the machine: observations stand in the manifest and in the evidence of the allocation (TV-1-P5); only the mapping of the provider is committed, and any Pod can establish it.
 - The accounting id is part of the sources that the commit identifies: the history is created first, then named, then committed; it contains no commit.
 - Figures that only the smoke can measure: limits and bounds stand in for them; no result of the smoke is a condition of the smoke.
 

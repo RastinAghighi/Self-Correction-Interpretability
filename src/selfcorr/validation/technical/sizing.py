@@ -18,7 +18,7 @@ from .metadata import (FAMILIES, LONGEST_TOKEN, RECOVERY_COPIES, Need, SequenceS
                        session_bytes, store_sizes)
 from .plan import DIMS, ROW_BYTES, PlannedCase, TechnicalPlan
 from .reference import CHECKPOINTS, ReferenceWork
-from .resources import METADATA_METHOD, OperationLimits, PriceQuote, ResourcePolicy
+from .resources import METADATA_METHOD, OperationLimits, PriceQuote, ResourcePolicy, shared_allowance
 from .supplement import LongDecodeSupplement
 from .work import _ORIGIN, LogicalUnit, WorkSlot
 
@@ -186,6 +186,10 @@ def time_scenarios(ops: Sequence[PlannedOperation], policy: ResourcePolicy) -> d
         "sessions": SESSIONS, "session_seconds": sessions, "protected_seconds": p.protected_seconds,
         "combined_seconds": full + sessions, "primary_limit_seconds": limit, "left_seconds": limit - full - sessions,
         "left_after_protection_seconds": limit - full - sessions - p.protected_seconds,
+        "publication_seconds": policy.profile.shutdown_margin_seconds,
+        "planned_seconds": full + sessions + policy.profile.shutdown_margin_seconds + p.protected_seconds,
+        "preparation_margin_seconds": limit - full - sessions - policy.profile.shutdown_margin_seconds - p.protected_seconds,
+        "latest_stop_seconds": limit - p.protected_seconds, "shared_infrastructure_minor_units": shared_allowance(policy),
         "money_minor_units": {"regular": sum(x.money(o.seconds) for o in ops), "conservative": sum(x.money(o.seconds_conservative) for o in ops),
                               "sessions": SESSIONS * x.money(x.session_seconds), "protected": x.money(p.protected_seconds)},
         "retry": {"limit_seconds": again, "one_retry_of_every_operation_seconds": full,

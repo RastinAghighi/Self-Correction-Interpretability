@@ -171,7 +171,7 @@ def test_the_real_phase_is_blocked_here(tmp_path, untouched):
     q = ready.report["requirements"]
     assert (q["cases"], q["required"], q["target"], q["operations"], q["sampled_tokens"]) == (33, 31, 2, 30, 580)
     p = q["limits"]["primary"]
-    assert (p["gpu_seconds"], p["money_minor_units"], p["storage_bytes"], p["metadata_bytes"]) == (1800, 700, 6 << 30, 966_367_641)
+    assert (p["gpu_seconds"], p["money_minor_units"], p["storage_bytes"], p["metadata_bytes"]) == (2700, 700, 6 << 30, 966_367_641)
     assert {"model files", "tokenizer files", "machine", "price quotation", "accounting history"} <= set(ready.report["missing"])
     with pytest.raises(WF.WorkflowRefused):
         WF.run(inputs, ready.manifest, execute=True)

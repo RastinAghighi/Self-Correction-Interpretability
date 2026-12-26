@@ -30,14 +30,16 @@ from typing import Any, Literal, Optional, Sequence
 
 from ..contracts.execution_plan import (RESEARCHER, RESEARCHER_NAME, ExecutionPlan, ResearcherDecision, ResearcherLaunch,
                                         build_decision)
+from ..errors import SchemaError
 from ..storage.ids import content_digest
 from . import trust as T
+from .liabilities import Liabilities
 from .trust import TrustRefused
 
 WORKSPACE_FORMAT, ACCOUNTING_FORMAT, ANCHOR_FORMAT = ("selfcorr-researcher-workspace/1", "selfcorr-researcher-accounting/1",
                                                       "tv-campaign-accounting/1")
 RECORDS = ("launches", "decisions", "withdrawals", "history", "consumption")
-CONSUMPTION_FORMAT = "tv-consumption/1"
+CONSUMPTION_FORMAT, MACHINE_FORMAT = "tv-consumption/1", "tv-consumption/2"   # the second also says when a machine began or what a volume costs
 FIGURES = ("allocated_seconds", "billed_minor_units", "fixed_minor_units")
 NAME = re.compile(RESEARCHER_NAME)
 Purpose = Literal["researcher_controlled", "synthetic_test"]
@@ -153,33 +155,50 @@ def _consumption(directory: Path) -> list[dict[str, Any]]:
     out, marks = [], {int(p.name[-6:]) for p in (directory / "history").glob("consumption-*")}
     for n, p in enumerate(sorted((directory / "consumption").glob("*.json"))):
         d = T._json(p)
-        if p.name != f"{n:06d}.json" or d.get("number") != n or d.get("format") != CONSUMPTION_FORMAT or not d.get("allocation_id") or \
+        if p.name != f"{n:06d}.json" or d.get("number") != n or d.get("format") not in (CONSUMPTION_FORMAT, MACHINE_FORMAT) or not d.get("allocation_id") or \
                 not isinstance(d.get("technical_plan_sha256"), str) or not {*FIGURES} <= set(d) or \
                 any(v is not None and (type(v) is not int or v < 0) for v in map(d.get, FIGURES)):
             raise TrustRefused(f"the recorded consumption is incomplete or malformed at {p.name}; cumulative use cannot be established")
         out.append(d)
     if marks - set(range(len(out))):
         raise TrustRefused("a record of consumption is missing; cumulative use cannot be established")
+    try:
+        Liabilities(out)
+    except SchemaError as exc:
+        raise TrustRefused(f"the recorded consumption is incomplete or malformed; cumulative use cannot be established: {exc}") from None
     return out
 
 
+def _still_final(known: Sequence[dict[str, Any]], plan_sha256: str, allocation_id: str) -> bool:
+    """An account that was opened again by later evidence can be called final again, also with the same words."""
+    x = Liabilities([d for d in known if d["technical_plan_sha256"] == plan_sha256])
+    return x.scope(allocation_id) in x.final
+
+
 def record_consumption(directory: Path, *, plan_sha256: str, allocation_id: str, figures: dict[str, Optional[int]], at: datetime,
+                       machine: Optional[dict[str, Any]] = None, volume: Optional[dict[str, Any]] = None, final_reference: Optional[str] = None,
+                       price: Optional[dict[str, Any]] = None,
                        **about: Any) -> bool:
     """Write down what a provider reported about one machine, before a session, a launch or an approval exists. It starts and
     authorizes nothing. ``None`` in ``figures`` is unknown and stays so. It needs only the directory: a history that cannot be
-    used at the moment still has to know it afterwards. ``False``: earlier records say as much already."""
+    used at the moment still has to know it afterwards. ``False``: earlier records say as much already. ``machine`` and ``volume``
+    (TV-1-P4) and ``price`` (TV-1-P5.1) are what :mod:`.liabilities` derives later costs from; a change of them is written down too."""
     from .ledger import _os_lock
 
     (directory / "consumption").mkdir(parents=True, exist_ok=True)
     with _os_lock(directory / "consumption" / "consumption.lock", wait_seconds=30.0, busy="the consumption is being recorded by another process"):
         known = _consumption(directory)
         same = [d for d in known if (d["technical_plan_sha256"], d["allocation_id"]) == (plan_sha256, allocation_id)]
-        if same and all(v is None or any(d[k] is not None and d[k] >= v for d in same) for k, v in figures.items()):
+        more = {k: v for k, v in (("machine", machine), ("volume", volume), ("final_reference", final_reference), ("price", price)) if v is not None}
+        if same and all(v is None or any(d[k] is not None and d[k] >= v for d in same) for k, v in figures.items()) and all(
+                next((d[k] for d in reversed(same) if d.get(k) is not None), None) == v for k, v in more.items()) and (
+                    final_reference is None or _still_final(known, plan_sha256, allocation_id)):
             return False
         n = len(known)
-        _write(directory / "consumption" / f"{n:06d}.json", {
-            "format": CONSUMPTION_FORMAT, "number": n, "technical_plan_sha256": plan_sha256, "allocation_id": allocation_id,
-            **{k: figures[k] for k in FIGURES}, "unresolved": [k for k in FIGURES if figures[k] is None], "at": at.isoformat(), **about})
+        record = {"format": MACHINE_FORMAT if more else CONSUMPTION_FORMAT, "number": n, "technical_plan_sha256": plan_sha256, "allocation_id": allocation_id,
+                  **{k: figures[k] for k in FIGURES}, "unresolved": [k for k in FIGURES if figures[k] is None], "at": at.isoformat(), **about, **more}
+        Liabilities([*known, record])                  # what later sessions could not read is not written
+        _write(directory / "consumption" / f"{n:06d}.json", record)
         (directory / "history").mkdir(exist_ok=True)
         for i in range(n + 1):                         # also repairs the mark of a process that ended right here
             (directory / "history" / f"consumption-{i:06d}").touch()

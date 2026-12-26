@@ -42,7 +42,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
-TASK_CONTEXT_VERSION = "task-context-v1"
+TASK_CONTEXT_VERSION = "task-context-v2"   # v2 (GD-I1): image placeholders count as absent context
 
 # adapter -> source_metadata keys that define the task in addition to the question text
 CONTEXT_FIELDS: dict[str, tuple[str, ...]] = {
@@ -63,6 +63,10 @@ _EXTERNAL = [
     ("previous_item", re.compile(r"\b(?:previous|preceding|prior|last) (?:problem|question|part|exercise)\b"
                                  r"|\bpart \(?[a-d]\)? above\b", re.IGNORECASE)),
 ]
+# An image placeholder or link in the text: the picture itself is never part of the record. Inline drawing code elsewhere in
+# the question does not supply it.
+IMAGE_PLACEHOLDER = re.compile(r"!\[[^\]]*\]\([^)]*\)|<\s*(?:image|img)\b[^>]*>|\[\s*(?:image|figure|diagram)\s*\]"
+                               r"|\\includegraphics", re.IGNORECASE)
 _INLINE_DRAWING = re.compile(r"\[asy\]|\\begin\{tikzpicture\}", re.IGNORECASE)
 _OPTION_MARKERS = re.compile(r"(?:^|[\s(\[])\(?[A-Ea-e][).:]\s|\([A-Ea-e]\)|\\textbf\{\(?[A-E]\)?", re.MULTILINE)
 
@@ -102,6 +106,8 @@ def assess(question: str, *, adapter: Optional[str], answer_kind: Optional[str] 
         for label, rx in _EXTERNAL:
             if rx.search(question):
                 reasons.append(f"refers to external context ({label})")
+    if IMAGE_PLACEHOLDER.search(question):
+        reasons.append("refers to external context (image_placeholder)")
     if answer_kind == "choice" and len(_OPTION_MARKERS.findall(question)) < 2:
         reasons.append("multiple-choice answer without inline answer options")
     payload = json.dumps({"v": TASK_CONTEXT_VERSION, "question": question, "context": context},

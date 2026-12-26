@@ -91,6 +91,18 @@ class AnswerVerifier:
         self.timeouts = 0
         self.restarts = 0
 
+    def spec(self) -> dict:
+        """Everything that decides an answer of :meth:`equivalent`, for whoever stores results (GD-I1.1). A timeout is an outcome too."""
+        def version(name: str) -> Optional[str]:
+            try:
+                return metadata.version(name)
+            except metadata.PackageNotFoundError:
+                return None
+
+        return {"backend": self.version, "sympy": version("sympy"), "latex2sympy2_extended": version("latex2sympy2_extended"),
+                "timeout_s": float(self.timeout_s), "extraction": ["LatexExtractionConfig()", "ExprExtractionConfig()"],
+                "fallback_mode": "no_fallback", "input": "wrapped in $ unless it is delimited already"}
+
     def __enter__(self) -> "AnswerVerifier":
         return self
 

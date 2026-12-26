@@ -240,11 +240,13 @@ class TechnicalRunner(CampaignReader):
         seen = observe(self.monitor)
         problems = loading_problems(self.policy.profile, seen.readings,
                                     device_memory_bytes=self.document.environment.device_memory_bytes)
+        if not reserved:                              # what this look found is not left to a later one (TV-1-P4.1, R1)
+            problems += self.ledger.unsafe(seen)
         if reserved:
             left = self.limits.session_seconds - math.ceil(self.monitor.clock() - self._begun)
             exceeded, why = self.ledger.consumption_problem(seen, max(left, 0)), self.ledger.stop_reason()
             until, margin = seen.known("seconds_until_shutdown"), self.policy.profile.shutdown_margin_seconds
-            problems += [*seen.problems, *([exceeded] if exceeded else []), *([why[1]] if why else [])]
+            problems += [*seen.against(self.ledger.terms), *([exceeded] if exceeded else []), *([why[1]] if why else [])]
             if left <= 0:
                 problems.append(f"the {self.limits.session_seconds} s of this session are used up")
             if until is not None and until < max(left, 0) + margin:
@@ -253,11 +255,17 @@ class TechnicalRunner(CampaignReader):
         if problems:
             raise ExecutionStopped("resource_ceiling", "no model is loaded: " + "; ".join(problems))
 
+    def before_weights(self) -> None:
+        """Called by the loader between the verification of the files and the first weight: everything is looked at again, and the time that
+        the verification and this look took is gone (TV-1-P5.1). It cannot interrupt the loading itself."""
+        if self.policy is not None:
+            self._before_loading(reserved=True)
+
     def _load(self, model_dir: Path, architecture: Mapping[str, Any], parameters: Optional[int]):
         from ...generation.authority import verify_weights
         from .preflight import load_verified_model
 
-        model = load_verified_model(self.authority, self.document, self.observed, model_dir, architecture, parameters=parameters)
+        model = load_verified_model(self.authority, self.document, self.observed, model_dir, architecture, parameters=parameters, supervisor=self)
         verify_weights(model)
         return model
 
@@ -342,7 +350,7 @@ class TechnicalRunner(CampaignReader):
         return OperationGuard(self.monitor, OperationBound(seconds, storage, self.limits.host_memory_bytes,
                                                            self.limits.device_memory_bytes), self.ledger.stop_reason,
                               **({} if self.policy is None else {"every_seconds": self.policy.profile.poll_seconds,
-                                                                 "consumed": self.ledger.consumption_problem,
+                                                                 "consumed": self.ledger.consumption_problem, "terms": self.ledger.terms,
                                                                  "margin_seconds": self.policy.profile.shutdown_margin_seconds}))
 
     @contextmanager

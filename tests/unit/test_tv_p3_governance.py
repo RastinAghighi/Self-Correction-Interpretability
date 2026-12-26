@@ -227,7 +227,7 @@ def test_a_launch_cannot_name_other_limits():
     from selfcorr.validation.technical.resources import approved_identities
 
     configuration, policy = approved_identities()
-    assert policy == "6273352fff2f627326b43bb7e9214d8b4afc078df87f3fa1eb4ab2d689df29f1"
+    assert policy == "4a9ac5888c2b18d62a6cdae59a1899f50393bc9ce9953890006dbb3f11edadb2"      # version 2 (TV-1-P5); version 1 was 6273352f...
     source = CampaignLedger._policy_problems
     fake = lambda c, r: S(authority=S(mode=RESEARCHER, synthetic=False), plan=S(policies={}), quote=None, configuration=S(sha256=c),  # noqa: E731
                           policy=S(sha256=r, nesting_problems=lambda _: [], phase=S(name="TV-1")), phases=())
@@ -253,7 +253,7 @@ def test_every_open_item_is_classified_and_none_needs_a_later_step():
     from selfcorr.validation.technical import proposal as X
 
     rows = {r["item"]: r for r in X.researcher_checklist()}
-    assert len(X.NEEDS) == 16 and set(rows) == {n.item for n in X.NEEDS} | {X.ACCOUNTING}
+    assert len(X.NEEDS) == 16 and set(rows) == {n.item for n in X.NEEDS} | {X.ACCOUNTING, X.PUBLISHED, X.BINDING}
     assert {r["status"] for r in rows.values()} == set(X.Status.__args__)
     assert rows["owner identity and trust"]["status"] == "managed execution only"
     assert [k for k, r in rows.items() if r["step"] == "D"] == ["signed execution authorization"]      # no result of the smoke before the smoke
