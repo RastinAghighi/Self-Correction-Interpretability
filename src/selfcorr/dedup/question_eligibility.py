@@ -21,8 +21,10 @@ from typing import Any, Iterable, Mapping, Optional, Protocol, Sequence
 from ..contracts.problem import ProblemRecord, question_digest
 from .task_context import _OPTION_MARKERS, IMAGE_PLACEHOLDER, TaskContext
 
-ELIGIBILITY_VERSION = "question-eligibility-v0.2"      # 0.1: the prompt budget is that of the rendered input (GD-I1.1, D3)
+ELIGIBILITY_VERSION = "question-eligibility-v0.3"      # 0.1: the prompt budget is that of the rendered input (GD-I1.1, D3)
 #                                                        0.2: a published field counts only in its published type (GD-P1, PR1-PR18)
+#                                                        0.3: labelled parts in LaTeX, Unicode and Roman notation (GD-P2.1, GD-R1); marks and
+#                                                             Chinese words for right or wrong are yes/no answers like the English words (GD-D3)
 EXCLUDED, QUARANTINED, PENDING, ELIGIBLE = "excluded", "quarantined", "pending", "eligible"
 DISPOSITIONS = (ELIGIBLE, EXCLUDED, QUARANTINED, PENDING)
 FORMATS = ("integer", "fraction", "decimal", "expression", "assignment", "tuple", "set", "interval")
@@ -125,6 +127,9 @@ _INT = r"[+-]?\d+"
 _WRAP = [re.compile(p, re.DOTALL) for p in (r"^\$\$?(.*?)\$?\$$", r"^\\\((.*)\\\)$", r"^\\\[(.*)\\\]$", r"^\\boxed\{(.*)\}$")]
 _WORDS = re.compile(r"\\(?:text|mathrm|textbf|mbox)\s*\{\s*[^}]*[A-Za-z]{2}[^}]*\}|(?<![\\A-Za-z])[A-Za-z]{3,}"
                     r"|(?<![\\A-Za-z])(?:or|and|mm|cm|km|kg|mg|ml|hr|ft|in|no)(?![A-Za-z])", re.IGNORECASE)
+# An answer to "right or wrong?", "is it?", "does it exist?": marks and the Chinese words of the sources. English words are in _WORDS.
+_YES_NO = (r"(?:[√×✓✔✗✘○✅❌]\ufe0f?|\\checkmark|\\times|\\surd|真|假|是|不是|否|对|不对|错|正确|不正确|错误|够|不够|能|不能|会|不会|可以|不可以|有解|无解|存在|不存在|公平|不公平)")
+_MARKS = re.compile(rf"\(?(?:\\(?:text|mathrm|textbf)\{{)?\(?{_YES_NO}(?:[,;、，；]?{_YES_NO})*\)?\}}?\)?[.。]?")
 _FUNCTIONS = re.compile(r"(?<![\\A-Za-z])(?:sin|cos|tan|cot|sec|csc|log|ln|exp|sqrt|arctan|arcsin|arccos|max|min|gcd|lcm)(?![A-Za-z])")
 
 
@@ -143,6 +148,8 @@ def answer_format(raw: Optional[str]) -> tuple[Optional[str], str]:
     flat = re.sub(r"\s+", "", s)
     if not flat:
         return None, "missing"
+    if _MARKS.fullmatch(flat):
+        return None, "unsupported: a mark or word for true or false"
     if re.search(r"\\approx|\\sim|\.\.\.|\\ldots|\\dots|≈|…", s):
         return None, "ambiguous: approximate or open-ended value"
     if re.search(r"\\pm|±|\\mp", s):
@@ -198,6 +205,31 @@ _PROOF = re.compile(r"^\W*(?:\w+[\w\s,$\\{}^=<>+\-*/().]*?[.,:;]\s*)?(?:prove|sh
 _ASKS = re.compile(r"\?|\b(?:find|compute|calculate|evaluate|determine|simplify|solve|express|how many|how much|what|which value|give|"
                    r"factor|expand|write|name|convert|multiply)\b", re.IGNORECASE)
 _PARTS = re.compile(r"(?:^|[\n.;:?]\s*)\(?(?:[a-c]|i{1,3}|[1-3])[).]\s+(?=\S)", re.IGNORECASE)
+# Labelled parts that _PARTS does not see (GD-P2.1): $(1)$, $(1) ...$, \text{(1)}, full-width brackets, the characters for Roman and circled numbers.
+# They are read on a copy of the text; the question itself is never changed.
+_ROMAN = ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii")
+_NOTATION = str.maketrans({"（": "(", "）": ")", "；": ";", "：": ":", "，": ",", "。": ".", "？": "?", "\u00a0": " ", "\u3000": " ",
+                           **{chr(0x2160 + i): r.upper() for i, r in enumerate(_ROMAN)}, **{chr(0x2170 + i): r for i, r in enumerate(_ROMAN)},
+                           **{chr(0x2474 + i): f"({i + 1})" for i in range(9)}, **{chr(0x2460 + i): f"(@{i + 1})" for i in range(9)}})
+_LABEL = re.compile(r"(?<!\\)\(\s{0,3}\(?(?:\\(?:text|mathrm|rm)\s{0,3}\{?\s{0,3})?(?P<t>@?[1-9]|[a-h]|[ivx]{1,4}|[IVX]{1,4})\s{0,3}\}?\s{0,3}(?:\\right)?\)?\)")
+_ORDERS = {"number": tuple("123456789"), "circled": tuple(f"@{i}" for i in range(1, 10)), "letter": tuple("abcdefgh"), "roman": _ROMAN,
+           "ROMAN": tuple(r.upper() for r in _ROMAN)}
+_WRAPPER = re.compile(r"(?:\\(?:textbf|text|mathrm|mathbf|rm|bf|left|quad|qquad|displaystyle)|\\{1,2}[(\[,;!]|\[/?[biu]\]|[\s{$*#&~>-])+$")
+_PROBLEM_SET = re.compile(r"\[b\]\s{0,3}p\.?\s{0,3}(\d{1,2})", re.IGNORECASE)
+_ASK = r"find|compute|calculate|evaluate|determine|simplify|solve|factor(?:i[sz]e)?|expand|prove"
+_TELL = r"express|write|show|verify|convert|sketch|draw|discuss|explain|state|give|judge|compare|estimate|complete|try"     # also nouns and adjectives
+# A request: a question mark, a blank to fill in, or an imperative. "which" and "who" alone also open relative clauses and are left out.
+_REQUEST = re.compile(rf"\?|\b(?i:{_ASK}|what|for\s+which|how\s+(?:many|much|long|far))\b|\b(?:{'|'.join(w.capitalize() for w in _TELL.split('|'))})\b"
+                      rf"|(?:,|\band|\bthen|\bplease|\bdirectly)\s+(?:{_TELL})\b|(?:\\?_){{2,}}|\\underline|\\qquad(?!\s*\\(?:\\|qquad|end))")
+_OPENS_A_PART = re.compile(rf"[\s$*}}:]*(?:{_ASK}|{_TELL}|if|when|what|which|how|is|are|does|let|suppose|for|given)\b", re.IGNORECASE)
+_ENDS_WITH_A_VERB = re.compile(rf"\b(?:{_ASK})$", re.IGNORECASE)
+_SHARED_REQUEST = re.compile(r"\b(?:find|comput\w+|calculat\w+|evaluat\w+|determin\w+|simplif\w+|solv\w+|factor\w*|expand|express|convert|combin\w+|"
+                             r"for what values?|for which values?)\b"
+                             r"[^.?!]*[.:]?[\s$*]*$",
+                             re.IGNORECASE)
+_CONDITIONS = re.compile(r"\b(?:if|where|when|with|such|satisf\w+|conditions?|propert\w+|given|under|subject|rules?|provided|so that|statements?|"
+                         r"conclusions?|propositions?|assum\w+|follows|holds?|knowing|numbers\))", re.IGNORECASE)
+_EACH_CONDITION = re.compile(r"\b(?:under|based on|according to|in|for)\s+(?:each of\s+)?the following (?:conditions|cases)\b", re.IGNORECASE)
 _HINT = re.compile(r"\bhints?\s*[:.\-(]|\bhint\b", re.IGNORECASE)
 _ANSWER_GIVEN = re.compile(r"\b(?:the\s+)?(?:final\s+|correct\s+)?answer\s*(?:is|[:=])\s*\$?\s*(?P<a>[^\s,;)]+)", re.IGNORECASE)
 _BEHAVIOUR = re.compile(
@@ -216,6 +248,48 @@ def _strip_answer(s: str) -> str:
     return re.sub(r"[\s$.{}\\]", "", s).lower()
 
 
+def _labelled_parts(question: str) -> bool:
+    """Are there ordered labels, first one, then two, whose parts ask for something of their own? Labels of conditions do not: they state
+    something, and one request follows. A label counts where a clause begins, so an argument, a factor or the number of an equation is none.
+    One pass over the text; a pattern looks at no more than one part, or at the 200 characters before a label."""
+    if len(set(_PROBLEM_SET.findall(question))) >= 2:
+        return True
+    text = question.translate(_NOTATION)
+    found: list[tuple[str, int, int]] = []
+    for m in _LABEL.finditer(text):
+        before = text[max(0, m.start() - 200):m.start()]
+        bare = _WRAPPER.sub("", before)
+        gap = before[len(bare):]
+        if not bare or bare[-1] in ".;:?!】" or "\n" in gap or "  " in gap or (gap and (
+                bare[-1] in ",})]|" or _OPENS_A_PART.match(text, m.end()) or _ENDS_WITH_A_VERB.search(bare))):
+            found.append((m["t"], m.start(), m.end()))
+    for order in _ORDERS.values():
+        chains: list[list[tuple[int, int]]] = []
+        for token, start, end in found:
+            if token == order[0] and (not chains or len(chains[-1]) > 1):
+                chains.append([(start, end)])
+            elif chains and len(chains[-1]) < len(order) and token == order[len(chains[-1])]:
+                chains[-1].append((start, end))
+        stops = [c[0][0] for c in chains[1:]] + [len(text)]
+        if any(len(c) > 1 and _parts_ask(text, c, stop) for c, stop in zip(chains, stops)):
+            return True
+    return False
+
+
+def _parts_ask(text: str, chain: Sequence[tuple[int, int]], stop: int) -> bool:
+    """Does the first labelled part ask (a list of conditions never begins so), do two parts, or do all share the request before the first label
+    ("Compute: (1) ... (2) ...")?"""
+    first, ends = chain[0][0], [start for start, _ in chain[1:]] + [stop]
+    asks = [bool(_REQUEST.search(text, begin, end)) for (_, begin), end in zip(chain, ends)]
+    if asks[0] or sum(asks) >= 2:
+        return True
+    stem = text[max(0, first - 200):first]
+    if not any(asks) and not _WRAPPER.sub("", stem):                                # nothing but labelled expressions
+        return True
+    shared = _SHARED_REQUEST.search(stem)
+    return shared is not None and (_EACH_CONDITION.search(shared.group()) is not None or _CONDITIONS.search(shared.group()) is None)
+
+
 def text_reasons(question: str, reference: Optional[str]) -> list[Reason]:
     out = []
     if _PROOF.search(question) and not _ASKS.search(question):
@@ -223,8 +297,8 @@ def text_reasons(question: str, reference: Optional[str]) -> list[Reason]:
     if len(set(m.strip("()[].: ").upper() for m in _OPTION_MARKERS.findall(question)) & set("ABCD")) >= 3 or \
             re.search(r"\(A\).*\(B\)|\bA[).]\s.*\bB[).]\s.*\bC[).]\s", question, re.DOTALL):
         out.append(Reason("multiple_choice", EXCLUDED, "answer options in the text"))
-    elif len({m.strip(" \n.;:?()").lower() for m in _PARTS.findall(question)}) >= 2:
-        out.append(Reason("several_questions_in_one_task", QUARANTINED, "numbered parts"))
+    elif len({m.strip(" \n.;:?()").lower() for m in _PARTS.findall(question)}) >= 2 or _labelled_parts(question):
+        out.append(Reason("several_questions_in_one_task", QUARANTINED, "numbered or lettered parts"))
     if IMAGE_PLACEHOLDER.search(question):
         out.append(Reason("missing_context", QUARANTINED, "an image is referenced and not present"))
     given = [_strip_answer(m.group("a")) for m in _ANSWER_GIVEN.finditer(question)]

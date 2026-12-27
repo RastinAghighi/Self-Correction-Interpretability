@@ -131,6 +131,7 @@ pipeline in `tests/end_to_end/test_m2_integrated_pool.py`.
 
 | `tests/unit/test_gd_p1_acquisition.py` | GD-P1: the 23 files and their totals in a process without network or optional libraries; refusals before anybody is asked; one byte too little; wrong files of a simulated publisher; interruptions; markers beside changed files; the command and its exit codes |
 | `tests/unit/test_gd_p1_characterization.py` | counts, exact matches, lengths, quantiles and worksheets against plain calculations over the raw rows; 4,095, 4,096 and 4,097 tokens; typed statements; resume against a run in one piece; every cause of staleness; missing protected data; synthetic against genuine |
+| `tests/unit/test_gd_p21_multipart.py` | GD-P2.1: labelled parts in every notation against arguments, conditions and equation numbers; the forms missed without the correction; precedence; long questions; marks for right or wrong; stale blocks after a changed rule; the draw of candidates |
 
 The population, vectors and verdicts are planted (`testing/profile_world.py`, `testing/acquisition_world.py`). `python -m selfcorr dedup demonstrate-acquisition --out NEW_DIR` runs the GD-P1 workflow in processes of its own. Passing tests say nothing about real datasets, BGE-M3 or a real verifier.
 

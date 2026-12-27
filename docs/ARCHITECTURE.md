@@ -292,7 +292,7 @@ configs/dedup/acquisition_v1.yaml (paths, sizes) + registry (revision, split, di
 * **Nobody is asked before permission and budget.** `HubSource` is constructed after both. From a model repository it opens the two tokenizer files only.
 * **A marker proves nothing.** Every use computes the digests of the local files again (`local_state`, `snapshot_problems`); this holds for `dataset prepare` too.
 * **Characterization counts and decides nothing** (`dedup/characterize.py`). It streams; one compact row per record without text is kept in blocks with a key over everything that decides them. The rules are
-  those of `question_eligibility.py`. A typed statement of a publisher counts only with its type: the text "False" is no `false`. Exact matches are candidates. Its result is never a deduplication release, and the
+  those of `question_eligibility.py`, whose bytes are part of every block's key: a changed rule makes all blocks stale. A typed statement of a publisher counts only with its type: the text "False" is no `false`. Exact matches are candidates. Its result is never a deduplication release, and the
   profile command above keeps its boundary.
 * **Origin travels with the files.** Fixture files carry it in their marker; the approved inventory refuses them, and only that inventory can yield `genuine_upstream_files`.
 
