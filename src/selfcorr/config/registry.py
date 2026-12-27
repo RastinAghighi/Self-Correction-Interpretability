@@ -1,29 +1,28 @@
-"""The configuration registry: every dataset, model, profile and experiment config, cross-validated together."""
+"""The configuration registry: every dataset, model and profile config plus the locked protected-evaluation list,
+cross-validated together.
+
+M2 (D-133): the seven experiment slots, per-experiment quotas and collection targets are no longer part of the active
+registry. Their files moved to ``configs/historical/slot_architecture/`` and are readable only through
+:mod:`selfcorr.config.historical`. The active registry refuses the retired ``configs/experiments/`` layout and the
+historical target-set selector instead of silently ignoring them."""
 
 from __future__ import annotations
 
 import hashlib
 import os
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional, Union
 
-from ..data.quotas import QuotaReport, validate_collection_targets
 from ..errors import ConfigError
 from ..storage.ids import canonical_json
 from .loader import find_config_dir, parse_config
-from .schema import (
-    CollectionTargets,
-    DatasetConfig,
-    ExperimentSlot,
-    ModelConfig,
-    ProfileConfig,
-)
+from .schema import DatasetConfig, ModelConfig, ProfileConfig, ProtectedEvaluationList
 
 REQUIRED_PROFILES = ("test", "pilot", "full")
-COLLECTION_TARGETS_FILE = "collection_targets.yaml"
-# Supported alternative target sets live in configs/experiments/targets/<name>.yaml (e.g. "reduced", D-066).
+PROTECTED_EVALUATION_FILE = "pool/protected_evaluation.yaml"
+RETIRED_EXPERIMENTS_DIR = "experiments"
+# Historical selector of an alternative slot-era target set (D-066). The active registry refuses it (M2).
 COLLECTION_TARGETS_ENV = "SELFCORR_COLLECTION_TARGETS"
 
 
@@ -59,61 +58,42 @@ class Registry:
     datasets: Mapping[str, DatasetConfig]
     models: Mapping[str, ModelConfig]
     profiles: Mapping[str, ProfileConfig]
-    experiments: Mapping[str, ExperimentSlot]
-    collection: CollectionTargets
-    quota_report: QuotaReport
+    protected_evaluation_datasets: tuple[str, ...]
     file_digests: Mapping[str, str] = field(default_factory=dict)
-    collection_targets_variant: str = "default"
 
     # -- loading ------------------------------------------------------------------------------------------------
 
     @classmethod
-    def load(cls, config_dir: Optional[Union[str, Path]] = None,
-             collection_targets: Optional[str] = None) -> "Registry":
-        """``collection_targets`` (or $SELFCORR_COLLECTION_TARGETS) selects an alternative target set by name;
-        unset or "default" uses the active ``experiments/collection_targets.yaml``."""
+    def load(cls, config_dir: Optional[Union[str, Path]] = None) -> "Registry":
         root = find_config_dir(config_dir)
+        if (root / RETIRED_EXPERIMENTS_DIR).exists():
+            raise ConfigError(f"{root / RETIRED_EXPERIMENTS_DIR}: the slot architecture was retired in M2 (D-133); its "
+                              "historical files live in configs/historical/slot_architecture/ and are read only by "
+                              "selfcorr.config.historical")
+        if os.environ.get(COLLECTION_TARGETS_ENV):
+            raise ConfigError(f"${COLLECTION_TARGETS_ENV} selects a historical slot-era target set; the active "
+                              "registry has no per-experiment targets (D-139). Use "
+                              "selfcorr.config.historical.load_historical_slot_architecture for historical inspection")
         digests: dict[str, str] = {}
         datasets = _load_dir(root, "datasets", DatasetConfig, digests)
         models = _load_dir(root, "models", ModelConfig, digests)
         profiles = _load_dir(root, "profiles", ProfileConfig, digests)
-        experiments = _load_dir(root, "experiments", ExperimentSlot, digests, pattern="slot_*.yaml")
+        protected_path = root / PROTECTED_EVALUATION_FILE
+        if not protected_path.is_file():
+            raise ConfigError(f"missing {protected_path} (locked protected evaluation list, D-013)")
+        protected = parse_config(protected_path, ProtectedEvaluationList)
+        digests[protected_path.relative_to(root).as_posix()] = _sha256_file(protected_path)
 
-        exp_dir = root / "experiments"
-        unexpected = sorted(
-            p.name for p in exp_dir.glob("*.yaml") if p.name != COLLECTION_TARGETS_FILE and not p.name.startswith("slot_")
-        )
-        if unexpected:
-            raise ConfigError(f"{exp_dir}: unexpected files {unexpected} (expected slot_NN.yaml and {COLLECTION_TARGETS_FILE})")
-        variant = collection_targets or os.environ.get(COLLECTION_TARGETS_ENV) or "default"
-        if variant == "default":
-            targets_path = exp_dir / COLLECTION_TARGETS_FILE
-        else:
-            if not re.fullmatch(r"[a-z][a-z0-9_]*", variant):
-                raise ConfigError(f"invalid collection target set name {variant!r}")
-            targets_path = exp_dir / "targets" / f"{variant}.yaml"
-        if not targets_path.is_file():
-            raise ConfigError(f"missing {targets_path}")
-        collection = parse_config(targets_path, CollectionTargets)
-        digests[targets_path.relative_to(root).as_posix()] = _sha256_file(targets_path)
-
-        errors = _cross_validate(datasets, models, profiles, experiments, collection)
+        errors = _cross_validate(datasets, models, profiles, protected)
         if errors:
             raise ConfigError("configuration is inconsistent:\n  - " + "\n  - ".join(errors))
-
-        reference_model = models[profiles["full"].subject_model]
-        assert reference_model.num_layers is not None  # guaranteed: subject architecture is required
-        quota_report = validate_collection_targets(collection, reference_model.num_layers)
         return cls(
             config_dir=root,
             datasets=datasets,
             models=models,
             profiles=profiles,
-            experiments=experiments,
-            collection=collection,
-            quota_report=quota_report,
+            protected_evaluation_datasets=tuple(protected.protected_evaluation_datasets),
             file_digests=dict(sorted(digests.items())),
-            collection_targets_variant=variant,
         )
 
     # -- lookups ------------------------------------------------------------------------------------------------
@@ -138,18 +118,6 @@ class Registry:
         except KeyError:
             raise ConfigError(f"unknown profile {profile_id!r}; known: {sorted(self.profiles)}") from None
 
-    def experiment(self, experiment_id: str) -> ExperimentSlot:
-        try:
-            return self.experiments[experiment_id]
-        except KeyError:
-            raise ConfigError(f"unknown experiment {experiment_id!r}; known: {sorted(self.experiments)}") from None
-
-    def experiment_for_dataset(self, dataset_id: str) -> Optional[ExperimentSlot]:
-        for slot in self.experiments.values():
-            if slot.dataset == dataset_id:
-                return slot
-        return None
-
     def datasets_by_role(self, role: str) -> list[DatasetConfig]:
         return [ds for ds in self.datasets.values() if ds.role == role]
 
@@ -163,8 +131,7 @@ def _cross_validate(
     datasets: Mapping[str, DatasetConfig],
     models: Mapping[str, ModelConfig],
     profiles: Mapping[str, ProfileConfig],
-    experiments: Mapping[str, ExperimentSlot],
-    collection: CollectionTargets,
+    protected: ProtectedEvaluationList,
 ) -> list[str]:
     from ..data.adapters import ADAPTERS  # local import: data.adapters -> contracts -> config would be circular
 
@@ -184,13 +151,14 @@ def _cross_validate(
             errors.append(f"dataset {ds.id!r}: adapter {ds.adapter!r} expects a {adapter.source_kind} source")
 
     # Protected evaluation datasets: the locked list and the per-dataset flags must agree in both directions.
-    locked = set(collection.protected_evaluation_datasets)
+    locked = set(protected.protected_evaluation_datasets)
     flagged = {ds.id for ds in datasets.values() if ds.protected}
     for ds_id in sorted(locked - set(datasets)):
         errors.append(f"protected_evaluation_datasets lists unknown dataset {ds_id!r}")
     for ds_id in sorted((locked & set(datasets)) - flagged):
         errors.append(f"dataset {ds_id!r} is in the locked protected_evaluation_datasets list but is not protected "
-                      "(demoting an evaluation set requires a recorded decision and editing collection_targets.yaml)")
+                      "(demoting an evaluation set requires a recorded decision and editing "
+                      f"{PROTECTED_EVALUATION_FILE})")
     for ds_id in sorted(flagged - locked):
         errors.append(f"dataset {ds_id!r} is protected but missing from protected_evaluation_datasets")
 
@@ -221,28 +189,4 @@ def _cross_validate(
                 errors.append(f"profile {prof.id!r}: max_prompt_tokens + max_new_tokens = {total} exceeds the subject "
                               f"model's position limit {limit}")
 
-    # Experiments: slot count, unique owners, datasets exist and are active discovery datasets.
-    if len(experiments) != collection.num_discovery_experiments:
-        errors.append(
-            f"{len(experiments)} experiment slots configured, collection targets require "
-            f"{collection.num_discovery_experiments}"
-        )
-    owners = [slot.owner for slot in experiments.values()]
-    if len(owners) != len(set(owners)):
-        errors.append("each experiment slot must have a distinct owner")
-    assigned: dict[str, str] = {}
-    for slot in experiments.values():
-        for ds_id in [*slot.candidate_datasets, *([slot.dataset] if slot.dataset else [])]:
-            ds = datasets.get(ds_id)
-            if ds is None:
-                errors.append(f"experiment {slot.id!r}: unknown dataset {ds_id!r}")
-            elif ds.role != "discovery":
-                errors.append(
-                    f"experiment {slot.id!r}: dataset {ds_id!r} has role {ds.role!r}; experiments may only use "
-                    "active discovery datasets"
-                )
-        if slot.dataset:
-            if slot.dataset in assigned:
-                errors.append(f"dataset {slot.dataset!r} is assigned to both {assigned[slot.dataset]!r} and {slot.id!r}")
-            assigned[slot.dataset] = slot.id
     return errors

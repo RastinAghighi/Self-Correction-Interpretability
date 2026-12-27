@@ -187,7 +187,7 @@ assignment planning, blind tasks and independence (D-115), adjudication (D-116),
 `annotation/human/`. Metrics, acceptance criteria and judge selection remain Stage 5C.
 
 - **Human annotation:**
-  - flexible budgets, provisionally around 200 assignments per researcher;
+  - flexible budgets. Version 0 of the plan: seven annotators with 100 assignments each at first (700 assignments, not necessarily 700 trajectories), expanded only where measured coverage or reliability is insufficient (`docs/IMPLEMENTATION_ROADMAP.md`; it replaces the earlier provisional figure of around 200 per researcher);
   - independent double annotation, calibration rounds and evidence-based adjudication;
   - random probability samples, rare-event enrichment and active development sampling.
 - **Metrics** are reported separately for event detection, evidence localization, event linking, derived probe labels and reproducibility. They use class-specific statistical acceptance criteria with confidence intervals (thresholds OPEN, D-019).

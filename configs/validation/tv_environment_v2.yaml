@@ -1,0 +1,27 @@
+# The software and the accelerator of TV-1 (TV-1-P5; MA15-MA21, PB27). A SPECIFICATION: nothing was built, installed or run from it.
+#
+# It succeeds tv_environment_v1.yaml, which kept what a machine shows inside the sources. What a machine shows is observed on that machine
+# now (`check-environment`, `prepare` and `run` with --inspect-machine), so a new machine needs no new commit. What a process inside the
+# machine cannot see, such as the digest of its image, stands in the provisioning evidence of the allocation.
+format: tv-environment/2
+os: "ubuntu 24.04"
+machine: x86_64
+python: "3.12"
+packages:
+  torch: "2.14.0"
+  transformers: "5.20.2"
+  tokenizers: "0.23.3"
+  safetensors: "0.8.0"
+  numpy: "2.5.5"
+torch_build: cu130                # torch.__version__ is 2.14.0+cu130
+cuda_runtime: "13.0"              # torch.version.cuda; it belongs to the build and says nothing about the driver
+driver_cuda_at_least: "13.0"      # the CUDA level that the installed driver supports, asked from the driver itself
+conditional_alternative: "cu126: only with evidence of compatibility, a requalification and a new version of this file; refused by this one"
+accelerator: H200                 # exactly one
+compute_capability: "9.0"
+native_bf16: true                 # not emulated; the approved precision has no fallback
+volume:                           # planned, not provisioned; about 16.1 GB of it are the model
+  size_gb: 100
+  kind: standard persistent network volume
+  mount: /workspace               # an example; the provisioning evidence states the real one
+  layout: {workspace: accounting and launches, output: activation store and results, model: five model files, tokenizer: two tokenizer files}

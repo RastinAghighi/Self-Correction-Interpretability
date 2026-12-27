@@ -1,14 +1,26 @@
 """Versioned, validated data contracts for every persisted research artifact."""
 
 from .activation import ActivationRecord
+from .activation_storage import ActivationStorageRecord
 from .annotation_lifecycle import EvaluationPartition, FreezeManifest
 from .annotation import AnnotationRecord, CorrectionEvent, FinalAnswerCheck, JudgeProvenance, TextSpan
 from .calibration import CalibrationRound
+from .capture import ActivationIndex, CaptureManifest, PositionPolicy, ScientificEligibilityAssessment
+from .collection import CollectionAssignment, GenerationAttempt
+from .compute import ComputeMeasurement
+from .intervention import InterventionCaptureContext
+from .operation_readiness import ExecutionAuthorization, GateEvidence
+from .pool import CanonicalQuestion, DedupReleaseManifest, LeakageGroup, QuestionRelationship
+from .positions import PositionSet
+from .reasoning_trace import HistoricalProvenanceClaim, ReasoningTrace
+from .retention import RetentionRecord
+from .roles import DerivedEvaluationPopulation, RoleAssignmentManifest
 from .base import MIGRATIONS, RECORD_TYPES, Record, load_record, register_migration, register_record
 from .common import RecordProvenance, SamplingParams, StorageRef
 from .dataset_manifest import DatasetManifest, ShardEntry
 from .evaluation import ComputeInfo, EvaluationRecord, SteeringSpec
 from .external_annotation import ExternalAnnotationRecord
+from .execution_plan import EvidenceDecision, ExecutionPlan
 from .human_validation import (
     AdjudicationRecord,
     AssignmentPlan,
@@ -27,6 +39,27 @@ from .trace import GenerationTrace
 from .trace_annotation import TraceAnnotation
 
 __all__ = [
+    "ActivationIndex",
+    "ActivationStorageRecord",
+    "CanonicalQuestion",
+    "CaptureManifest",
+    "CollectionAssignment",
+    "ComputeMeasurement",
+    "DedupReleaseManifest",
+    "DerivedEvaluationPopulation",
+    "ExecutionAuthorization",
+    "GateEvidence",
+    "GenerationAttempt",
+    "HistoricalProvenanceClaim",
+    "InterventionCaptureContext",
+    "LeakageGroup",
+    "PositionPolicy",
+    "PositionSet",
+    "QuestionRelationship",
+    "ReasoningTrace",
+    "RetentionRecord",
+    "RoleAssignmentManifest",
+    "ScientificEligibilityAssessment",
     "ActivationRecord",
     "AdjudicationRecord",
     "AssignmentPlan",

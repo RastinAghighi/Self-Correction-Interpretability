@@ -1,0 +1,94 @@
+schema_version: 1
+# GLOBAL DEDUPLICATION PROFILING - DRAFT DESIGN (GD-I1, decisions D1-D6 of GD-I1.1; read by `selfcorr dedup profile`; D-185, D-186).
+# This file records the approved provisional Version 0 inventory and the planned empirical profile. It is a DRAFT: it
+# selects candidates, admits nothing and can drive only `selfcorr dedup profile --plan`. A run needs a `test`
+# configuration over fixture data (`selfcorr dedup demonstrate` writes one). Admission states stay in
+# configs/pool/master_pool.yaml, protection in configs/pool/protected_evaluation.yaml, the retrieval backends and the
+# diagnostic thresholds in configs/dedup/global.yaml; nothing here repeats or overrides them.
+config_status: draft
+methodology: global-dedup-profiling-v0
+inventory:
+  version: 0
+  core: [deepmath_103k, numinamath_1_5]
+  conditional: [deepscaler_difficulty]
+  expansion_candidates: [big_math_rl_verified]
+  deferred: [s1_full59k, openmathreasoning]
+  outside_version_0: [mathscaleqa_2m]
+  separate_investigation: [reasoning_gym]
+  outside_discovery_admission: [prm800k, processbench, reasoningflow, spare, genprm, thinkprm]
+  # Historical row counts recorded by earlier stages. Not current sizes, not unique questions, not eligible questions.
+  historical_rows: {deepmath_103k: 103022, numinamath_1_5: 896215, deepscaler_difficulty: 40308}
+  historical_protected_rows: 102927
+  admission_requirements: [upstream_revision, licence, schema, provenance, task_context, protection]
+eligibility:
+  # D3: 4,096 tokens for the COMPLETE rendered input (question, prompt template, chat template, every special token) of the pinned research
+  # tokenizer, whose identity stays in configs/models. A longer question is never cut or rewritten; it stays in the deduplication and is
+  # excluded from generation. tokenizer_id names the tokenizer of a run: null, because the real one is not present, so compliance is unverified.
+  max_prompt_tokens: 4096
+  tokenizer_id: null
+  prompt_policy:
+    model: deepseek_r1_distill_llama_8b
+    prompt_template: deepseek_r1_math_v1
+    measured: complete_rendered_generation_input
+    truncation_or_rewriting: never
+    overlength: excluded_from_generation_and_kept_in_deduplication
+  # Formats a parsed reference may have. D4: tuple, set and interval are kept in the profile and stay pending for generation until a comparison
+  # of that format is implemented and validated; the report counts them and the records that nothing else would keep out.
+  supported_formats: [integer, fraction, decimal, expression, assignment]
+  validated_formats: []
+  # D1: all three are profiled and searched for contamination. Human or synthetic origin, reliability of the reference and protected overlap are
+  # separate questions; while one of the first two is unresolved, generation and pilot stay pending. Nothing said about a dataset settles a question.
+  sources:
+    deepmath_103k:
+      origin: {basis: unresolved, note: "no origin column; per-question provenance is not published"}
+      reference: {basis: unresolved, note: "final_answer has no published per-row validation field"}
+    numinamath_1_5:
+      origin: {basis: row_field, field: synthetic, accepted: ["False"], rejected: ["True"]}
+      validity: {field: problem_is_valid, accepted: ["Yes"]}
+      reference: {basis: row_field, field: solution_is_valid, accepted: ["Yes"]}
+    deepscaler_difficulty:
+      origin: {basis: unresolved, note: "aggregated upstream; lists Omni-MATH (protected) among its sources"}
+      reference: {basis: unresolved, note: "ground_truth has no published per-row validation field"}
+# D2: the numbers below are approved. Results are reported for each source, and across sources only weighted by population: equal numbers of
+# queries per source are no representative sample of the pool. A shortfall is reported and never filled from another source.
+sampling:
+  seed: 20261225
+  characterization_per_source: 2000
+  strata:
+    deepmath_103k: [difficulty_band]
+    numinamath_1_5: ["meta:question_type", "meta:synthetic"]
+    deepscaler_difficulty: [difficulty_band]
+  difficulty_band_width: {deepmath_103k: 1.0, deepscaler_difficulty: 25.0}
+  nested_index_sizes: [10000, 50000, 200000]
+  queries_per_source: 1000
+retrieval:                          # provisional semantic evaluation grid: 24 combinations, nothing is selected
+  top_k: [10, 25, 50, 100]
+  similarity_thresholds: [0.70, 0.75, 0.80, 0.85, 0.90, 0.95]
+  complete_population_limit: 5000   # miniature correctness reference only: exhaustive search, never production
+# D5: a protected question that is too long for the semantic search blocks every discovery question; no exception is approved. A future one names
+# every affected record, preserves its content, measures their number, sources and lengths, and evaluates an alternative over the full context
+# or an independently validated retrieval procedure. Until then the gap blocks a scientific release.
+#
+# D6: exact one-sided 95 % bounds for single metrics, families kept inside one partition, controlled and natural evidence apart. They are no
+# simultaneous statement; a formal qualification first fixes the jointly required metrics and a simultaneous procedure.
+challenge:
+  composition: {equivalent: 500, leakage_relevant: 500, hard_negative: 500, ordinary_independent: 250, ambiguous: 250}
+  development_pairs: 800
+  acceptance_pairs: 1200
+# Provisional engineering targets. They are not scientific qualification thresholds and nothing qualifies by them.
+targets:
+  exact_identity_retrieval: 1.0
+  equivalence_retrieval_recall: 0.99
+  leakage_retrieval_recall: 0.98
+  protected_equivalence_retrieval: 1.0
+  verifier_equivalence_precision: 0.99
+  verifier_equivalence_recall: 0.98
+  verifier_leakage_precision: 0.98
+  verifier_leakage_recall: 0.98
+  silent_candidate_truncation: 0
+  silent_acceptance_of_unresolved_pairs: 0
+representative_policy: {policy_id: approved-natural-wording-v1, seed: 20261225}
+audit_pairs: 200
+min_free_disk_bytes: 5368709120
+# Every projection input is null: no price, throughput or candidate density is known.
+scenarios: []

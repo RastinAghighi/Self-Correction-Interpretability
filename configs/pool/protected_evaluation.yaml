@@ -1,0 +1,15 @@
+schema_version: 1
+# ACTIVE, LOCKED list of protected evaluation datasets (D-007, D-010, D-012, D-013). Moved here unchanged from the
+# retired configs/experiments/collection_targets.yaml in M2 (2026-12-05): protection was a property of the evaluation
+# design, never of the slot architecture. Registry.load requires this list and every dataset's own `protected` flag to
+# agree exactly, so demoting an evaluation set to discovery needs a deliberate change here as well as in its dataset
+# file (and changes the recorded config digest). Protected data always takes precedence over discovery eligibility.
+status: locked
+decisions: [D-007, D-010, D-012, D-013]
+protected_evaluation_datasets:
+  - omni_math
+  - gsm8k
+  - math500
+  - matharena_final_answer
+  - lemma
+  - humanevalplus

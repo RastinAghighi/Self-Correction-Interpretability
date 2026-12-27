@@ -30,7 +30,8 @@ PosStrictInt = Annotated[int, Strict(), Field(gt=0)]
 StrictBool = Annotated[bool, Strict()]
 TokenId = NonNegStrictInt
 
-Namespace = Literal["test", "scientific"]
+# "technical" (TV-I2.1): real executions made to validate the pipeline. As strict as "scientific", never eligible as it.
+Namespace = Literal["test", "scientific", "technical"]
 Precision = Literal["bf16", "fp16", "fp32"]
 HookSite = Literal["resid_post"]
 """Only resid_post (output of decoder layer L, zero-based, before the final norm for the last layer) is defined.
@@ -58,10 +59,10 @@ class RecordProvenance(ContractModel):
     def _synthetic_is_test_only(self) -> "RecordProvenance":
         if self.synthetic and self.namespace != "test":
             raise ValueError("synthetic records may only exist in the 'test' namespace")
-        if self.namespace == "scientific":
+        if self.namespace != "test":
             if self.code_commit is None or self.code_dirty is not False or self.config_digest is None:
                 raise ValueError(
-                    "scientific records require a clean committed code state (code_commit, code_dirty=false) "
+                    f"{self.namespace} records require a clean committed code state (code_commit, code_dirty=false) "
                     "and a config_digest"
                 )
         return self
@@ -96,11 +97,11 @@ def portable_relpath(value: str) -> str:
 
 
 def ensure_scientific_model_pins(namespace: str, **revisions: Optional[str]) -> None:
-    """Scientific records must name immutable 40-hex revisions for every model/tokenizer they depend on."""
-    if namespace != "scientific":
+    """Scientific and technical records must name immutable 40-hex revisions for every model/tokenizer they depend on."""
+    if namespace == "test":
         return
     import re
 
     bad = [name for name, value in revisions.items() if value is None or not re.fullmatch(r"[0-9a-f]{40}", value)]
     if bad:
-        raise ValueError(f"scientific records require pinned 40-hex revisions for {bad}")
+        raise ValueError(f"{namespace} records require pinned 40-hex revisions for {bad}")

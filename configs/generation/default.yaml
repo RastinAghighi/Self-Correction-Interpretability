@@ -22,6 +22,5 @@ defaults:
   base_seed: 0                   # per-trace seeds are derived from (base_seed, experiment, problem, sample index)
   samples_per_question: 1        # research value OPEN (D-091); pilot/full require it explicitly
   hf_batch_size: 1               # >1 shares one RNG seed across the batch (recorded as seed_scope: batch)
-  vllm_batch_size: 256           # requests handed to one LLM.generate call (vLLM schedules internally)
   shard_size: 256
   max_attempts: 3                # generation errors are retried at most this many times per trace

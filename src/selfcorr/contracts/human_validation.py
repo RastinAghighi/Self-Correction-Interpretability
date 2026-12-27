@@ -23,7 +23,7 @@ from .base import ContractModel, Record, register_record
 from .common import NonNegStrictInt, ProblemId, RecordProvenance, Sha256Hex, TraceId
 from .reasoning_source import SourceKind
 from .semantic_annotation import SemanticAnnotation
-from .trace_annotation import TraceAnnotation
+from .trace_annotation import RevisedTraceId, TraceAnnotation
 
 # Either a token-aligned trace annotation or a char-only semantic annotation (Stage 5C, D-119); discriminated by
 # schema_name, so Stage 5B records (always trace annotations) parse unchanged.
@@ -333,7 +333,7 @@ class AdjudicationRecord(Record):
     schema_version: Literal[1] = 1
 
     adjudication_id: str = Field(pattern=r"^adj_[0-9a-f]{24}$")
-    trace_id: Optional[TraceId] = None               # natural / intervention trace ...
+    trace_id: Optional[Union[TraceId, RevisedTraceId]] = None   # natural / intervention / revised (M6) trace ...
     external_record_id: Optional[str] = None         # ... or external record (exactly one is set)
     plan_id: str
     submissions: list[SubmissionRef] = Field(min_length=2)

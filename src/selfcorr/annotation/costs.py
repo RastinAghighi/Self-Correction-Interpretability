@@ -19,22 +19,9 @@ from pydantic import Field, model_validator
 
 from ..contracts.base import ContractModel
 
-Quantity = Literal["measured", "estimated", "unknown"]
-
-
-class CostEntry(ContractModel):
-    kind: Quantity
-    amount: Optional[float] = Field(default=None, ge=0)
-    currency: Optional[str] = None
-    price_source: Optional[str] = None       # e.g. "RunPod price page, 2026-12-01" (estimated) or invoice id (measured)
-
-    @model_validator(mode="after")
-    def _check(self) -> "CostEntry":
-        if (self.kind == "unknown") != (self.amount is None):
-            raise ValueError("an amount is given exactly for measured or estimated costs")
-        if self.kind != "unknown" and (not self.currency or not self.price_source):
-            raise ValueError("measured and estimated costs need a currency and a source")
-        return self
+# M7 (D-298): defined in the dependency-free contract leaf and re-exported here unchanged (same classes), which
+# removes the circular import selfcorr.annotation.costs -> contracts -> contracts.compute -> annotation.costs.
+from ..contracts.cost_entry import CostEntry, Quantity  # noqa: E402,F401  (public re-export)
 
 
 class EnvironmentProfile(ContractModel):

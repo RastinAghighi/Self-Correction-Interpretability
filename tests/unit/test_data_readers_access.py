@@ -173,13 +173,16 @@ def test_online_access_under_the_network_block_fails_without_fallback():
     assert src.meter.consumed == 0
 
 
-def test_hub_source_is_dataset_only():
+def test_hub_source_never_reaches_model_weights():
+    """Datasets only, but for the two tokenizer files of the approved acquisition (GD-P1): no caller can name another file of a model repository."""
     import inspect
 
-    import selfcorr.data.access as access
     import selfcorr.data.provision as provision
 
-    text = inspect.getsource(access) + inspect.getsource(provision)
+    for only in (None, frozenset(), frozenset({"config.json"}), frozenset({"tokenizer.json", "model-00001-of-000002.safetensors"})):
+        with pytest.raises(AccessBlockedError, match="tokenizer_config.json"):
+            HubSource("a/b", "1" * 40, DataBudget(), repo_type="model", only=only)
+    text = inspect.getsource(provision)
     assert "model_info" not in text and "hf_hub_download" not in text
     assert 'repo_type="dataset"' in inspect.getsource(provision)  # snapshot downloads are dataset repos only
 

@@ -1,0 +1,26 @@
+# The software and the accelerator of TV-1 (TV-1-P4; ES1-ES8, ES16-ES20). A SPECIFICATION: nothing was built, installed or run from it.
+#
+# `python` and `packages` are the pins that the offline CPU suite passed with (constraints/models-test.lock.txt). That says nothing about
+# CUDA. Every `null` is something that only the real machine or the image registry can tell; while one is left, a real TV-1 is refused.
+# To establish them: docs/TV_RESEARCHER_QUICK_START.md, section "Machine". Then write the values here, state the evidence and commit.
+format: tv-environment/1
+python: "3.12"
+packages:                         # exact versions; a local build tag such as +cu... is compared with `torch_build`
+  torch: "2.14.0"
+  transformers: "5.20.2"
+  tokenizers: "0.23.3"
+  safetensors: "0.8.0"
+  numpy: "2.5.5"
+platform: Linux
+accelerator: H200                 # exactly one; BF16 is required by the approved precision and has no fallback
+verified:
+  image: null                     # base image with its digest, name@sha256:...
+  torch_build: null               # what follows the + in torch.__version__
+  cuda: null                      # torch.version.cuda
+  driver: null                    # torch._C._cuda_getDriverVersion(), a number; NOT the version that nvidia-smi prints
+  evidence: null                  # where these were read, and by whom
+volume:                           # planned, not provisioned
+  size_gb: 100
+  kind: standard persistent network volume
+  mount: /workspace               # an example; every command takes its locations as arguments
+  layout: {workspace: accounting and launches, output: activation store and results, model: pinned model files, tokenizer: pinned tokenizer files}

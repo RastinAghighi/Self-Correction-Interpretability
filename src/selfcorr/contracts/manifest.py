@@ -94,7 +94,7 @@ class RunManifest(Record):
             raise ValueError("run_id does not embed the manifest's config digest prefix")
         if not self.run_relpath.startswith(f"{self.artifact_namespace}/"):
             raise ValueError("run_relpath must live inside the manifest's artifact namespace")
-        if (self.mode == "test") != (self.artifact_namespace == "test"):
+        if self.artifact_namespace != ("test" if self.mode == "test" else "scientific"):
             raise ValueError("test runs write to the test namespace; pilot/full runs to the scientific namespace")
         if self.dry_run and self.status != "planned":
             raise ValueError("a dry-run manifest can only have status 'planned'")

@@ -37,7 +37,7 @@ TRACKED_PACKAGES = (
 def _git(repo_root: Path, *args: str) -> Optional[str]:
     try:
         result = subprocess.run(
-            ["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=15, check=False
+            ["git", "--no-optional-locks", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=15, check=False
         )
     except (OSError, subprocess.TimeoutExpired):
         return None

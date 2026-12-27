@@ -32,8 +32,9 @@ def test_plan_and_manifest_for_every_dataset(registry, repo_root, tmp_path, data
     elif mode == "test":
         assert not failed, failed
     else:
-        # Dataset ownership is OPEN, so no pilot/full run can pass yet.
-        assert "experiment_assignment" in failed and "authorization" in failed
+        # M2: no legacy per-dataset pilot/full run can pass: the shared-pool prerequisites (validated master-pool
+        # release, research-role assignment, M3-M6 pipeline) replace the retired ownership gate (D-133, D-158).
+        assert "shared_pool_prerequisites" in failed and "authorization" in failed
 
     manifest = build_manifest(plan, registry, dry_run=True, repo_root=repo_root, now=NOW)
     assert manifest.dataset_id == dataset_id and manifest.mode == mode

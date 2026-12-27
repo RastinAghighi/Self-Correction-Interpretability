@@ -3,7 +3,7 @@
 The roles are evaluated separately; none implies another:
 
 =================================  ==============================================================================
-``natural_discovery_population``   counts toward the seven discovery experiments and their quotas: natural
+``natural_discovery_population``   counts toward the pooled collection planning (D-139; the seven-experiment quotas were retired in M2): natural
                                    discovery traces only (D-005, D-036, D-118).
 ``primary_probe_training``         activation examples for the primary P1–P5 probes: a ``TraceAnnotation`` of a
                                    natural discovery trace with verified original-token alignment (and timing in

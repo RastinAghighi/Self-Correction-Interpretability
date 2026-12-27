@@ -1,0 +1,33 @@
+# How the answers of the provider's API are read (TV-1-P5; PB1-PB21; before: TV-1-P4).
+#
+# `documented` is what the approved requirements state about the Runpod REST API v2. NOBODY COMPARED IT WITH A REAL ANSWER. Where they name
+# no field, `path` is null and `look_for` lists names that `tv.py inspect-provider` looks for; these are questions and no claims.
+#
+# `binding` is what an execution uses: null until a person has compared one real answer, and until then every real execution is refused. To
+# establish it, run `inspect-provider` once on a rented Pod, look up what is still open in the documentation, write the entries of
+# `RunpodBinding` (src/selfcorr/validation/technical/provider.py) here, say in `evidence` what they were compared with, and commit. A later
+# Pod needs no new commit. Without `billing_url` no bill is asked for and no permission for billing is needed. `on_demand` is stated only
+# if the API says it; otherwise the provisioning evidence of each allocation does. The credential never belongs into this file.
+format: tv-provider-binding/2
+documented:
+  basis: approved requirements PB2-PB13 of TV-1-P5; no real answer was seen
+  pod_url: "https://api.runpod.io/v2/pods/{pod}"
+  credential_variable: RUNPOD_API_KEY          # a key with permission to read Pods and nothing more
+  authorization: "Bearer {credential}"
+  own_pod_variable: RUNPOD_POD_ID
+  fields:
+    pod_id: {path: null, look_for: [id, podId]}
+    started_at: {path: startedAt}
+    shutdown_at: {path: stopAt}
+    hourly_cost: {path: cost}                  # a rate for one hour, no bill
+    running: {path: null, look_for: [status, state, desiredStatus, lifecycle.state], any_of: [RUNNING]}
+    never_restarts: {path: restarts.policy, any_of: [NEVER]}
+    unlocked: {path: locked, any_of: [false]}
+    interruptible: {path: null, look_for: [spot, interruptible]}
+    secure_cloud: {path: null, look_for: [cloud, cloudType, secureCloud]}
+    gpu: {path: null, look_for: [gpu.name, gpu.id, gpu.type, gpuTypeId]}
+    gpu_count: {path: null, look_for: [gpu.count, gpuCount]}
+    data_center: {path: null, look_for: [dataCenter, dataCenterId, dataCenter.id]}
+    image: {path: null, look_for: [image, imageName]}
+    volume_id: {path: null, look_for: [networkVolumeId, networkVolume.id]}
+binding: null

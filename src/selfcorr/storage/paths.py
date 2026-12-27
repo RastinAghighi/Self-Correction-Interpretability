@@ -20,7 +20,7 @@ from typing import Literal, Optional, Union
 from ..errors import ArtifactPathError
 
 ARTIFACT_ROOT_ENV = "SELFCORR_ARTIFACT_ROOT"
-NAMESPACES = ("test", "scientific")
+NAMESPACES = ("test", "scientific", "technical")       # technical: TV-I2.1, never a source of research material
 STAGE_DIRS = (
     "manifests",
     "problems",

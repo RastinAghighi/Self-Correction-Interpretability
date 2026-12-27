@@ -46,7 +46,8 @@ PIPELINE: tuple[StageSpec, ...] = (
     StageSpec("generate_traces", "Sample reasoning traces and store exact token ids (use `selfcorr generate`)", 4,
               False),
     StageSpec("annotate_traces", "Judge intermediate errors/corrections; verify final answers", 4, False),
-    StageSpec("select_and_split", "Select labelled traces to quotas; group-disjoint 80/10/10 split", 4, False),
+    StageSpec("select_and_split", "Select labelled traces for outcome-blind research roles assigned per leakage group "
+              "(M2 role manifest; the historical 80/10/10 split is retired, D-138)", 4, False),
     StageSpec("extract_activations", "Replay exact tokens and store per-layer activations", 5, False),
     StageSpec("train_probes", "Per-layer linear probes on train, selected on validation", 6, False),
     StageSpec("extract_directions", "Probe-weight and difference-of-means (CAA) directions", 6, False),

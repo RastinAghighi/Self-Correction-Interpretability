@@ -11,7 +11,7 @@ from typing import Callable, Iterator, Optional
 from .. import __version__
 from ..config.loader import repo_root_from_package
 from ..config.registry import Registry
-from ..config.schema import DatasetConfig, ExperimentSlot, ModelConfig, ProfileConfig
+from ..config.schema import DatasetConfig, ModelConfig, ProfileConfig
 from ..contracts.manifest import RunManifest
 from ..errors import ConfigError
 from ..storage.ids import new_run_id
@@ -29,8 +29,7 @@ class RunPlan:
     request: RunRequest
     dataset: DatasetConfig
     profile: ProfileConfig
-    experiment: Optional[ExperimentSlot]
-    experiment_key: str
+    experiment_key: str          # legacy per-dataset run key (no experiment slot exists since M2, D-133)
     subject_model: ModelConfig
     annotator_model: Optional[ModelConfig]
     question_budget: Optional[int]
@@ -51,7 +50,7 @@ class RunPlan:
             "dataset": {"id": self.dataset.id, "display_name": self.dataset.display_name, "role": self.dataset.role},
             "mode": self.profile.mode,
             "profile": self.profile.id,
-            "experiment": None if self.experiment is None else {"id": self.experiment.id, "owner": self.experiment.owner},
+            "pool_binding": None,   # legacy per-dataset plan: no master-pool release or role assignment (M2)
             "experiment_key": self.experiment_key,
             "subject_model": _model_dict(self.subject_model),
             "annotator_model": None if self.annotator_model is None else _model_dict(self.annotator_model),
@@ -80,9 +79,9 @@ def _model_dict(model: ModelConfig) -> dict:
 
 def _question_budget(registry: Registry, dataset: DatasetConfig, profile: ProfileConfig) -> Optional[int]:
     cap = profile.resource_limits.max_questions_per_dataset
-    if cap is None:
-        cap = registry.collection.initial_candidate_pool
     available = dataset.available_rows()
+    if cap is None:   # no per-experiment candidate pool exists any more (D-004 superseded by D-139)
+        return available
     if available is None:
         return cap
     return min(cap, available)
@@ -94,15 +93,14 @@ def build_plan(registry: Registry, request: RunRequest, *, repo_root: Optional[P
         raise ConfigError(f"unknown mode {request.mode!r}; expected one of {MODES}")
     dataset = registry.dataset(request.dataset)
     profile = registry.profile(request.mode)
-    experiment = registry.experiment_for_dataset(dataset.id)
     subject = registry.model(profile.subject_model)
     annotator = registry.model(profile.annotator_model) if profile.annotator_model else None
     repo_root = repo_root or repo_root_from_package()
     root, source = resolve_artifact_root(request.artifact_root, default=repo_root / "artifacts", env=env)
     layout = ArtifactLayout.for_namespace(root, profile.artifact_namespace)
-    experiment_key = experiment.id if experiment else f"unassigned_{dataset.id}"
+    experiment_key = f"unassigned_{dataset.id}"
     gates = evaluate_gates(
-        registry, request, dataset=dataset, profile=profile, experiment=experiment, subject=subject,
+        registry, request, dataset=dataset, profile=profile, subject=subject,
         annotator=annotator, artifact_root=root, artifact_root_source=source, repo_root=repo_root,
     )
     warnings = [f"{dataset.id}: {issue}" for issue in dataset.unresolved]
@@ -110,7 +108,7 @@ def build_plan(registry: Registry, request: RunRequest, *, repo_root: Optional[P
     if required:
         warnings.append(f"{dataset.id}: required exclusions {required} must be applied by the adapter")
     return RunPlan(
-        request=request, dataset=dataset, profile=profile, experiment=experiment, experiment_key=experiment_key,
+        request=request, dataset=dataset, profile=profile, experiment_key=experiment_key,
         subject_model=subject, annotator_model=annotator, question_budget=_question_budget(registry, dataset, profile),
         available_rows=dataset.available_rows(), artifact_root=root, artifact_root_source=source, layout=layout,
         gates=gates, warnings=warnings,
@@ -134,7 +132,6 @@ def build_manifest(plan: RunPlan, registry: Registry, *, dry_run: bool, repo_roo
          "status": "pending" if s.implemented else "not_implemented"}
         for s in plan.stages
     ]
-    collection = registry.collection
     return RunManifest.model_validate(
         {
             "run_id": run_id,
@@ -143,7 +140,7 @@ def build_manifest(plan: RunPlan, registry: Registry, *, dry_run: bool, repo_roo
             "mode": plan.profile.mode,
             "profile_id": plan.profile.id,
             "dataset_id": plan.dataset.id,
-            "experiment_id": plan.experiment.id if plan.experiment else None,
+            "experiment_id": None,
             "experiment_key": plan.experiment_key,
             "resume_requested": plan.request.resume,
             "created_at": now,
@@ -154,9 +151,9 @@ def build_manifest(plan: RunPlan, registry: Registry, *, dry_run: bool, repo_roo
             "annotator_model": _model_ref(plan.annotator_model),
             "question_budget": plan.question_budget,
             "collection_targets": {
-                "class_targets": dict(collection.class_targets),
-                "split_allocations": {k: dict(v) for k, v in collection.split_allocations.items()},
-                "initial_candidate_pool": collection.initial_candidate_pool,
+                "architecture": "shared_master_pool",
+                "planning_config": "collection/targets.yaml",
+                "per_experiment_targets": None,   # retired (D-004/D-005 superseded by D-139)
             },
             "stages": stage_entries,
             "gates": [g.to_dict() for g in plan.gates],

@@ -15,9 +15,9 @@ truncation before the horizon (``censored``, never negative).
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional, Union
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, StringConstraints, model_validator
 
 from .base import ContractModel, Record, register_record
 from .common import AnnotationId, NonNegStrictInt, PosStrictInt, ProblemId, RecordProvenance, Sha256Hex, TraceId
@@ -103,8 +103,8 @@ class ProbeLabelSet(Record):
 
     label_set_id: str = Field(pattern=r"^plset_[0-9a-f]{24}$")
     annotation_id: AnnotationId
-    trace_id: TraceId
-    problem_id: ProblemId
+    trace_id: Union[TraceId, Annotated[str, StringConstraints(pattern=r"^rtrace_[0-9a-f]{24}$")]]
+    problem_id: Optional[ProblemId] = None          # M6: revised ReasoningTrace label sets carry none (D-259)
     group_id: str = Field(min_length=1)
     dataset_split: Optional[str] = None
     experiment_id: Optional[str] = None
@@ -121,6 +121,8 @@ class ProbeLabelSet(Record):
 
     @model_validator(mode="after")
     def _check(self) -> "ProbeLabelSet":
+        if self.trace_id.startswith("rtrace_") != (self.problem_id is None):
+            raise ValueError("a legacy label set names its problem; a revised ReasoningTrace label set does not")
         if self.derivation_status != "derived":
             if self.candidates or not self.status_reason:
                 raise ValueError("an underived label set has no candidates and states why")

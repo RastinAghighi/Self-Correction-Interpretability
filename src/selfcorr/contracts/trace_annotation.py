@@ -26,9 +26,9 @@ fixtures; new annotation work uses this record.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Annotated, Literal, Optional
+from typing import Annotated, ClassVar, Literal, Optional, Union
 
-from pydantic import Field, JsonValue, StringConstraints, model_validator
+from pydantic import Field, JsonValue, StringConstraints, model_serializer, model_validator
 
 from ..storage.ids import artifact_id
 from .base import ContractModel, Record, register_record
@@ -379,14 +379,42 @@ class JudgeRef(ContractModel):
         return self
 
 
+RevisedTraceId = Annotated[str, StringConstraints(pattern=r"^rtrace_[0-9a-f]{24}$")]
+
+
+class RevisedAnnotationSubject(ContractModel):
+    """M6 (D-259): binds an annotation to ONE accepted revised-pipeline ``ReasoningTrace`` - its exact identity, the
+    authoritative digest of its published bytes (the completion record's ``trace_sha256``), the generation attempt
+    and the master-pool / research-role identity it was generated under. Legacy ``GenerationTrace`` annotations never
+    carry it."""
+
+    trace_kind: Literal["reasoning_trace"] = "reasoning_trace"
+    protocol_id: str = Field(min_length=1)
+    attempt_id: str = Field(pattern=r"^att_[0-9a-f]{24}$")
+    collection_assignment_id: str = Field(pattern=r"^coll_[0-9a-f]{24}$")
+    canonical_question_id: str = Field(pattern=r"^cq_[0-9a-f]{24}$")
+    leakage_group_id: str = Field(pattern=r"^lgrp_[0-9a-f]{24}$")
+    research_role: str = Field(min_length=1)
+    dedup_release_id: str = Field(pattern=r"^drel_[0-9a-f]{24}$")
+    role_manifest_id: str = Field(pattern=r"^rolemf_[0-9a-f]{24}$")
+    trace_sha256: Sha256Hex                         # authoritative completion digest of the trace bytes
+    question_wording_sha256: Sha256Hex              # exact problem text shown to the judge
+    model_id: str = Field(min_length=1)
+    model_revision: Optional[str] = None
+    tokenizer_revision: Optional[str] = None
+
+
 @register_record
 class TraceAnnotation(Record):
     schema_name: Literal["trace_annotation"] = "trace_annotation"
     schema_version: Literal[1] = 1
+    # M6: optional additive fields are omitted from serialization when unset, so every legacy record and its
+    # canonical bytes are unchanged
+    _OMIT_WHEN_NONE: ClassVar[tuple[str, ...]] = ("revised_subject",)
 
     annotation_id: AnnotationId
-    trace_id: TraceId
-    problem_id: ProblemId
+    trace_id: Union[TraceId, RevisedTraceId]
+    problem_id: Optional[ProblemId] = None
     experiment_id: Optional[str] = None
     group_id: Optional[str] = None
     dataset_split: Optional[str] = None
@@ -406,6 +434,15 @@ class TraceAnnotation(Record):
     judge: JudgeRef
     attempts: list[JudgeAttempt] = []
     provenance: RecordProvenance
+    revised_subject: Optional[RevisedAnnotationSubject] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler):
+        data = handler(self)
+        for k in self._OMIT_WHEN_NONE:
+            if data.get(k) is None:
+                data.pop(k, None)
+        return data
 
     # ---- helpers -------------------------------------------------------------------------------------------
     def event(self, event_id: str) -> Event:
@@ -431,6 +468,15 @@ class TraceAnnotation(Record):
     # ---- validation ----------------------------------------------------------------------------------------
     @model_validator(mode="after")
     def _check(self) -> "TraceAnnotation":
+        revised = self.trace_id.startswith("rtrace_")
+        if revised:
+            rs = self.revised_subject
+            if rs is None or self.problem_id is not None or self.experiment_id is not None or \
+                    self.dataset_split is not None or self.group_id != rs.leakage_group_id:
+                raise ValueError("a revised ReasoningTrace annotation binds its revised subject, uses the leakage "
+                                 "group as group identity and carries no legacy problem/experiment/split identity")
+        elif self.revised_subject is not None or self.problem_id is None:
+            raise ValueError("a legacy GenerationTrace annotation has a problem_id and no revised subject")
         check_status_and_review(self.status, self.status_reason, self.events, self.relations, self.review_flags,
                                 self.review_status)
         check_attempts(self.status, self.attempts)

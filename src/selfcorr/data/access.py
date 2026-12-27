@@ -8,8 +8,8 @@ Three explicitly different access paths (never substituted for one another):
 
 If a live read fails, the error propagates (``DataAccessError`` subclasses). Nothing ever falls back to fixtures.
 
-Hub access uses the official ``huggingface_hub`` client only for ``repo_type="dataset"``; this module cannot
-download models. Tokens are read by ``huggingface_hub`` from ``HF_TOKEN``; they are never logged or stored, and
+Hub access uses the official ``huggingface_hub`` client. A model repository is opened only for the two tokenizer files
+(``FROM_A_MODEL_REPOSITORY``, GD-P1); nothing here can download weights. Tokens are read by ``huggingface_hub`` from ``HF_TOKEN``; they are never logged or stored, and
 error messages are scrubbed of anything token-like.
 """
 
@@ -46,6 +46,7 @@ class SourceFile:
     path: str          # path relative to the repository / snapshot / fixture root, POSIX separators
     size: Optional[int]
     sha256: Optional[str] = None  # LFS content hash when the Hub provides one
+    git_blob_sha1: Optional[str] = None  # git's name of a file that is not in LFS; not the SHA-1 of its content
 
 
 class SourceAccess:
@@ -60,6 +61,13 @@ class SourceAccess:
         raise NotImplementedError
 
     def open(self, path: str) -> IO[bytes]:
+        raise NotImplementedError
+
+    def verify_revision(self) -> dict:
+        raise NotImplementedError
+
+    def fetch(self, path: str, directory: Path) -> None:
+        """Transfer one complete file to ``directory/path``. Only for an acquisition (:mod:`.acquisition`)."""
         raise NotImplementedError
 
     def match(self, pattern: str) -> list[SourceFile]:
@@ -113,6 +121,8 @@ class SnapshotSource(_LocalDirSource):
                 raise SourceRevisionError(
                     f"snapshot at {self.root} is {meta.get('repo_id')}@{meta.get('revision')}, expected {repo_id}@{revision}"
                 )
+            if (meta.get("acquisition") or {}).get("origin") == "fixture":
+                self.origin = "fixture"                 # invented files keep their origin, wherever they lie (GD-P1)
 
 
 # -- Hugging Face Hub ----------------------------------------------------------------------------------------------
@@ -186,13 +196,19 @@ def with_retries(fn: Callable, *, budget: DataBudget, repo_id: str, revision: st
             raise mapped from None
 
 
+FROM_A_MODEL_REPOSITORY = frozenset({"tokenizer.json", "tokenizer_config.json"})
+
+
 class HubSource(SourceAccess):
     """Bounded, metered reads of one dataset repository at one pinned revision."""
 
     origin = "upstream"
 
-    def __init__(self, repo_id: str, revision: str, budget: DataBudget, meter: Optional[ByteMeter] = None):
-        self.repo_id, self.revision, self.budget = repo_id, revision, budget
+    def __init__(self, repo_id: str, revision: str, budget: DataBudget, meter: Optional[ByteMeter] = None, *, repo_type: str = "dataset",
+                 only: Optional[frozenset[str]] = None):
+        if repo_type != "dataset" and not (only and only <= FROM_A_MODEL_REPOSITORY):
+            raise AccessBlockedError(f"a model repository is opened only for {sorted(FROM_A_MODEL_REPOSITORY)} (GD-P1)")
+        self.repo_id, self.revision, self.budget, self.repo_type, self.only = repo_id, revision, budget, repo_type, only
         self.meter = meter or ByteMeter(budget.max_download_bytes)
         hub, _ = _hub()
         self._api = hub.HfApi()
@@ -205,8 +221,8 @@ class HubSource(SourceAccess):
 
     def verify_revision(self) -> dict:
         """Resolve the pinned revision through the Hub API; refuse a mismatch (no silent substitution)."""
-        info = self._call(lambda: self._api.dataset_info(self.repo_id, revision=self.revision,
-                                                          timeout=self.budget.request_timeout_s))
+        about = self._api.dataset_info if self.repo_type == "dataset" else self._api.model_info
+        info = self._call(lambda: about(self.repo_id, revision=self.revision, timeout=self.budget.request_timeout_s))
         if getattr(info, "sha", None) != self.revision:
             raise SourceRevisionError(f"{self.repo_id}: requested {self.revision}, Hub resolved {getattr(info, 'sha', None)}")
         self.info = {"sha": info.sha, "gated": getattr(info, "gated", None),
@@ -216,12 +232,21 @@ class HubSource(SourceAccess):
     def list_files(self) -> list[SourceFile]:
         if self._files is None:
             entries = self._call(lambda: list(self._api.list_repo_tree(
-                self.repo_id, repo_type="dataset", revision=self.revision, recursive=True)))
-            self._files = sorted((SourceFile(e.path, getattr(e, "size", None), _lfs_sha(e)) for e in entries
+                self.repo_id, repo_type=self.repo_type, revision=self.revision, recursive=True)))
+            self._files = sorted((SourceFile(e.path, getattr(e, "size", None), _lfs_sha(e), None if getattr(e, "lfs", None) else getattr(e, "blob_id", None))
+                                  for e in entries
                                   if getattr(e, "size", None) is not None), key=lambda f: f.path)
         return self._files
 
+    def fetch(self, path: str, directory: Path) -> None:
+        if self.only is not None and path not in self.only:
+            raise AccessBlockedError(f"{path} is not one of the files that were named")
+        hub, _ = _hub()
+        self._call(lambda: hub.hf_hub_download(self.repo_id, path, repo_type=self.repo_type, revision=self.revision, local_dir=str(directory)))
+
     def open(self, path: str) -> IO[bytes]:
+        if self.repo_type != "dataset":
+            raise AccessBlockedError("only a dataset is read in ranges")
         url = f"datasets/{self.repo_id}@{self.revision}/{path}"
         handle = self._call(lambda: self._fs.open(url, "rb", block_size=RANGE_BLOCK, cache_type="none"))
         return _meter_file(handle, self.meter, path, self)

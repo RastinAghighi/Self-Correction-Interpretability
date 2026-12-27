@@ -63,7 +63,8 @@ def check_annotation_against_trace(annotation: AnnotationRecord, trace: Generati
 
 
 def check_problem_against_registry(problem: ProblemRecord, registry: "Registry") -> None:
-    """A problem's protection status, owner and source revision are derived from the registry, never trusted.
+    """A problem's protection status and source revision are derived from the registry, never trusted; since M2 no
+    record may claim an owning experiment (exclusive dataset ownership, D-001, was superseded by D-133).
 
     Without this check a record from a protected dataset could declare ``protected_evaluation: false`` and enter a
     training split: record-level validation only sees the self-declared flag. Every stage that ingests or splits
@@ -78,10 +79,9 @@ def check_problem_against_registry(problem: ProblemRecord, registry: "Registry")
             f"registry ({ds.id!r} protected={ds.protected})"
         )
     if problem.owner_experiment is not None:
-        slot = registry.experiment_for_dataset(ds.id)
-        if slot is None or slot.id != problem.owner_experiment:
-            raise SchemaError(f"problem {problem.problem_id}: owner {problem.owner_experiment!r} is not the experiment "
-                              f"assigned to {ds.id!r} ({slot.id if slot else 'none: ownership OPEN'})")
+        raise SchemaError(f"problem {problem.problem_id}: owner_experiment {problem.owner_experiment!r} claims exclusive "
+                          "dataset ownership, which no longer exists (D-001 superseded by the shared master pool, "
+                          "D-133); the field is kept only for reading historical records")
     if not problem.provenance.synthetic:
         pinned = getattr(ds.source, "revision", None)
         if pinned is not None and problem.source_revision != pinned:

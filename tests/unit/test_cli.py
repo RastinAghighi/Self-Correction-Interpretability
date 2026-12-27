@@ -48,17 +48,29 @@ def test_list_datasets(capsys):
     code, out, _ = run(capsys, "list", "datasets", "--json")
     assert code == 0
     rows = json.loads(out)
-    assert len(rows) == 14 and all(r["experiment"] is None for r in rows)
+    # M2: no experiment column; every registered dataset shows its master-pool admission state instead.
+    assert len(rows) == 14 and "experiment" not in rows[0]
+    states = {r["id"]: r["pool_admission"] for r in rows}
+    assert states["deepmath_103k"] == "candidate" and states["omni_math"] == "protected_evaluation"
+    assert "admitted" not in states.values()
     code, out, _ = run(capsys, "list", "datasets", "--role", "classifier_eval", "--json")
     assert [r["id"] for r in json.loads(out)] == ["omni_math"]
     code, out, _ = run(capsys, "list", "datasets")
-    assert code == 0 and "OPEN" in out and "deepmath_103k" in out
+    assert code == 0 and "candidate" in out and "deepmath_103k" in out
 
 
-@pytest.mark.parametrize("kind", ["models", "profiles", "experiments", "stages", "adapters"])
+@pytest.mark.parametrize("kind", ["models", "profiles", "stages", "adapters"])
 def test_list_other_registries(capsys, kind):
     code, out, _ = run(capsys, "list", kind, "--json")
     assert code == 0 and json.loads(out)
+
+
+def test_experiment_slots_are_no_longer_listable(capsys):
+    # M2 (D-133): experiment slots are not part of the active registry.
+    with pytest.raises(SystemExit):
+        main(["list", "experiments"])
+    with pytest.raises(SystemExit):
+        main(["show", "experiment", "slot_01"])
 
 
 def test_show_resolves_aliases_and_keeps_yaml_field_names(capsys):
@@ -71,9 +83,20 @@ def test_show_resolves_aliases_and_keeps_yaml_field_names(capsys):
 
 def test_validate_and_quotas(capsys):
     code, out, _ = run(capsys, "validate")
-    assert code == 0 and out.startswith("OK:") and "ownership OPEN for 7" in out
+    assert code == 0 and out.startswith("OK:") and "no experiment slots (D-133)" in out and "admitted" not in out
+    code, out, _ = run(capsys, "validate", "--json")
+    summary = json.loads(out)
+    assert "experiments" not in summary and summary["architecture"] == "shared_master_pool"
     code, out, _ = run(capsys, "quotas", "--json")
-    assert code == 0 and json.loads(out)["aggregate"]["labelled_traces"] == 140000
+    pooled = json.loads(out)
+    # pooled planning: ~140K is a planning estimate, 160 = 32 x 5 base classifiers (D-139, D-150); no quotas
+    assert code == 0 and pooled["initial_selected_traces_estimate"] == 140000 and pooled["base_pooled_classifiers"] == 160
+    assert pooled["per_experiment_quotas"] is None and "final_corpus_size" in pooled["unset_provisional_parameters"]
+    code, out, _ = run(capsys, "quotas", "--historical", "--json")
+    hist = json.loads(out)
+    # the superseded arithmetic stays readable, labelled historical (D-005: 140,000 / 224)
+    assert hist["status"] == "historical_superseded" and hist["aggregate"]["labelled_traces"] == 140000
+    assert hist["aggregate"]["layer_classifiers_per_extraction_position"] == 224
 
 
 def test_plan_test_mode(capsys, tmp_path):
@@ -109,7 +132,9 @@ def test_real_test_mode_run_fails_explicitly_and_writes_nothing(capsys, tmp_path
 @pytest.mark.parametrize("mode, flag", [("pilot", "--authorize-pilot"), ("full", "--authorize-full")])
 def test_gpu_modes_are_refused_without_authorization(capsys, mode, flag):
     code, _, err = run(capsys, "run", "--dataset", "deepmath", "--mode", mode)
-    assert code == 3 and "refused" in err and flag in err and "D-001" in err
+    # M2: the refusal no longer cites dataset ownership (D-001) but the missing shared-pool prerequisites.
+    assert code == 3 and "refused" in err and flag in err and "shared_pool_prerequisites" in err and "D-133" in err
+    assert "D-001" not in err
 
 
 def test_refused_plan_reports_gates_and_exit_code(capsys):

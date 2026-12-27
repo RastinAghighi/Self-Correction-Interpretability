@@ -21,7 +21,9 @@ def test_real_configuration_loads_and_has_stable_digest(registry):
     assert Registry.load(registry.config_dir).config_digest == registry.config_digest
     # Every loaded file is accounted for in the digest map, with POSIX-style relative paths.
     assert all("\\" not in rel and not rel.startswith("/") for rel in registry.file_digests)
-    assert "experiments/collection_targets.yaml" in registry.file_digests
+    # M2: the locked protected list moved out of the retired slot-era targets file; slot files are not loaded.
+    assert "pool/protected_evaluation.yaml" in registry.file_digests
+    assert not any(rel.startswith(("experiments/", "historical/")) for rel in registry.file_digests)
 
 
 def test_duplicate_yaml_keys_are_rejected():
@@ -96,9 +98,17 @@ def test_yml_extension_is_not_silently_ignored(config_copy):
         Registry.load(config_copy)
 
 
-def test_unexpected_experiment_file_is_rejected(config_copy):
+def test_retired_experiment_directory_is_rejected(config_copy, monkeypatch):
+    # M2: a restored configs/experiments/ (the retired slot architecture) is refused, never silently ignored, and the
+    # historical target-set selector cannot be applied to the active registry.
+    (config_copy / "experiments").mkdir()
     (config_copy / "experiments" / "my_notes.yaml").write_text("a: 1\n", encoding="utf-8")
-    with pytest.raises(ConfigError, match="unexpected files"):
+    with pytest.raises(ConfigError, match="slot architecture was retired"):
+        Registry.load(config_copy)
+    (config_copy / "experiments" / "my_notes.yaml").unlink()
+    (config_copy / "experiments").rmdir()
+    monkeypatch.setenv("SELFCORR_COLLECTION_TARGETS", "reduced")
+    with pytest.raises(ConfigError, match="historical slot-era target set"):
         Registry.load(config_copy)
 
 

@@ -39,6 +39,8 @@ MODEL_DATA = re.compile(r"(?i)\.(safetensors|bin|pt|pth|ckpt|gguf|onnx|npy|npz|h
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}")
 EMAIL_OK = re.compile(r"(?i)@(example\.(com|org|invalid)|users\.noreply\.github\.com)$")
 LARGE = 1_000_000
+# an unrelated local file of the owner (TV-I2.3): dropped by name, before anything looks at it
+UNRELATED = frozenset({"tatus --short"})
 
 CATEGORIES = [
     ("Source code", lambda p: p.startswith("src/") and not p.startswith("src/selfcorr/annotation/human/webtool_assets/")),
@@ -61,7 +63,7 @@ CATEGORIES = [
 def files() -> list[str]:
     out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--cached", "--others", "--exclude-standard"],
                          capture_output=True, text=True, check=True).stdout.splitlines()
-    return sorted(p for p in out if (ROOT / p).is_file())
+    return sorted(p for p in out if p not in UNRELATED and (ROOT / p).is_file())
 
 
 def scan(paths: list[str]) -> dict[str, list[str]]:

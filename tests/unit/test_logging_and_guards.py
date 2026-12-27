@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import socket
+from importlib import import_module
+from importlib.util import find_spec
 
 import pytest
 
@@ -84,3 +86,12 @@ def test_offline_environment_context_restores(monkeypatch):
     with guards.offline_environment():
         assert os.environ["HF_HUB_OFFLINE"] == "1"
     assert "HF_HUB_OFFLINE" not in os.environ
+
+
+def test_an_installed_optional_package_is_importable():
+    """importorskip also skips when an installed package misses a dependency of its own. Tests may skip for an absent
+    package only, so a broken installation fails here."""
+    for name in ("numpy", "torch", "transformers", "tokenizers", "safetensors", "pyarrow", "math_verify",
+                 "huggingface_hub", "datatrove"):
+        if find_spec(name) is not None:
+            import_module(name)

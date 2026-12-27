@@ -15,7 +15,7 @@ artifact_namespace: scientific
 subject_model: deepseek_r1_distill_llama_8b
 annotator_model: qwen3_32b
 annotation_backend: vllm
-generation_backend: vllm
+generation_backend: hf_transformers   # M3: vLLM retired as the subject-model backend (D-143)
 resource_limits:
   # null = the full configured candidate pool (configs/experiments/collection_targets.yaml)
   max_questions_per_dataset: null

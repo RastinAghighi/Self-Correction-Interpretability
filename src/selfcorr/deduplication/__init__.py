@@ -1,3 +1,2 @@
-"""Roadmap stage 2 (not implemented): global exact/near/semantic deduplication with protected-evaluation
-precedence and duplicate/template group assignment. Candidate upstreams: datatrove MinHash, BGE-M3 + FAISS,
-llm-decontaminator (see docs/UPSTREAM_CODE_AUDIT.md)."""
+"""Placeholder package (stale name). Global deduplication lives in :mod:`selfcorr.dedup` (master-pool engine,
+relationship verification, release) and research-role assignment in :mod:`selfcorr.roles` (M2)."""
