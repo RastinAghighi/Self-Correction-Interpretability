@@ -35,6 +35,7 @@ class Artifact(ContractModel):
     place: Literal["model", "tokenizer"]
     sha256: Optional[Sha256Hex]
     git_blob_sha1: Optional[str] = Field(pattern=r"^[0-9a-f]{40}$")
+    size_bytes: Optional[PosStrictInt] = None          # published as well (TV-1-P6); it identifies nothing by itself
     source: Optional[str]
 
     @property
@@ -102,6 +103,11 @@ def _blob(path: Path) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
 
 
+def _unseen(f: Artifact, state: str) -> dict[str, Any]:
+    return {"role": f.role, "name": f.name, "expected_sha256": f.sha256, "expected_git_blob_sha1": f.git_blob_sha1, "observed_sha256": None,
+            "observed_bytes": None, "state": state}
+
+
 def compare(m: ArtifactManifest, place: str, root: Path, inventory: FileInventory) -> tuple[list[dict[str, Any]], list[str]]:
     """(one row for each file, why this directory is not the published one). ``inventory`` is a complete new reading of ``root``."""
     there, problems, rows = {f.path: f for f in inventory.files}, [], []
@@ -123,7 +129,7 @@ def compare(m: ArtifactManifest, place: str, root: Path, inventory: FileInventor
         elif not f.expected:
             row["state"] = "unresolved"
             problems.append(f"{f.role}: no published digest of {name} is recorded; what lies here proves nothing by itself")
-        elif (f.sha256 is not None and got.sha256 != f.sha256) or (f.git_blob_sha1 is not None and _blob(root / str(name)) != f.git_blob_sha1):
+        elif (f.size_bytes is not None and got.size_bytes != f.size_bytes) or (f.sha256 is not None and got.sha256 != f.sha256) or (f.git_blob_sha1 is not None and _blob(root / str(name)) != f.git_blob_sha1):
             row["state"] = "different"
             problems.append(f"{f.role}: {name} is not the published file")
         else:
@@ -145,16 +151,28 @@ def reading(meter: Any) -> dict[str, Any]:
                              "weights to the device and fingerprints them in memory"}
 
 
+def local_state(rows: list[dict[str, Any]], problems: list[str], refused: bool) -> str:
+    """What is known about the LOCAL files (MD8), whatever the specification says: ``missing``, ``present_unverified`` (a part was not looked
+    at or cannot be judged), ``invalid`` or ``verified``. A complete specification changes none of these."""
+    states = {r["state"] for r in rows}
+    if not problems:
+        return "verified"
+    if refused or "different" in states:
+        return "invalid"
+    if states <= {"missing", "not observed"}:
+        return "missing"
+    return "present_unverified" if states & {"unresolved", "not observed"} else "invalid"
+
+
 def verify_files(m: ArtifactManifest, model_cfg: Any, model_dir: Optional[Path], tokenizer_dir: Optional[Path], template_id: str) -> dict[str, Any]:
     """The complete local verification of both directories: published digests, exact file set, structure, tokenizer. It grants nothing."""
-    from .preflight import ReadMeter, inspect_model_files, inspect_tokenizer, take_inventory
+    from .preflight import ReadMeter, inspect_model_files, inspect_tokenizer, is_link, take_inventory
 
-    problems, rows, meter = model_problems(m, model_cfg), [], ReadMeter()
+    problems, rows, meter, refused = model_problems(m, model_cfg), [], ReadMeter(), False
     for place, root in (("model", model_dir), ("tokenizer", tokenizer_dir)):
         if root is None:
             problems.append(f"no local {place} directory was named")
-            rows += [{"role": f.role, "name": f.name, "expected_sha256": f.sha256, "expected_git_blob_sha1": f.git_blob_sha1, "observed_sha256": None,
-                      "observed_bytes": None, "state": "not observed"} for f in m.files if f.place == place]
+            rows += [_unseen(f, "not observed") for f in m.files if f.place == place]
             continue
         try:
             if place == "model":
@@ -168,5 +186,9 @@ def verify_files(m: ArtifactManifest, model_cfg: Any, model_dir: Optional[Path],
                 problems += inspect_tokenizer(root, model_cfg, template_id, expected=inventory).problems
         except (SelfCorrError, ValueError, OSError) as exc:
             problems.append(f"{place} files: {exc}")
+            absent = not is_link(root) and (not root.exists() or (root.is_dir() and not any(root.iterdir())))      # an empty directory holds nothing to judge
+            refused = refused or not absent
+            rows += [_unseen(f, "missing" if absent else "not judged") for f in m.files if f.place == place]
     return {"document": "tv-model-verification/2", "reading": reading(meter), "manifest_sha256": m.sha256, "repository": m.repository, "revision": m.revision, "files": rows,
+            "specification": "established" if all(f.expected for f in m.files) else "incomplete", "local": local_state(rows, problems, refused),
             "verified": not problems, "problems": list(dict.fromkeys(problems)), "permits": []}

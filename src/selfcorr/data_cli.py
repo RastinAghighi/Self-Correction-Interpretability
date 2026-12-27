@@ -296,7 +296,7 @@ def _validate(reg: Registry, args) -> int:
 def _prepare(reg: Registry, args) -> int:
     from .data.access import FixtureSource, SnapshotSource
     from .data.pipeline import PrepareRequest, prepare
-    from .data.provision import load_marker, snapshot_dir
+    from .data.provision import load_marker, snapshot_dir, snapshot_problems
     from .data.store import PreparedDir, status_of
 
     ds = reg.dataset(args.dataset)
@@ -322,6 +322,8 @@ def _prepare(reg: Registry, args) -> int:
         if load_marker(snap) is None:
             raise ConfigError(f"{ds.id} is not provisioned at {snap}; run `selfcorr dataset provision {ds.id} "
                               "--plan` and then authorize the download")
+        if problems := snapshot_problems(snap):
+            raise SchemaError(f"{ds.id}: the snapshot is no longer what was provisioned: {problems[:3]}")
         source = SnapshotSource(snap, ds.source.repo_id, ds.source.revision)
     verifier = _verifier(ds, args.answer_timeout)
     try:
@@ -339,7 +341,7 @@ def _prepare_all(reg: Registry, args) -> int:
     from .data.access import FixtureSource, SnapshotSource
     from .data.adapters import get_adapter
     from .data.pipeline import PrepareRequest, prepare
-    from .data.provision import execute_provision, load_marker, plan_provision, snapshot_dir
+    from .data.provision import execute_provision, load_marker, plan_provision, snapshot_dir, snapshot_problems
     from .data.store import PreparedDir
     from .dedup.engine import scope_datasets
     from .dedup.inventory import load_pool_config
@@ -386,6 +388,8 @@ def _prepare_all(reg: Registry, args) -> int:
                     execute_provision(plan, authorize=True, max_download_bytes=remaining, budget=budget)
                     if remaining is not None:
                         remaining -= plan.total_bytes
+                elif problems := snapshot_problems(snap):
+                    raise SchemaError(f"the snapshot is no longer what was provisioned: {problems[:3]}")
                 source = SnapshotSource(snap, ds.source.repo_id, ds.source.revision)
             req = PrepareRequest(dataset=ds.id, mode="full", strategy="head", limit_per_split=None,
                                  resume=out.exists(), shard_size=args.shard_size)

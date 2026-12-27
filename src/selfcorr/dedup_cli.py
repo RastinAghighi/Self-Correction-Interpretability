@@ -10,6 +10,9 @@
 * ``profile``          - bounded profile of a small synthetic population (``--plan``: the planned empirical profile only);
 * ``evaluate``         - retrieval and verification on one partition of a synthetic challenge set;
 * ``demonstrate``      - the complete offline demonstration of both from an empty directory;
+* ``acquire``          - the approved files of GD-P1: ``--plan`` is offline; a transfer needs its permission and its limit;
+* ``characterize``     - counts over the acquired files, offline: no weights, no embeddings, no comparison of different wordings;
+* ``demonstrate-acquisition`` - both on synthetic files from an empty directory, with interruptions;
 * ``publish`` / ``fetch`` - HISTORICAL: slot-era per-dataset cleaned exports only (nothing new produces them).
 
 Commands that would need unauthorized scientific resources fail closed: scientific-namespace runs need an explicit
@@ -27,7 +30,7 @@ from pathlib import Path
 from .config.registry import Registry
 
 ACTIONS = ("inventory", "run", "status", "release", "assign-roles", "readiness", "publish", "fetch",
-           "evaluate-retrieval", "profile", "evaluate", "demonstrate")
+           "evaluate-retrieval", "profile", "evaluate", "demonstrate", "acquire", "characterize", "demonstrate-acquisition")
 
 
 def register(sub, common: argparse.ArgumentParser) -> None:
@@ -119,6 +122,28 @@ def register(sub, common: argparse.ArgumentParser) -> None:
     dm = act.add_parser("demonstrate", parents=[common],
                         help="complete offline demonstration: fixtures, preparation, profile, both evaluations")
     dm.add_argument("--out", required=True, help="new or empty directory outside the repository")
+
+    aq = act.add_parser("acquire", parents=[common], help="the approved files of the discovery and protected sources and the research tokenizer")
+    aq.add_argument("--plan", action="store_true", help="print files, sizes, terms and prerequisites; offline, also with --data-root")
+    aq.add_argument("--data-root", help="directory outside the repository; never taken from the environment")
+    aq.add_argument("--authorize-download", action="store_true", help="permit the transfer; without it nobody is asked anything")
+    aq.add_argument("--max-total-download-gb", help="limit of the payload in GiB; never above the allowance of the inventory")
+    aq.add_argument("--only", help="comma-separated parts of the inventory, for instance 'tokenizer'")
+    aq.add_argument("--inventory", help="a synthetic inventory (YAML), only together with --fixtures")
+    aq.add_argument("--fixtures", help="directory of a simulated publisher, only together with --inventory")
+
+    ch = act.add_parser("characterize", parents=[common], help="count what the acquired files contain; offline")
+    ch.add_argument("--data-root", required=True, help="where the files were acquired")
+    ch.add_argument("--out", required=True, help="new directory outside the repository")
+    ch.add_argument("--resume", action="store_true", help="continue in --out; stored parts are used only if they are still valid")
+    ch.add_argument("--inventory", help="a synthetic inventory (YAML) for synthetic files")
+    ch.add_argument("--profile-config", help="another profile configuration; only for synthetic files")
+    ch.add_argument("--stop-after-blocks", type=int, help=argparse.SUPPRESS)
+    ch.add_argument("--block-rows", type=int, help=argparse.SUPPRESS)
+
+    da = act.add_parser("demonstrate-acquisition", parents=[common], help="acquire and characterize synthetic files in separate processes; offline")
+    da.add_argument("--out", required=True, help="new or empty directory outside the repository")
+    da.add_argument("--rows", type=int, default=6000, help="rows of the largest synthetic source")
 
     pub = act.add_parser("publish", parents=[common, root],
                          help="HISTORICAL: export slot-era cleaned datasets to shared storage or the Hub")
@@ -265,6 +290,91 @@ def _readiness(reg: Registry, args) -> int:
                                           "semantic_threshold": pool.dedup.semantic_threshold},
                               evidence=_records(args.evidence, GateEvidence),
                               artifact_root=Path(args.artifact_root) if args.artifact_root else None), args.json)
+    return 0
+
+
+def _offline() -> None:
+    import os
+
+    os.environ.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+
+
+def _acquire(reg: Registry, args) -> int:
+    """Nothing but local files is opened until permission, limit and disk were checked inside :func:`~.data.acquisition.acquire`."""
+    from decimal import Decimal, InvalidOperation, localcontext
+
+    from .data import acquisition as A
+    from .data.budget import GiB, DataBudget
+    from .errors import ConfigError
+
+    if bool(args.inventory) != bool(args.fixtures):
+        raise ConfigError("--inventory and --fixtures belong together: a synthetic inventory never reaches a real publisher, and the approved one never a simulated one")
+    plan = A.load_plan(reg, Path(args.inventory) if args.inventory else None)
+    if plan.synthetic != bool(args.fixtures):
+        raise ConfigError("only a synthetic inventory is used with --fixtures")
+    only = {x.strip() for x in args.only.split(",")} if args.only else None
+    for name in only or ():
+        plan.item(name)
+    root = _outside_repo(args.data_root) if args.data_root else None
+    if args.plan or root is None:
+        if not args.plan:
+            raise ConfigError("name --data-root, or --plan for the inventory alone")
+        out = A.describe(plan)
+        if root is not None:
+            local = A.survey(plan, reg, root)
+            out["local"] = {"data_root": str(root), **A.needs(plan, local, only), "state": {k: v.state for k, v in local.items()},
+                            "problems": [p for v in local.values() if v.state != "missing" for p in v.problems]}
+        _print(out, args.json)
+        return 0
+    try:
+        with localcontext() as exact:
+            exact.prec = 100
+            limit = int(Decimal(args.max_total_download_gb) * GiB) if args.max_total_download_gb is not None else None
+    except (InvalidOperation, ValueError, OverflowError):
+        raise ConfigError("--max-total-download-gb is a number") from None
+    budget = DataBudget()
+
+    def open_source(item):
+        if plan.synthetic:
+            from .testing.acquisition_world import SimulatedPublisher
+
+            return SimulatedPublisher(Path(args.fixtures), item.id)
+        from .data.access import HubSource
+
+        if item.kind == A.TOKENIZER:
+            return HubSource(item.repo_id, item.revision, budget, repo_type="model", only=frozenset(A.TOKENIZER_FILES))
+        return HubSource(item.repo_id, item.revision, budget)
+
+    result = A.acquire(plan, reg, root, open_source, authorize=args.authorize_download, max_payload_bytes=limit, only=only, budget=budget,
+                       log=lambda m: print(m, file=sys.stderr, flush=True))
+    _print(result, args.json)
+    return 0 if result["complete"] else PARTIAL
+
+
+PARTIAL = 6
+
+
+def _characterize(reg: Registry, args) -> int:
+    _offline()
+    from .config.loader import find_config_dir
+    from .data.acquisition import load_plan
+    from .dedup.characterize import BLOCK_ROWS, Characterization
+
+    default = find_config_dir(args.config_dir) / "dedup" / "profile_v0.yaml"
+    plan = load_plan(reg, Path(args.inventory) if args.inventory else None)
+    out = _outside_repo(args.out)
+    run = Characterization(reg, plan, _outside_repo(args.data_root), out, Path(args.profile_config) if args.profile_config else default, default,
+                           log=lambda m: print(m, file=sys.stderr, flush=True), stop_after_blocks=args.stop_after_blocks, block_rows=args.block_rows or BLOCK_ROWS)
+    report = run.run(resume=args.resume)
+    _print({"path": str(out), "evidence": report["evidence"], "statement": report["statement"], "completeness": report["completeness"], "discovery": report["discovery_total"],
+            "reference_audit": report["reference_audit"]["sources"], "blocks": run.blocks, "stops_before": report["stops_before"], "result_sha256": report["result_sha256"]}, args.json)
+    return 0 if report["completeness"]["status"] == "complete" else PARTIAL
+
+
+def _demonstrate_acquisition(reg: Registry, args) -> int:
+    from .testing.acquisition_world import demonstrate
+
+    _print(demonstrate(_outside_repo(args.out), args.rows), args.json)
     return 0
 
 
@@ -435,7 +545,7 @@ def _demonstrate(reg: Registry, args) -> int:
 HANDLERS = {"inventory": _inventory, "run": _run, "status": _status, "release": _release,
             "assign-roles": _assign_roles, "readiness": _readiness, "publish": _publish, "fetch": _fetch,
             "evaluate-retrieval": _evaluate_retrieval, "profile": _profile, "evaluate": _evaluate,
-            "demonstrate": _demonstrate}
+            "demonstrate": _demonstrate, "acquire": _acquire, "characterize": _characterize, "demonstrate-acquisition": _demonstrate_acquisition}
 
 
 def run(reg: Registry, args) -> int:

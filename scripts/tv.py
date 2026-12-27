@@ -14,6 +14,8 @@
     python scripts/tv.py inspect-provider [--pod ID] [--out NEW_DIR]
     python scripts/tv.py reconcile --phase TV-1 --account ID --report REF [--ended-at TIME] [--released-at TIME]
                                  [--billed-minor-units N] [--stopped-minor-units-per-hour N] [--final] [the same locations]
+    python scripts/tv.py open-account --phase TV-1 --workspace DIR --account POD@START --without-accelerator --minor-units-per-hour N --report REF
+    python scripts/tv.py open-account --phase TV-1 --workspace DIR --account volume:ID --quote FILE --report REF
     python scripts/tv.py demonstrate --out NEW_DIR
 
 Only ``run`` together with ``--execute`` can start an execution, and it refuses unless everything is there: no command
@@ -21,7 +23,8 @@ downloads, provisions, buys or acquires anything. ``--inspect-machine`` asks the
 machine for its name and memory and is given on purpose. ``--pod`` names the rented machine on which the command runs; it
 is only looked at. ``--provisioned`` is what a person saw when that machine was rented. ``verify-model`` compares local files with what
 their publisher states and loads nothing. ``inspect-provider`` shows the documented mapping; with ``--pod`` it asks the provider ONCE about
-that Pod with a read-only request, for a person to review, and needs its own authorization. ``reconcile`` completes the account of a machine or volume and starts nothing. ``demonstrate`` is SYNTHETIC: random weights and a simulated
+that Pod with a read-only request, for a person to review, and needs its own authorization. ``reconcile`` completes the account of a machine or volume and starts nothing. ``open-account`` begins
+the account of the volume, or of a Pod without an accelerator that prepared the files, before any execution was requested. ``demonstrate`` is SYNTHETIC: random weights and a simulated
 provider. No option makes a real run synthetic or a synthetic one real. The rules are in
 :mod:`selfcorr.validation.technical.workflow`; this file only reads arguments and writes reports."""
 
@@ -89,6 +92,7 @@ def prepare_text(r: dict) -> str:
         f"{q['maximum_price_per_hour_minor_units'] / 100:.2f} {q['currency']} per hour",
         f"kept: {q['kept_for_the_shutdown_seconds']} s for the shutdown of the machine, {q['shutdown_margin_seconds']} s before it to publish; "
         f"{q['shared_infrastructure_minor_units'] / 100:.2f} {q['currency']} for storage that phases share, apart from the amount above", "",
+        "readiness by kind:", *(f"  {k}: {', '.join(v) or 'none'}" for k, v in r.get("readiness", {}).items()), "",
         "missing:", *([f"  - {k}: {v}" for k, v in r["missing"].items()] or ["  nothing"]), "",
         "against a start at this moment:", *([f"  - {x}" for x in r["admission_now"] if not x.startswith("unresolved: ")] or ["  nothing"]), "",
         r["note"], ""])
@@ -174,8 +178,15 @@ def main(argv=None) -> int:
     o.add_argument("--billed-minor-units", type=int)
     o.add_argument("--stopped-minor-units-per-hour", type=int, help="what the disk of the stopped machine costs, if no quotation said it")
     o.add_argument("--final", action="store_true", help="states that the bill is complete, on the basis of --report")
+    n = command("open-account")
+    for k in ("--account", "--report"):
+        n.add_argument(k, required=True)
+    n.add_argument("--without-accelerator", action="store_true", help="states that this Pod has no GPU; nothing can ever be executed on it")
+    n.add_argument("--minor-units-per-hour", type=int, help="the hourly price of this Pod, rounded up")
     command("demonstrate", places=False).add_argument("--out", type=Path, required=True)
     a = ap.parse_args(argv)
+    if a.command == "open-account" and a.without_accelerator == a.account.startswith("volume:"):
+        ap.error("--without-accelerator is stated for a Pod, and never for a volume; the account of a GPU machine begins with `run --execute`")
     if a.command == "check-storage" and (a.verify_marker is None) != (a.sha256 is None):
         ap.error("--verify-marker and --sha256 belong together")
     for k in ("out", "output", "workspace", "target"):
@@ -246,7 +257,8 @@ def _model(a: argparse.Namespace) -> int:
     report = F.verify_files(F.load_artifacts(), Registry.load().model(m.subject_model), a.model_dir, a.tokenizer_dir, m.prompt_template)
     print("\n".join([f"{report['repository']} @ {report['revision']}", *(
         f"  {x['state']:<12} {x['role']}: {x['name'] or 'named by the index'}; expected {x['expected_sha256'] or x['expected_git_blob_sha1'] or 'UNRESOLVED'}, "
-        f"observed {x['observed_sha256'] or 'nothing'}" for x in report["files"]), "VERIFIED" if report["verified"] else "NOT VERIFIED", *(
+        f"observed {x['observed_sha256'] or 'nothing'}" for x in report["files"]),
+        f"specification of the publisher: {report['specification']}; local files: {report['local'].replace('_', ', ')}", "VERIFIED" if report["verified"] else "NOT VERIFIED", *(
         f"  - {x}" for x in report["problems"])]))
     r = report["reading"]
     if r["files"]:
@@ -329,6 +341,9 @@ def _act(a: argparse.Namespace) -> int:
         done = WF.reconcile(inputs, a.account, report_ref=a.report, ended_at=a.ended_at, released_at=a.released_at,
                             billed_minor_units=a.billed_minor_units, stopped_minor_units_per_hour=a.stopped_minor_units_per_hour, final=a.final)
         print(json.dumps(done, indent=1, sort_keys=True))
+        return 0
+    if a.command == "open-account":
+        print(json.dumps(WF.open_account(inputs, a.account, report_ref=a.report, hourly_minor_units=a.minor_units_per_hour), indent=1, sort_keys=True))
         return 0
     kw = dict(explanation=a.explanation, report_ref=a.report, outcome=a.outcome, supersedes=a.supersedes)
     item = WF.approve_criteria(inputs, **kw) if a.command == "approve-criteria" else WF.decide_incident(inputs, a.incident, a.route, **kw)

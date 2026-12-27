@@ -1,42 +1,69 @@
-# The seven files of the subject model (TV-1-P5; MA1-MA8). A SPECIFICATION: nothing was downloaded or read to write it.
+# The seven files of the subject model (TV-1-P5, MA1-MA8; TV-1-P6, MD1-MD8). A SPECIFICATION: nothing was downloaded or read to write it, and a
+# complete specification says nothing about any local file. `tv.py verify-model` compares; until then the files are missing or unverified.
 #
-# `sha256` and `git_blob_sha1` are what the publisher states, never what a local copy happened to have. One of them has to be known for
-# every file before a real TV-1 can run; `null` is unresolved and refuses. Small files of a Hub repository are listed with their git blob
-# id, large ones with their SHA-256. Fill the entries from the listing of the pinned revision, name it in `source`, and commit this file
-# before the implementation commit of TV-1. Do NOT copy a digest from a file that was just downloaded.
+# `sha256`, `git_blob_sha1` and `size_bytes` are what the publisher states, never what a local copy happened to have. A git blob id is the
+# SHA-1 of "blob <size>\0" and the content, so it is NOT the SHA-1 of the raw file. The three small files have no published SHA-256: `null`
+# stays `null`, and one published identity is enough. Do NOT copy a digest from a file that was just downloaded.
 #
-# The names of the two shards are not recorded anywhere in this repository, so none is invented: they are read from the index, which has
-# to name exactly two in the standard numbering, and the digests below decide whether they are the published ones.
+# The index names the shards, and the digests below decide whether they are the published ones. The researcher saw the names
+# model-00001-of-000002.safetensors and model-00002-of-000002.safetensors; the six digits of the total are the publisher's. They stand here as
+# information: `name` stays null, because a name that the index does not give is never assumed.
+# All seven files: 16,069,669,152 bytes.
 format: tv-model-artifacts/1
 repository: deepseek-ai/DeepSeek-R1-Distill-Llama-8B
 revision: "6a6f4aa4197940add57724a7707d069478df56b1"
 parameters: 8030261248
 dtype: BF16
 files:
-  - {role: config, name: config.json, place: model, sha256: null, git_blob_sha1: null, source: null}
-  - {role: generation_config, name: generation_config.json, place: model, sha256: null, git_blob_sha1: null, source: null}
-  - {role: index, name: model.safetensors.index.json, place: model, sha256: null, git_blob_sha1: null, source: null}
+  - role: config
+    name: config.json
+    place: model
+    sha256: null
+    git_blob_sha1: cccf055d6f8f210387a248c91dc40e0c7a4bafab
+    size_bytes: 826
+    source: &d1 >-
+      pinned repository tree metadata and matching HTTP HEAD ETags, established by the researcher in the TV-1-P6-D1 review;
+      https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Llama-8B/tree/6a6f4aa4197940add57724a7707d069478df56b1;
+      not observed locally
+  - role: generation_config
+    name: generation_config.json
+    place: model
+    sha256: null
+    git_blob_sha1: b0334803c2c033a8276ccec19455277343e0b5d3
+    size_bytes: 181
+    source: *d1
+  - role: index
+    name: model.safetensors.index.json
+    place: model
+    sha256: null
+    git_blob_sha1: a280ed71c93ae808a4fde848adcbee94fe5ee3d4
+    size_bytes: 24240
+    source: *d1
   - role: shard_1
     name: null
     place: model
     sha256: 7e6b24744354ef4ba547547cc758339090f46ba2da917845cfc69f7d4ded9edb
     git_blob_sha1: null
-    source: published value, stated in the approved requirements of TV-1-P5 (MA6); not observed locally
+    size_bytes: 8667826246
+    source: published value, stated in the approved requirements of TV-1-P5 (MA6) and TV-1-P6 (MD4, MD5); not observed locally
   - role: shard_2
     name: null
     place: model
     sha256: 19fb83b79bd0d06d49b7cf6f86b83f5183cd292aa2c028d633ca4fceac1ae742
     git_blob_sha1: null
-    source: published value, stated in the approved requirements of TV-1-P5 (MA6); not observed locally
+    size_bytes: 7392730108
+    source: published value, stated in the approved requirements of TV-1-P5 (MA6) and TV-1-P6 (MD4, MD5); not observed locally
   - role: tokenizer
     name: tokenizer.json
     place: tokenizer
     sha256: b9c9eb63a8e03059914880f918cd28a880dec8b6e15e4461e1ff677e3743dbb8
     git_blob_sha1: null
-    source: configs/models/deepseek_r1_distill_llama_8b.yaml
+    size_bytes: 9084480
+    source: configs/models/deepseek_r1_distill_llama_8b.yaml; size from the approved requirements of TV-1-P6 (MD6)
   - role: tokenizer_config
     name: tokenizer_config.json
     place: tokenizer
     sha256: 8ac8c85fb242563c2260baec0909debd69d718af6a0b3d90e6cab62b4d341cd5
     git_blob_sha1: null
-    source: configs/models/deepseek_r1_distill_llama_8b.yaml
+    size_bytes: 3071
+    source: configs/models/deepseek_r1_distill_llama_8b.yaml; size from the approved requirements of TV-1-P6 (MD6)

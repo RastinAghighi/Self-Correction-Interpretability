@@ -30,7 +30,7 @@ from typing import Annotated, Any, Callable, Literal, Mapping, Optional, Sequenc
 from pydantic import Field, model_validator
 
 from ...authorization import researcher as W
-from ...authorization.liabilities import UNCONFIRMED, Liabilities, whole_seconds
+from ...authorization.liabilities import NO_ACCELERATOR, NOT_ACCELERATED, UNCONFIRMED, VOLUME, Liabilities, whole_seconds
 from ...authorization.trust import TrustRefused
 from ...contracts.base import ContractModel
 from ...contracts.common import PosStrictInt, RecordProvenance, Sha256Hex
@@ -404,6 +404,31 @@ def _requirements(inputs: PhaseInputs) -> dict[str, Any]:
             "kept_for_the_shutdown_seconds": p.protected_seconds, "shared_infrastructure_minor_units": shared_allowance(inputs.policy)}
 
 
+# FR17: what each open entry of ``missing`` waits for. A new entry that nobody classified counts as a blocker of the implementation.
+READINESS = ("resolved specification", "procedure prepared, never tried on a real machine", "missing external artifact", "missing observation", "missing real approval",
+             "missing provider evidence", "blocker of the implementation")
+WAITS_FOR = {
+    "model files": READINESS[2], "tokenizer files": READINESS[2], "prompt lengths": READINESS[3], "machine": READINESS[3], "environment": READINESS[3],
+    "storage": READINESS[3], "accounting history": READINESS[4], "approval of the criteria": READINESS[4], "implementation commit": READINESS[4],
+    "standard storage boundary": READINESS[4], "price quotation": READINESS[5], "provider binding": READINESS[5], "provisioning evidence": READINESS[5],
+    "published digests": READINESS[6]}
+PROCEDURES = ("acquisition on a CPU Pod or by a local transfer", "preparation of the environment on the H200", "look at the provider's answer",
+              "persistence of the volume over a replaced machine", "supervised shutdown and release")
+
+
+def readiness(inputs: PhaseInputs, missing: Mapping[str, str]) -> dict[str, list[str]]:
+    """The open entries by what they wait for. It repeats ``missing`` in order and decides nothing."""
+    out: dict[str, list[str]] = {k: [] for k in READINESS}
+    out[READINESS[0]] = ["frozen plan, limits and criteria"] + [k for k, known in (
+        ("published identities of the seven model files", inputs.artifacts is not None and all(f.expected for f in inputs.artifacts.files)),
+        ("software and accelerator", inputs.environment is not None),
+        (f"standard storage boundary: {inputs.standard_storage_boundary}", inputs.standard_storage_boundary is not None)) if known]
+    out[READINESS[1]] = list(PROCEDURES)
+    for k in missing:
+        out[WAITS_FOR.get(k, READINESS[6])].append(k)
+    return out
+
+
 @dataclass(frozen=True)
 class Preparation:
     manifest: RunManifest
@@ -426,7 +451,7 @@ def prepare(inputs: PhaseInputs) -> Preparation:
         "documents": {k: {"cases": len(d.case_ids), "attention": d.environment.attention_backend, "binding_sha256": d.binding_sha256,
                           "unresolved": [x for x in d.unresolved if x != "authorization_plan_id"]} for k, d in manifest.documents.items()},
         "found": {k: v if isinstance(v, (str, int)) else v.model_dump(mode="json") for k, v in seen.facts.items()},
-        "missing": missing, "admission_now": admission_problems(inputs, manifest, ws),
+        "missing": missing, "readiness": readiness(inputs, missing), "admission_now": admission_problems(inputs, manifest, ws),
         "permits": [], "note": "a preparation authorizes nothing: no acquisition, provisioning, spending or execution"})
 
 
@@ -571,6 +596,8 @@ def admission_problems(inputs: PhaseInputs, manifest: RunManifest, ws: Optional[
     if isinstance(inputs.quote, AllocationQuote) and until is not None and inputs.quote.valid_until <= inputs.monitor.now() + timedelta(
             seconds=limits.session_seconds):
         out.append("the quotation expires before one session can end")
+    if ws is not None and seen.allocation is not None and Liabilities(ws.consumption(inputs.configuration.plan_sha256)).without_accelerator(seen.allocation):
+        out.append(NOT_ACCELERATED)
     if inputs.output is None:
         out.append("no output location was named")
     elif inputs.output.resolve().is_relative_to(W.T._source_checkout()):
@@ -1040,6 +1067,46 @@ def decide_incident(inputs: PhaseInputs, incident_id: str, route: str, *, explan
         "subject": p["subject"], "from_implementation": p["from_implementation"], "to_implementation": p["to_implementation"]}
     return W.record_decision(ws, kind=p["kind"], operation=p["operation"], explanation=explanation, report_ref=report_ref, supersedes=supersedes,
                              now=_now(inputs, ws), **more)
+
+
+def open_account(inputs: PhaseInputs, name: str, *, report_ref: str, hourly_minor_units: Optional[int] = None) -> dict[str, Any]:
+    """Begin the account of something that cost money before any execution was requested (TV-1-P6, FR9): the persistent volume, with the terms
+    of a quotation, or a Pod WITHOUT an accelerator that prepared the files. What a person saw is stated once, from its real beginning, also
+    where that lies before the accounting history; :func:`reconcile` completes it later. Nothing here is a bill, nothing is moved
+    between budgets: the Pod is paid from the money of the phase, and the volume by whoever its quotation names."""
+    ws, now, plan = _usable(inputs), inputs.monitor.now(), inputs.configuration.plan_sha256
+    known = Liabilities(ws.consumption(plan))
+    if not report_ref.strip():
+        raise WorkflowRefused("no reference", ["what the account relies on is named"])
+    if name in known.volumes or name in known.machines:
+        raise WorkflowRefused("this account is open already", ["reconcile completes it; its beginning and its terms were stated once"])
+    figures: dict[str, Optional[int]] = dict.fromkeys(W.FIGURES)
+    if name.startswith(VOLUME):
+        terms = volume_terms(inputs.quote)
+        if hourly_minor_units is not None or terms is None or terms[0] != name:
+            raise WorkflowRefused("no complete terms", [f"a quotation names {name}, its monthly price and its creation; it has no hourly price"])
+        begun, more = datetime.fromisoformat(terms[1]["since"]), {"volume": terms[1]}
+    else:
+        pod, _, start = name.partition("@")
+        try:
+            begun = datetime.strptime(start, "%Y%m%dT%H%M%S.%fZ").replace(tzinfo=timezone.utc)
+        except ValueError:
+            raise WorkflowRefused("no such account", ["a Pod is named as POD@YYYYMMDDTHHMMSS.ffffffZ, with the beginning of this life in UTC"]) from None
+        if type(hourly_minor_units) is not int or hourly_minor_units < 1 or not pod:
+            raise WorkflowRefused("no price", ["the hourly price of the Pod is stated in whole minor units, rounded up"])
+        if known.seen_without_a_statement(pod) and not known.without_accelerator(name):
+            raise WorkflowRefused("other hardware", [f"{pod} is recorded as a machine with an accelerator and stays one"])
+        figures["fixed_minor_units"] = 0               # nothing beside its hours was stated; a higher bill counts
+        more = {"machine": {"scope": pod, "started_at": begun.isoformat(), "bounded_until": None, "ended_at": None, "released_at": None,
+                            "stopped_minor_units_per_hour": None, "observed_minor_units_per_hour": hourly_minor_units, NO_ACCELERATOR: True}}
+    if begun > now:
+        raise WorkflowRefused("this account is not possible", ["it begins in the future"])
+    W.record_consumption(ws.directory, plan_sha256=plan, allocation_id=name, figures=figures, at=now, campaign_id=inputs.campaign_id, phase=inputs.phase,
+                         synthetic=_synthetic(inputs), opened_with=report_ref, **more)
+    after = Liabilities(ws.consumption(plan))
+    return {"document": "tv-account/1", "banner": BANNER if _synthetic(inputs) else None, "account": name, "since": begun.isoformat(),
+            "paid_by": more["volume"].get("used_by") or inputs.phase if "volume" in more else inputs.phase, "outstanding": after.outstanding(after.scope(name)),
+            "permits": [], "note": "nothing was rented, paid or started; until its end is stated it counts as costing money"}
 
 
 def _volume_of(known: Liabilities, name: str, released_at: Optional[str] = None) -> dict[str, Any]:

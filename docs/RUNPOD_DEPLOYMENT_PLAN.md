@@ -1,6 +1,6 @@
 # RunPod Deployment Plan
 
-For technical validation (TV-1) use one H200 and `docs/TV_RESEARCHER_QUICK_START.md`, section "Machine"; the H100 figures below are for later stages. Its scheduled shutdown
+For technical validation (TV-1) use one H200, `docs/TV_1_DEPLOYMENT_GUIDE.md` and `docs/TV_RESEARCHER_QUICK_START.md`; the H100 figures below are for later stages. Its scheduled shutdown
 lies at most 2,400 s after the start of an unused allocation (TV-1-P5): 2,700 s less the 300 s planned for a supervised shutdown, which nobody guarantees. The model is brought onto a persistent
 volume before the H200 is rented. That volume, if several phases use it, is paid from an allowance of 10 USD inside the 150 USD.
 

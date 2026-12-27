@@ -1,10 +1,9 @@
 # TV-1 offline readiness proposal
 
 Generated on 2026-12-26 by `python scripts/tv_bounded_execution.py propose-tv1 --out DIR`, which also writes the same content as JSON and the
-metadata report. The scientific figures come from the frozen plan, fixture and limits and are unchanged since TV-1-P2. New since TV-1-P5: 2,700 s of primary
-time, the calculation for a supervised shutdown, the parts of the money, the kinds of storage, and the published digests and the provider binding as open items.
-"What the execution path answers today" describes managed execution in the working tree of that day; for the researcher's workflow
-`python scripts/tv.py prepare --phase TV-1` answers the same question.
+metadata report. The scientific figures come from the frozen plan, fixture and limits and are unchanged since TV-1-P2. New since TV-1-P6: the published identities of the
+small model files and the decision about a storage boundary are closed. "What the execution path answers today" describes managed execution in the working tree of that day; for
+the researcher's workflow `python scripts/tv.py prepare --phase TV-1` answers the same question, and `docs/TV_1_DEPLOYMENT_GUIDE.md` has the steps.
 
 **NOT ADMITTED** · OFFLINE / SYNTHETIC - validation levels 2-5 unestablished - scientific execution NO-GO
 
@@ -189,8 +188,8 @@ No enrolment, key or signature is needed. Nothing here is authorized by being li
 | owner identity and trust | managed execution only | - | no enrolment and no key; the launch is an explicit, recorded act |
 | metadata bound (G6) | satisfied offline | - | approved, enforced and reviewed; the manifest names the digest of the resource policy |
 | operation limits | satisfied offline | - | approved, enforced and reviewed; a launch that names other limits is refused |
-| standard storage boundary | still required | - | a scientific decision of the researcher: `--no-standard-storage-boundary`, or a plan with one |
-| published digests of the small model files | still required | - | the published digests of config.json, generation_config.json and the index at the pinned revision, from the listing of the publisher, written into configs/validation/tv_model_artifacts_v1.yaml. Looking at the listing needs network access and your permission; no file is downloaded for it |
+| standard storage boundary | satisfied offline | - | decided by the researcher for TV-1 only (TV-1-P6, FR12): no additional one applies. It is stated with every command as `--no-standard-storage-boundary`; the checks at every storage boundary of the plan stay, and TV-5 keeps its own obligation |
+| published digests of the small model files | satisfied offline | - | all seven files have a published identity in configs/validation/tv_model_artifacts_v1.yaml: three git blob ids from the researcher's review TV-1-P6-D1 and four SHA-256. This is the expectation; no local file was ever compared with it |
 | reviewed provider binding | awaits a separate owner authorization | - | one read-only look at a Pod that exists anyway, such as the CPU Pod that receives the model: `tv.py inspect-provider --pod ID`. A person reviews the answer and writes the binding into configs/validation/tv_provider_binding.yaml. It needs no manifest, no GPU and no earlier run, and it comes before the commit |
 | clear incident record | satisfied offline | - | nothing was executed, so nothing is open; every later run derives it again before it starts |
 | cumulative accounting history | still required | independent closure review | `tv.py init-accounting` once; the owner writes its id into configs/validation/tv_campaign_accounting.yaml. This comes before the commit, because the commit covers that file |
@@ -201,7 +200,7 @@ No enrolment, key or signature is needed. Nothing here is authorized by being li
 
 | Item | Status | After | How |
 |---|---|---|---|
-| acquisition of model and tokenizer files | awaits a separate owner authorization | - | the pinned revision as seven local files on the persistent volume, before the GPU is rented; no command here downloads |
+| acquisition of model and tokenizer files | awaits a separate owner authorization | - | the pinned revision as seven local files on the persistent volume, before the GPU is rented: docs/TV_1_DEPLOYMENT_GUIDE.md; no command of this repository downloads weights |
 | file identities | awaits real evidence | acquisition of model and tokenizer files | `tv.py verify-model`, then `tv.py prepare --model-dir --tokenizer-dir`; both need no authorization and no GPU |
 | real prompt lengths | awaits real evidence | file identities | the same `prepare`; no model is loaded |
 

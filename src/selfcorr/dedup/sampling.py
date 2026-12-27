@@ -16,8 +16,9 @@ moved to another source. No outcome of the subject model may define a stratum.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import math
-from typing import Iterable, Mapping, Optional, Sequence
+from typing import Callable, Iterable, Mapping, Optional, Sequence
 
 from ..errors import ConfigError, SafetyGateError, SchemaError
 from ..storage.ids import content_digest
@@ -77,6 +78,27 @@ def stratified_sample(frame: Mapping[str, str], n: int, *, seed: int, purpose: s
     return {"purpose": purpose, "requested": n, "achieved": len(rows), "frame_size": len(frame),
             "shortfall": max(0, n - len(rows)), "state": _state(n, len(frame)), "strata": strata,
             "rows": sorted(rows, key=lambda r: r["record_id"])}
+
+
+def stream_stratified_sample(frame: Callable[[], Iterable[tuple[str, str]]], n: int, *, seed: int, purpose: str) -> dict:
+    """:func:`stratified_sample` for a frame that does not fit into memory: ``frame`` gives (record id, stratum) twice, every id once. The result
+    is the same; only the drawn ids are held."""
+    sizes: dict[str, int] = {}
+    for _, stratum in frame():
+        sizes[stratum] = sizes.get(stratum, 0) + 1
+    take: dict[str, int] = allocate(sizes, n)
+    best: dict[str, list[tuple[int, str]]] = {k: [] for k in sizes}
+    for rid, stratum in frame():
+        if k := take.get(stratum, 0):
+            place = int.from_bytes(hashlib.sha256(f"{DESIGN_VERSION}|{seed}|{purpose}|{stratum}|{rid}".encode()).digest(), "big")
+            (heapq.heappush if len(best[stratum]) < k else heapq.heappushpop)(best[stratum], (-place, rid))
+    drawn = {rid: stratum for stratum, rows in best.items() for _, rid in rows}
+    if len(drawn) != sum(take.values()):
+        raise SchemaError("a sampling frame lists a record twice")
+    strata = [{"stratum": k, "population": sizes[k], "sampled": len(best[k]), "inclusion_probability": len(best[k]) / sizes[k]} for k in sorted(sizes)]
+    return {"purpose": purpose, "requested": n, "achieved": len(drawn), "frame_size": sum(sizes.values()), "shortfall": max(0, n - len(drawn)),
+            "state": _state(n, sum(sizes.values())), "strata": strata,
+            "rows": [{"record_id": r, "stratum": s, "inclusion_probability": len(best[s]) / sizes[s], "weight": sizes[s] / len(best[s])} for r, s in sorted(drawn.items())]}
 
 
 def _state(n: int, frame: int) -> str:

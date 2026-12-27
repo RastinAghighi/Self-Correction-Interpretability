@@ -258,7 +258,7 @@ def test_every_open_item_is_classified_and_none_needs_a_later_step():
     assert rows["owner identity and trust"]["status"] == "managed execution only"
     assert [k for k, r in rows.items() if r["step"] == "D"] == ["signed execution authorization"]      # no result of the smoke before the smoke
     done = {k for k, r in rows.items() if r["status"] == "satisfied offline"}
-    assert done == {"metadata bound (G6)", "operation limits", "clear incident record"}
+    assert done == {"metadata bound (G6)", "operation limits", "clear incident record", X.PUBLISHED, "standard storage boundary"}      # the last two: TV-1-P6
 
 
 def test_a_history_made_for_another_place_counts_only_there(tmp_path):

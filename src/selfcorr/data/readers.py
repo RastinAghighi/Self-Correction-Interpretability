@@ -11,7 +11,7 @@ from __future__ import annotations
 import csv
 import json
 from dataclasses import dataclass
-from typing import IO, Any, Iterator, Optional, Sequence
+from typing import IO, Any, Callable, Iterator, Optional, Sequence
 
 from ..errors import DependencyUnavailableError, SchemaError
 
@@ -68,12 +68,24 @@ def parquet_layout(fileobj: IO[bytes]) -> tuple[Any, ParquetLayout]:
 
 
 def iter_parquet(pf, layout: ParquetLayout, path: str, *, row_groups: Sequence[int], columns: Optional[Sequence[str]],
-                 max_rows: Optional[int] = None, start_row: int = 0) -> Iterator[tuple[str, Row]]:
-    """Yield (locator, row) for the given row groups, one row group in memory at a time."""
+                 max_rows: Optional[int] = None, start_row: int = 0, batch_rows: Optional[int] = None) -> Iterator[tuple[str, Row]]:
+    """Yield (locator, row) for the given row groups, one row group in memory at a time; with ``batch_rows`` only so many rows of it as
+    Python objects, decoded one batch after the other (GD-P1)."""
     emitted = 0
     for gi in row_groups:
         g = layout.row_groups[gi]
         if g.first_row + g.num_rows <= start_row:
+            continue
+        if batch_rows is not None:
+            row_index = g.first_row
+            for batch in pf.iter_batches(batch_size=batch_rows, row_groups=[gi], columns=list(columns) if columns is not None else None, use_threads=False):
+                skip = min(max(0, start_row - row_index), batch.num_rows)
+                for offset, row in enumerate(batch.slice(skip).to_pylist(), start=skip):
+                    yield f"{path}#{row_index + offset}", row
+                    emitted += 1
+                    if max_rows is not None and emitted >= max_rows:
+                        return
+                row_index += batch.num_rows
             continue
         table = pf.read_row_group(gi, columns=list(columns) if columns is not None else None)
         skip = max(0, start_row - g.first_row)
@@ -109,8 +121,9 @@ def iter_lines(fileobj: IO[bytes], chunk: int = TEXT_CHUNK) -> Iterator[bytes]:
 
 
 def iter_jsonl(fileobj: IO[bytes], path: str, *, max_rows: Optional[int] = None,
-               start_row: int = 0) -> Iterator[tuple[str, Row]]:
-    """Yield (locator, row); the row index counts non-blank lines. Malformed lines raise SchemaError."""
+               start_row: int = 0, malformed: Optional[Callable[[str], Row]] = None) -> Iterator[tuple[str, Row]]:
+    """Yield (locator, row); the row index counts non-blank lines. Malformed lines raise SchemaError, or become what ``malformed`` makes of
+    the reason, so that a characterization counts them."""
     index = 0
     emitted = 0
     for raw in iter_lines(fileobj):
@@ -119,10 +132,13 @@ def iter_jsonl(fileobj: IO[bytes], path: str, *, max_rows: Optional[int] = None,
         if index >= start_row:
             try:
                 row = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                raise SchemaError(f"{path}#{index}: malformed JSON line: {exc.msg}") from exc
-            if not isinstance(row, dict):
-                raise SchemaError(f"{path}#{index}: JSON line is not an object")
+                wrong = None if isinstance(row, dict) else "JSON line is not an object"
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                row, wrong = None, f"malformed JSON line: {getattr(exc, 'msg', None) or exc.reason}"
+            if wrong is not None:
+                if malformed is None:
+                    raise SchemaError(f"{path}#{index}: {wrong}")
+                row = malformed(wrong)
             yield f"{path}#{index}", row
             emitted += 1
             if max_rows is not None and emitted >= max_rows:

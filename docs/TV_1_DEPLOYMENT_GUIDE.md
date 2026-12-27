@@ -1,0 +1,167 @@
+# TV-1 deployment guide
+
+For the researcher who prepares and supervises TV-1. It gives one order for everything between the reviewed commit and the end of the phase. `docs/TV_RESEARCHER_QUICK_START.md`
+explains modes, records and states; this guide does not repeat it.
+
+**Nothing in this guide is authorized by being written here, and nothing in it was tried on a real machine.** Every stage needs its own permission:
+
+| Stage | What is permitted then | Cost |
+|---|---|---|
+| S0 | commit and publication of the reviewed code (the owner does it) | none |
+| S1 | looking at the provider: availability, prices, one read-only request about a Pod of yours | none by itself |
+| S2 | provisioning: a network volume and a temporary CPU Pod | **from the first minute** |
+| S3 | acquisition of the seven model files | none for the files; the Pod and the volume run on |
+| S4 | building or publishing an image, only if no existing one passes | a registry may charge |
+| S5 | provisioning of one H200 | **from the first minute** |
+| S6 | execution of TV-1 | the running H200 |
+
+## Decisions that are already made
+
+* TV-1 has no additional standard storage boundary (researcher decision, TV-1-P6). Add `--no-standard-storage-boundary` to every command that takes it. This is about TV-1 only: no storage
+  reference, transition or boundary obligation is dropped, and nothing is decided about TV-5 or the production storage.
+* One on-demand H200 of the secure cloud, supervised by a person. Volume: 100 GB as a plan.
+* The three small model files are compared with the git blob ids that the researcher read from the publisher (TV-1-P6-D1); the weights and both tokenizer files with SHA-256 digests.
+* Seven files, 16,069,669,152 bytes together. Nothing else belongs into the two final directories.
+
+## Places on the volume
+
+The mount that the machine really shows counts; `/workspace` is an example.
+
+```
+/workspace/qmind/
+  repository/                     a clean checkout of the reviewed commit
+  artifacts/deepseek/model/       config.json, generation_config.json, model.safetensors.index.json, two shards
+  artifacts/deepseek/tokenizer/   tokenizer.json, tokenizer_config.json
+  tv/accounting/                  the ONE accounting history (`--workspace`)
+  tv/manifests/  tv/outputs/  tv/evidence/
+  staging/                        everything unfinished; never an argument of a command below
+```
+
+## The commands
+
+`<places>` stands for `--workspace /workspace/qmind/tv/accounting --output /workspace/qmind/tv/outputs --model-dir /workspace/qmind/artifacts/deepseek/model
+--tokenizer-dir /workspace/qmind/artifacts/deepseek/tokenizer --no-standard-storage-boundary`. "Your PC" is any computer with the repository. A refusal has exit code 1, 2 or 3 and never changes a
+limit: read the sentence, repair what it names, repeat. Do not edit a record to get past it.
+
+### S0 and S1: before anything costs money
+
+| # | Command | Where | Needs before | Network | Cost | Success | If it refuses |
+|---|---|---|---|---|---|---|---|
+| 1 | `python scripts/tv.py prepare --phase TV-1 --no-standard-storage-boundary --out NEW_DIR` | your PC | - | no | no | `readiness` lists what is open, by kind; `INCOMPLETE` is right at this stage | an entry under *blocker of the implementation* stops everything; report it |
+| 2 | look in the console of the provider for **one data centre** with a CPU Pod, an on-demand H200 of the secure cloud and a network volume of 100 GB | your browser | S1 | yes | no | all three are offered at the same place, and you wrote down where and when you saw the prices | choose another place. Do not create a volume first: it binds you to its data centre |
+| 3 | the review of the binding: `python scripts/tv.py inspect-provider` | your PC | - | no | no | the fields that the documentation leaves open are listed | - |
+
+A volume can be attached only where it was made. If the H200 is not offered there when you need it, waiting costs the volume; moving means transferring and verifying again.
+
+### S2: the volume and a temporary CPU Pod
+
+Create the volume, then rent the cheapest CPU Pod that mounts it, on demand, with a stop time. **Do not rent the H200 at the same time.** Write down when each one began: charges count from then on, also those
+that arise before the accounting history exists. On the CPU Pod:
+
+| # | Command | Where | Needs before | Network | Cost | Success | If it refuses |
+|---|---|---|---|---|---|---|---|
+| 4 | `git clone URL /workspace/qmind/repository`, `git checkout COMMIT`, `git status --short` | CPU Pod | S2, a published commit | yes | the Pod | the commit is the reviewed one, and status prints nothing | remove no file of others; make a new clone beside it |
+| 5 | `python scripts/tv.py check-storage --target /workspace/qmind/tv/accounting --out NEW_DIR` | CPU Pod | 4 | no | the Pod | every check of the filesystem passes | this place cannot hold the history or the outputs; stop |
+| 6 | `python scripts/tv.py init-accounting --workspace /workspace/qmind/tv/accounting --researcher NAME` | CPU Pod | 5, permission to begin the real history | no | the Pod | it prints the id of the history. **Once in the life of the campaign** | a history is there already: use that one |
+| 7 | write the id into `configs/validation/tv_campaign_accounting.yaml` and the reviewed binding into `configs/validation/tv_provider_binding.yaml`; review; the owner commits; update the clean checkout | your PC, CPU Pod | 6, 9 | git only | the Pod | `git status --short` prints nothing | - |
+| 8 | `python scripts/tv.py open-account --phase TV-1 <places> --quote quote.json --account volume:ID --report "receipt ..."` and `... --account POD@START --without-accelerator --minor-units-per-hour N --report "receipt ..."` | CPU Pod | 7, the figures of both receipts | no | the Pod | both accounts are open from their real beginning, with `paid_by` | see *Costs of the preparation* |
+| 9 | `python scripts/tv.py inspect-provider --pod ID --out NEW_DIR` | CPU Pod | S1, a read-only key in the environment variable that the binding names | one GET | the Pod | `matched` for the identity of the Pod | see *The look at the provider* |
+
+The order is 4, 5, 6, 9, 7, 8: the commit of step 7 contains what steps 6 and 9 showed. Preparation of packages (`constraints/tv1-h200.txt`) can be tried on the CPU Pod too: PyTorch with CUDA installs without a GPU, but nothing that the Pod
+shows about CUDA, a driver, memory or BF16 is evidence about the H200.
+
+### S3: the seven files
+
+Main way: on the CPU Pod, directly to the volume. Other way: on your PC, then to the volume through the interface that the provider offers there (large files need a multipart transfer), and the same checks on a
+machine that has the volume mounted. In both, download only these names at revision `6a6f4aa4197940add57724a7707d069478df56b1`, first the five small ones:
+
+```
+hf download deepseek-ai/DeepSeek-R1-Distill-Llama-8B config.json generation_config.json model.safetensors.index.json tokenizer.json tokenizer_config.json \
+   --revision 6a6f4aa4197940add57724a7707d069478df56b1 --local-dir /workspace/qmind/staging/deepseek          # S3; contacts the publisher; writes into staging only
+git hash-object --no-filters /workspace/qmind/staging/deepseek/config.json                                    # and the two other small files; compare with the table
+```
+
+| File | Bytes | Identity |
+|---|---|---|
+| `config.json` | 826 | git blob `cccf055d6f8f210387a248c91dc40e0c7a4bafab` |
+| `generation_config.json` | 181 | git blob `b0334803c2c033a8276ccec19455277343e0b5d3` |
+| `model.safetensors.index.json` | 24,240 | git blob `a280ed71c93ae808a4fde848adcbee94fe5ee3d4` |
+
+Only when all three agree is the index the one that names the shards. Then the two shards, one after the other, with the same command and their two names. Then move the ordinary files into `model/` and
+`tokenizer/`. The `.cache` that the tool leaves stays in `staging`. No links.
+
+| # | Command | Where | Needs before | Network | Cost | Success | If it refuses |
+|---|---|---|---|---|---|---|---|
+| 10 | `python scripts/tv.py verify-model --model-dir /workspace/qmind/artifacts/deepseek/model --tokenizer-dir /workspace/qmind/artifacts/deepseek/tokenizer --out NEW_DIR` | CPU Pod, then again on the H200 | the files at their final place | no | the Pod | `VERIFIED`: specification established, local files verified | each file has its own sentence. Move a wrong file back to `staging` and transfer that one again. Never change an expected value to fit a file |
+| 11 | `python scripts/tv.py check-storage --target /workspace/qmind/tv/evidence --leave-marker --out NEW_DIR` | CPU Pod | 10 | no | the Pod | prints file and digest of the marker; keep both for step 16 | - |
+| 12 | stop **and remove** the CPU Pod; then `python scripts/tv.py reconcile --phase TV-1 <places> --quote quote.json --account POD@START --report "receipt" --ended-at TIME --released-at TIME --billed-minor-units N` | console; then any machine with the volume | 10, 11 | console only | ends the Pod, not the volume | the account shows end, release and the bill | without a bill leave that option out; the calculated charge stays and the account stays open |
+
+`verify-model` prints how many bytes per second that pass read. About 300 MB/s is a wish for planning and no condition. A second pass can come from a cache and says nothing about the volume, and a CPU Pod says nothing
+about the H200.
+
+### S4: the software
+
+Prefer an existing image. It has to pass step 15 unchanged: Ubuntu 24.04, x86-64, Python 3.12, `torch 2.14.0+cu130`, CUDA 13.0, transformers 5.20.2, tokenizers 0.23.3, safetensors 0.8.0, numpy 2.5.5. Only if none does:
+`containers/tv1-h200/Dockerfile` with `constraints/tv1-h200.txt`. Its build stops without the digest of a base image that you looked up. Building and publishing need their own permission. The digest of an image is the
+one that you see at the registry and at the Pod; none is written down in this repository. Files of the model, credentials, the accounting history and outputs never enter an image.
+
+### S5 and S6: the H200
+
+Have ready before renting: steps 1 to 12, a quotation, the approval of the criteria, and the time to stay with the machine. For an unused phase `stopAt` is at most 2,400 s after the start; everything that was spent before
+from the money of TV-1 can make it earlier.
+
+| # | Command | Where | Needs before | Network | Cost | Success | If it refuses |
+|---|---|---|---|---|---|---|---|
+| 13 | `python scripts/tv.py approve-criteria --phase TV-1 <places> --explanation "..." --report "..."` | CPU Pod or your PC with the volume | 7; permission; **before the first real observation** | no | no | a record that names the criteria and the clean implementation | the checkout is not clean, or the criteria are not the approved ones |
+| 14 | rent one on-demand H200 with the volume; restart policy `NEVER`; `stopAt` | console | S5 | yes | **the H200** | you wrote `provisioned.json` from what the console shows, with the digest of the image | another GPU, count, kind of rent or place: release it |
+| 15 | `python scripts/tv.py check-environment --inspect-machine --out NEW_DIR` | H200 | 14 | no | the H200 | every line agrees, native BF16 included | release the machine; no version is replaced by another |
+| 16 | `python scripts/tv.py check-storage --target /workspace/qmind/tv/evidence --verify-marker FILE --sha256 DIGEST --out NEW_DIR`, and step 10 again | H200 | 11 | no | the H200 | the marker of the other machine is there; `VERIFIED`; the rate of this pass is printed | the volume is not the one you prepared; stop |
+| 17 | `python scripts/tv.py prepare --phase TV-1 <places> --pod ID --quote quote.json --provisioned provisioned.json --inspect-machine --out NEW_DIR` | H200 | 13, 15, 16 | one GET | the H200 | nothing under `missing`, nothing `against a start at this moment` | each entry names its kind and its procedure. If less than the needed time is left, release the Pod |
+| 18 | `python scripts/tv.py run --phase TV-1 <places> --pod ID --quote quote.json --provisioned provisioned.json --inspect-machine --manifest FILE` | H200 | 17 | one GET | the H200 | shows model, 33 cases, limits, hardware and place; nothing starts | compare with what you authorized |
+| 19 | the same with `--execute` | H200 | S6 | GETs while it runs | the H200 | the launch ends and every case has its record | it is a decision of the software to refuse or stop; the work already done is kept. Repeat only the same command |
+
+Stay with the machine. The 300 s after `stopAt` are planned and guaranteed by nobody.
+
+### Afterwards
+
+| # | Command | Where | Needs before | Network | Cost | Success | If it refuses |
+|---|---|---|---|---|---|---|---|
+| 20 | stop and remove the Pod in the console; look that it is gone | console | - | yes | ends the H200 | you saw both, with times | it counts as running until you know the end |
+| 21 | `python scripts/tv.py reconcile --phase TV-1 <places> --quote quote.json --account POD@START --report "receipt" --ended-at TIME --released-at TIME [--billed-minor-units N]`, later `--final` | a machine with the volume, also a new CPU Pod (then steps 8 and 12 for that Pod) | 20 | no | that machine | calculated, observed and billed cost are listed | the bill is kept even if the rest is refused |
+| 22 | `python scripts/tv.py analyze --phase TV-1 <places> --out /workspace/qmind/tv/evidence/NEW_DIR` | the same | 19 | no | that machine | one of the states of the quick start; none of them qualifies anything by itself | `blocked` needs a review, not a repetition |
+| 23 | copy `tv/` complete to a second place, compare the digests of the copy, and only then decide about the volume | the same | 22 | yes | the transfer; the volume until it is removed | every digest agrees | keep the volume |
+
+Never copy `tv/accounting` back over the original and never use a copy to go on: there is one history.
+
+## Costs of the preparation
+
+`open-account` records a machine or a volume that began to cost money before any launch, from its real beginning. No machine in the past is invented, no bill is made up and no budget changes.
+
+* The **volume** is charged by the hour from its creation, once, whichever machines use it. `"used_by": "shared"` in the quotation puts it on the 10 USD for shared infrastructure.
+* The **CPU Pod** (`--without-accelerator`) has no GPU seconds and is charged at its own price, from its start until its known end, to the money of TV-1. It therefore reduces what is left for the H200. A Pod that was
+  stated to have no accelerator is refused for every execution, and a Pod that ran as a GPU machine cannot be stated to have none.
+* What an account lacks (a bill, an end, a release) stays visible as open. An open Pod counts as running.
+* If the history starts later than the volume, open the account with the creation time of the volume; the hours before are charged then.
+
+A new decision would be needed to pay the CPU Pod from another budget. Until somebody makes it, the first rule holds.
+
+## The look at the provider
+
+One GET for one Pod of yours, with a key that can only read. `--out` writes the names and types of the fields and the values that the review needs. Before you put anything into a report:
+
+1. Compare `id` with the Pod that you asked about. If it does not match, use nothing from the answer.
+2. Complete from the documentation what the answer does not show. A field that nobody can point to stays `null`, and `null` refuses.
+3. Remove names, addresses, environment variables and keys. Never store the raw answer, a header or a screenshot with a credential in the repository or a report.
+4. A second person compares the binding with the answer. Then it is committed.
+
+| Seen on | Says something about | Says nothing about |
+|---|---|---|
+| a CPU Pod | names and types of the fields; identity, state, start, price, stop time and volume of that Pod; the filesystem | GPU name and count, driver, CUDA, BF16, capacity and price of an H200, how a GPU Pod reports an unset field |
+| the H200 Pod | all of these for this start of this Pod | the next start, another Pod |
+
+Keep both observations and say with each which machine showed it. The binding is confirmed for the GPU fields only by step 17 on the H200.
+
+## A machine is lost or replaced
+
+The volume with the history stays. A replacement is another allocation: new quotation id, new `provisioned.json`, steps 15 to 17 again, no new commit and no new history. Seconds and money of the first machine stay used.
+Nothing that was finished is repeated, and nothing is retried automatically.

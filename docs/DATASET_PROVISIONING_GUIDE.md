@@ -3,6 +3,25 @@
 Status: implemented and tested offline (fixtures, authorization and budget refusals, snapshot verification,
 interrupted-run resume). **Full provisioning has not been executed at scale** for any dataset.
 
+## 0. The approved local acquisition (GD-P1)
+
+The 23 files of `configs/dedup/acquisition_v1.yaml`: 14 discovery files, 7 protected files and the two tokenizer files, 2,788,427,950 bytes together. **Nothing was acquired yet; each step needs its own permission.**
+
+| Command | Network | Result |
+|---|---|---|
+| `python -m selfcorr dedup acquire --plan [--data-root DIR]` | never | files, sizes, terms and open questions; with a data root also what is missing, damaged or verified there |
+| `python -m selfcorr dedup acquire --data-root DIR --authorize-download --max-total-download-gb 3` | the publisher, after permission and budget | exit 0: all 23 verified; exit 6: something failed, the finished parts stay. The same command continues |
+| `python -m selfcorr dedup characterize --data-root DIR --out NEW_DIR [--resume]` | never | `report.json`, draws, worksheets for 30 references per source; exit 6 if a part of the inventory is missing, or if a protected source has unreadable rows or another number of rows than registered: then no discovery record is called screened |
+
+* The planned place is `C:\Dev\QMIND-Research-Data`, outside the repository. 30 GB free are recommended; what is required is computed from the files that are missing.
+* The limit counts the payload of files. Repeated requests and the protocol are not measured. `--only tokenizer` (or another part) limits the selection.
+* Files that differ from the plan are refused. If the publisher changed something, report it: the inventory changes by a decision and not by a download.
+* A partial or unproven file is moved to `staging/set-aside` and never deleted. A file there is used again only if its bytes are exactly the published ones.
+* Use the complete environment (`models`, `data` and `verify` extras): without PyTorch, transformers and tokenizers no prompt length is measured, and the result says so and stays partial. No weights are loaded.
+* Both commands for genuine files need a clean clone at a commit (`characterize` records it). Another file in the checkout, also an untracked one, counts as a change.
+* Worksheets contain questions and references: they stay outside Git. `review.status` changes only by a person, and an edited worksheet is never overwritten.
+* Stop there. Embeddings, retrieval, pair decisions, grouping, roles, a pilot selection and generation are later, separately authorized steps (D-185, D-186).
+
 ## 1. One-time setup on the pod
 
 ```bash

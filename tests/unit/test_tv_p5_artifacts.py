@@ -151,7 +151,7 @@ def test_the_real_manifest_states_what_is_known_and_what_is_not():
     by = {f.role: f for f in m.files}
     assert A.model_problems(m, model) == [] and (m.repository, m.revision) == ("deepseek-ai/DeepSeek-R1-Distill-Llama-8B", "6a6f4aa4197940add57724a7707d069478df56b1")
     assert (by["shard_1"].sha256, by["shard_2"].sha256, m.parameters, m.dtype) == (FIRST, SECOND, 8_030_261_248, "BF16")
-    assert {k for k, f in by.items() if not f.expected} == {"config", "generation_config", "index"}                 # open, and said so
+    assert all(f.expected for f in m.files) and all(by[k].sha256 is None and by[k].git_blob_sha1 for k in ("config", "generation_config", "index"))      # TV-1-P6, MD2
     assert by["shard_1"].name is None and by["shard_2"].name is None and all("observed" not in (f.source or "") or "not observed" in f.source for f in m.files)
     with pytest.raises(ValueError, match="names where"):
         A.ArtifactManifest.model_validate({**m.model_dump(mode="json"), "files": [{**f.model_dump(mode="json"), "source": None} for f in m.files]})
@@ -161,7 +161,7 @@ def test_the_command_reports_an_absent_model(tmp_path, capsys):
     code = C.command(None)(["verify-model", "--out", str(tmp_path / "o")])
     out = capsys.readouterr().out
     r = json.loads((tmp_path / "o" / "model_files.json").read_text(encoding="utf-8"))
-    assert code == 1 and "NOT VERIFIED" in out and out.count("UNRESOLVED") == 3 and r["permits"] == []
+    assert code == 1 and "NOT VERIFIED" in out and "UNRESOLVED" not in out and "local files: missing" in out and r["permits"] == []     # TV-1-P6: known, and nothing is there
 
 
 def test_identities_and_work_are_what_they_were():

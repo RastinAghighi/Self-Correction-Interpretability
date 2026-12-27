@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SKIP_DIRS = {".git", ".venv", "venv", "env", "__pycache__", ".pytest_cache", "artifacts", "node_modules", "_checkouts",
              ".mypy_cache", ".ruff_cache", "build", "dist"}
 UNRELATED = {"tatus --short"}                          # a local file of the owner that nothing here opens (TV-I2.3)
-SOURCE_ROOTS = ("src", "configs", "tests", "docs", "scripts", "third_party", "constraints", ".github")
+SOURCE_ROOTS = ("src", "configs", "tests", "docs", "scripts", "third_party", "constraints", "containers", ".github")
 REQUIRED_IGNORES = [
     "/artifacts/", "/data/", "/models/", "/hf_cache/", ".cache/",
     "*.safetensors", "*.bin", "*.pt", "*.pth", "*.gguf", "*.npy", "*.npz", "*.zarr/", "*.parquet", "*.arrow",

@@ -129,7 +129,10 @@ pipeline in `tests/end_to_end/test_m2_integrated_pool.py`.
 | `tests/end_to_end/test_gd_i1_profile.py` | the acceptance scenarios A to W on files: a killed process, damaged and stale artifacts, reordered inputs, changed identities, relabelled inputs, agreement with the engine |
 | `tests/end_to_end/test_gd_i11_corrections.py` | GD-I1.1: capped searches of both MinHash channels against a separate grouping, closed questions and leakage groups, changed comparators through a real resume against a clean computation, the approved decisions in the report |
 
-The population, vectors and verdicts are planted (`testing/profile_world.py`). Passing tests say nothing about real datasets, BGE-M3 or a real verifier.
+| `tests/unit/test_gd_p1_acquisition.py` | GD-P1: the 23 files and their totals in a process without network or optional libraries; refusals before anybody is asked; one byte too little; wrong files of a simulated publisher; interruptions; markers beside changed files; the command and its exit codes |
+| `tests/unit/test_gd_p1_characterization.py` | counts, exact matches, lengths, quantiles and worksheets against plain calculations over the raw rows; 4,095, 4,096 and 4,097 tokens; typed statements; resume against a run in one piece; every cause of staleness; missing protected data; synthetic against genuine |
+
+The population, vectors and verdicts are planted (`testing/profile_world.py`, `testing/acquisition_world.py`). `python -m selfcorr dedup demonstrate-acquisition --out NEW_DIR` runs the GD-P1 workflow in processes of its own. Passing tests say nothing about real datasets, BGE-M3 or a real verifier.
 
 ## M3 generation tests (2026-12-05)
 
@@ -650,6 +653,8 @@ workspaces and the absence of side effects. The expected amounts are written by 
 | `tests/unit/test_tv_p5_supervised.py` | prepare, run, analyze and reconcile in processes of their own; the stop at 2,400 and 2,401 s, earlier use, moves before and during work; a stop that passed; who pays for a volume; every unsafe field; evidence of a person; limits on requests; the inspection; older manifests |
 | `tests/unit/test_tv_p51_corrections.py` | TV-1-P5.1: histories of observed prices against plain numbers (600 becomes 720 cents), bills, replaced machines, restarts; a new look after the check of the files with every condition; identity of an inspection; linked directories; throughput with a controlled clock |
 | `tests/unit/test_tv_p5_artifacts.py` | seven files with expected, observed and verified digests; twelve kinds of damage; the real manifest and its open entries; identities and work |
+
+| `tests/unit/test_tv_p6_deployment.py` | TV-1-P6: seven synthetic files and nine kinds of damage, small files checked before the index is trusted; readiness by kind; the stated absence of a boundary; accounts of a volume and a CPU Pod before any launch, a replaced H200 against plain numbers; constraints, container recipe and deployment guide against the configuration |
 
 The tests of P4 and P4.1 keep the guaranteed arrangement. Its simulated shutdown is 1,680 s after the start of the Pod by default, the supervised one 2,400 s. The field names of the simulated answers (`testing/tv_runpod_world.py`) are invented. Passing tests say nothing about the real API.
 

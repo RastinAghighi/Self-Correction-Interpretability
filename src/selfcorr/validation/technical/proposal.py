@@ -107,17 +107,17 @@ RESEARCHER_ROUTES: dict[str, Route] = {
                                          "hold no other file, also no untracked one"),
     "metadata bound (G6)": Route("satisfied offline", "A", (), "approved, enforced and reviewed; the manifest names the digest of the resource policy"),
     "operation limits": Route("satisfied offline", "A", (), "approved, enforced and reviewed; a launch that names other limits is refused"),
-    "standard storage boundary": Route("still required", "A", (), "a scientific decision of the researcher: `--no-standard-storage-boundary`, or a plan with one"),
+    "standard storage boundary": Route("satisfied offline", "A", (), "decided by the researcher for TV-1 only (TV-1-P6, FR12): no additional one applies. It is stated with every "
+                                       "command as `--no-standard-storage-boundary`; the checks at every storage boundary of the plan stay, and TV-5 keeps its own obligation"),
     "approval of the criteria": Route("replaced by the researcher-controlled workflow", "A", (ACCOUNTING, "clean implementation commit"), "still a decision "
                                       "before the first observation: `tv.py approve-criteria` records it with the time of that moment, without a signature"),
-    PUBLISHED: Route("still required", "A", (), "the published digests of config.json, generation_config.json and the index at the pinned revision, from "
-                     "the listing of the publisher, written into configs/validation/tv_model_artifacts_v1.yaml. Looking at the listing needs network access and "
-                     "your permission; no file is downloaded for it"),
+    PUBLISHED: Route("satisfied offline", "A", (), "all seven files have a published identity in configs/validation/tv_model_artifacts_v1.yaml: three git blob ids from the "
+                     "researcher's review TV-1-P6-D1 and four SHA-256. This is the expectation; no local file was ever compared with it"),
     BINDING: Route("awaits a separate owner authorization", "A", (), "one read-only look at a Pod that exists anyway, such as the CPU Pod that receives the model: "
                    "`tv.py inspect-provider --pod ID`. A person reviews the answer and writes the binding into configs/validation/tv_provider_binding.yaml. "
                    "It needs no manifest, no GPU and no earlier run, and it comes before the commit"),
     "acquisition of model and tokenizer files": Route("awaits a separate owner authorization", "B", (), "the pinned revision as seven local files on the "
-                                                      "persistent volume, before the GPU is rented; no command here downloads"),
+                                                      "persistent volume, before the GPU is rented: docs/TV_1_DEPLOYMENT_GUIDE.md; no command of this repository downloads weights"),
     "file identities": Route("awaits real evidence", "B", ("acquisition of model and tokenizer files",), "`tv.py verify-model`, then `tv.py prepare --model-dir "
                              "--tokenizer-dir`; both need no authorization and no GPU"),
     "real prompt lengths": Route("awaits real evidence", "B", ("file identities",), "the same `prepare`; no model is loaded"),

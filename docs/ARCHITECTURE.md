@@ -281,7 +281,24 @@ prepared fixtures ─► inputs ─► population (every reason, D-177 context) 
 * **Boundary**: `ProfileRun._guard` accepts only fixtures in the test namespace with test-only backends. Real records reach
   `require_dedup_operation("bounded_dedup_validation")`, which refuses. The draft `configs/dedup/profile_v0.yaml` can only be printed.
 
-Details: `docs/GD_I1_BOUNDED_PROFILING_AND_EVALUATION_REPORT.md`, corrected by `docs/GD_I1_1_RETRIEVAL_AND_CHECKPOINT_CORRECTIONS_REPORT.md`.
+### Local acquisition and characterization (GD-P1)
+
+```
+configs/dedup/acquisition_v1.yaml (paths, sizes) + registry (revision, split, digests) ─► plan (offline)
+   ─► budget ─► staging/<id>/<revision> ─► digests ─► snapshots/<id>/<revision> with marker ─► characterize (offline) ─► report, worksheets
+```
+
+* **One source of truth.** The inventory names files and sizes and is itself fixed by a digest in `data/acquisition.py`; repository, revision, split, protection and expected rows come from the registry.
+* **Nobody is asked before permission and budget.** `HubSource` is constructed after both. From a model repository it opens the two tokenizer files only.
+* **A marker proves nothing.** Every use computes the digests of the local files again (`local_state`, `snapshot_problems`); this holds for `dataset prepare` too.
+* **Characterization counts and decides nothing** (`dedup/characterize.py`). It streams; one compact row per record without text is kept in blocks with a key over everything that decides them. The rules are
+  those of `question_eligibility.py`. A typed statement of a publisher counts only with its type: the text "False" is no `false`. Exact matches are candidates. Its result is never a deduplication release, and the
+  profile command above keeps its boundary.
+* **Origin travels with the files.** Fixture files carry it in their marker; the approved inventory refuses them, and only that inventory can yield `genuine_upstream_files`.
+
+Details: `docs/GD_P1_LOCAL_ACQUISITION_AND_CHARACTERIZATION_REPORT.md`; use: `docs/DATASET_PROVISIONING_GUIDE.md`, section 0.
+
+Details of GD-I1: `docs/GD_I1_BOUNDED_PROFILING_AND_EVALUATION_REPORT.md`, corrected by `docs/GD_I1_1_RETRIEVAL_AND_CHECKPOINT_CORRECTIONS_REPORT.md`.
 
 ## Architecture states (M1)
 
@@ -750,7 +767,10 @@ amends the earlier requirement of an enrolled owner and a signature for every re
   the volume of one phase and the disk of a stopped Pod stay with the phase (`campaign_ledger.infrastructure`).
 - *Documented, reviewed, observed (TV-1-P5).* The mapping from the documentation is a description that only `inspect-provider` uses. The reviewed binding decides executions
   and is `null`. What a machine or an allocation shows (`ProvisioningEvidence`, software, filesystems) stands in the manifest and never in the sources.
-- *Published files (TV-1-P5).* `artifacts.py` compares seven local files with what the publisher states. A file without a published digest is unresolved; a first
+- *Machines without a GPU (TV-1-P6).* `open-account` starts the account of a volume or of a preparing CPU Pod without a launch. A Pod that was stated to have no accelerator
+  contributes no GPU seconds, is charged at its own price and is refused for every execution; one that ran as a GPU machine cannot become one.
+- *Readiness by kind (TV-1-P6).* `workflow.readiness` groups the same open conditions by what closes them. It adds no condition and permits nothing.
+- *Published files (TV-1-P5, completed in TV-1-P6).* `artifacts.py` compares seven local files with what the publisher states. A file without a published digest is unresolved; a first
   observation never becomes the expectation.
 - *A price that was seen stays (TV-1-P5.1).* A valid hourly price that the provider states for an allocation is written with its use before anything is refused, and that
   allocation is charged at the highest price seen for it, for its whole life. `expenditure` shows ceiling, observed price and counted price apart. A bill is compared with
@@ -807,7 +827,8 @@ configs/
   models/        subject, annotator, embedding and tiny test models
   profiles/      test, pilot, full
   experiments/   slot_01..slot_07 (owners; dataset ownership OPEN) + collection_targets.yaml (LOCKED quotas)
-constraints/     candidate exact pins (cpu-test.txt; untested)
+constraints/     exact pins of the tested CPU environments; tv1-h200.txt for the machine of TV-1 (never installed)
+containers/      the fallback image of TV-1 (never built)
 src/selfcorr/
   errors.py      exception hierarchy with CLI exit codes
   logs.py        JSON-lines structured logging
@@ -979,7 +1000,7 @@ selfcorr run  (same options) [--dry-run]
 python -m selfcorr.run --dataset D --mode M ...        # same as `selfcorr run`
 ```
 
-Exit codes: 0 success, 2 configuration/data error, 3 refused by a safety gate, 4 stage not implemented.
+Exit codes: 0 success, 2 configuration/data error, 3 refused by a safety gate, 4 stage not implemented, 5 upstream unavailable, 6 incomplete result (`dedup acquire`, `dedup characterize`).
 
 ## Extension points
 

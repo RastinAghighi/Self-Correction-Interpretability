@@ -1,0 +1,51 @@
+schema_version: 1
+# THE 23 FILES THAT MAY BE ACQUIRED FOR GD-P1 (PA1-PA18; read by `selfcorr dedup acquire`). Nothing was downloaded to write this.
+# Only file names and published sizes stand here. Repository, revision, split, format, expected rows, licence and protection come from
+# configs/datasets, the two tokenizer digests from configs/models, and the loader refuses this file where they do not fit together. Its resolved
+# content is pinned in selfcorr/data/acquisition.py: an edited inventory is not the approved one and is refused.
+inventory_id: gd-p1-acquisition-v1
+status: approved
+payload_allowance_bytes: 3221225472          # 3 GiB for the content of files; protocol overhead and repeated transfers are not in it
+discovery:                                   # in this order
+  numinamath_1_5:
+    data/train-00000-of-00003.parquet: 195064200
+    data/train-00001-of-00003.parquet: 175917356
+    data/train-00002-of-00003.parquet: 160374171
+  deepmath_103k:
+    data/train-00000-of-00010.parquet: 216818587
+    data/train-00001-of-00010.parquet: 212374597
+    data/train-00002-of-00010.parquet: 213616309
+    data/train-00003-of-00010.parquet: 208137532
+    data/train-00004-of-00010.parquet: 207032084
+    data/train-00005-of-00010.parquet: 207744721
+    data/train-00006-of-00010.parquet: 207048095
+    data/train-00007-of-00010.parquet: 207374607
+    data/train-00008-of-00010.parquet: 273432098
+    data/train-00009-of-00010.parquet: 182527630
+  deepscaler_difficulty:                     # nothing else of a repository of 17 GB
+    Qwen2.5-Math-7B--deepscaler--difficulty.csv: 10934764
+protected:                                   # complete, both splits of GSM8K included; a "train" split changes nothing about protection
+  omni_math:
+    test.jsonl: 7504961
+  gsm8k:
+    main/train-00000-of-00001.parquet: 2306545
+    main/test-00000-of-00001.parquet: 419088
+  math500:
+    test.jsonl: 446564
+  matharena_final_answer:
+    data/train-00000-of-00001.parquet: 34751
+  lemma:
+    data/train-00000-of-00001.parquet: 87329529
+  humanevalplus:
+    data/test-00000-of-00001-5973903632b82d40.parquet: 2902210
+tokenizer:                                   # two files; the configuration and the weights of the model are no part of this
+  model: deepseek_r1_distill_llama_8b
+  files:
+    tokenizer.json: 9084480
+    tokenizer_config.json: 3071
+# What the researcher looks at before anything is acquired. Declarations of publishers, no legal conclusion and no permission to redistribute.
+provenance_notes:
+  math500: "the repository states no licence of its own, and that stays unresolved; upstream, MATH (Hendrycks et al.) and PRM800K declare MIT, recorded as provenance only"
+  deepmath_103k: "the publisher standardized questions with GPT-4o and kept those on which solutions of DeepSeek-R1 agreed: possible selection effects of unknown size, and not every question was rewritten"
+  deepscaler_difficulty: "solved_percentage belongs to Qwen2.5-Math-7B and its direction is unconfirmed; the upstream collection names the protected Omni-MATH"
+  numinamath_1_5: "`synthetic`, `problem_is_valid` and `solution_is_valid` are statements of the publisher about each row; a missing `synthetic` is not `false`"

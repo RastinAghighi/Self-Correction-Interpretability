@@ -47,6 +47,11 @@ step's result:
 7. Separately authorized production collection and annotation, in predetermined order and completed rounds.
 8. Separate downstream classifier evaluation (natural and nested balanced final evaluation; D-250).
 
+**Current plan of the first pilot (recorded in TV-1-P6/GD-P1; plans, no quotas and no selection).** The first pilot starts with about 2,000 eligible, globally deduplicated questions. *Version 0 of the
+human annotation plan:* seven annotators, among them Rastin and Kevin, with 100 assignments each at first: 700 assignments, which are not necessarily 700 different trajectories. The first calibration uses
+genuine trajectories of the pilot, with independent annotation and the existing adjudication. Development and independent acceptance use separate groups. The positive, negative and relevant conditional populations of
+P1-P5 are evaluated separately; P3 and P5 need populations with an active error. More is annotated only where measurements show too little coverage or reliability.
+
 Work that can proceed in parallel: the D-185 deduplication checkpoint, step 1, target-storage validation and the design
 of step 3. Blocked work: step 2 needs step 1, target-storage validation and a deduplication release with assigned roles;
 step 4 needs step 3; step 5 needs step 4; step 7 needs steps 2, 5 and 6. Before the first scientific run the owner

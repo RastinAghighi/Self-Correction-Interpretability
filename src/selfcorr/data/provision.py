@@ -78,6 +78,12 @@ def verify_snapshot(directory: Path, files: list[dict]) -> list[str]:
     return problems
 
 
+def snapshot_problems(directory: Path) -> list[str]:
+    """The files of a provisioned directory against its marker, from their bytes: a marker that remained proves nothing (GD-P1)."""
+    files = (load_marker(directory) or {}).get("files") or []
+    return verify_snapshot(directory, [{**f, "sha256": f.get("local_sha256") or f.get("sha256")} for f in files])
+
+
 def execute_provision(plan: ProvisionPlan, *, authorize: bool, max_download_bytes: Optional[int],
                       budget: DataBudget) -> dict:
     if plan.already_verified:

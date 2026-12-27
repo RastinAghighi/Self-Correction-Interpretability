@@ -21,7 +21,8 @@ from typing import Any, Iterable, Mapping, Optional, Protocol, Sequence
 from ..contracts.problem import ProblemRecord, question_digest
 from .task_context import _OPTION_MARKERS, IMAGE_PLACEHOLDER, TaskContext
 
-ELIGIBILITY_VERSION = "question-eligibility-v0.1"      # 0.1: the prompt budget is that of the rendered input (GD-I1.1, D3)
+ELIGIBILITY_VERSION = "question-eligibility-v0.2"      # 0.1: the prompt budget is that of the rendered input (GD-I1.1, D3)
+#                                                        0.2: a published field counts only in its published type (GD-P1, PR1-PR18)
 EXCLUDED, QUARANTINED, PENDING, ELIGIBLE = "excluded", "quarantined", "pending", "eligible"
 DISPOSITIONS = (ELIGIBLE, EXCLUDED, QUARANTINED, PENDING)
 FORMATS = ("integer", "fraction", "decimal", "expression", "assignment", "tuple", "set", "interval")
@@ -245,7 +246,11 @@ def _row_field(rec: ProblemRecord, rule: Mapping[str, Any]) -> tuple[str, str]:
     value = rec.source_metadata.get(rule["field"])
     if value is None or (isinstance(value, float) and value != value) or str(value) in ("", "NaN", "nan", "None"):
         return "missing", f"{rule['field']} is missing"
+    # The rule files write booleans as "True" and "False". Only a real boolean is one, and only a text is a text: the string "False", a 0 or
+    # a "yes" is a value that nobody published, and it is never taken for evidence.
     text = str(value)
+    if isinstance(value, bool) != (text in ("True", "False")) or not isinstance(value, (bool, str)):
+        return "other", f"{rule['field']} is {type(value).__name__} {text[:40]!r}, not the published form"
     if text in rule.get("accepted", ()):
         return "accepted", f"{rule['field']}={text}"
     return ("rejected" if text in rule.get("rejected", ()) else "other"), f"{rule['field']}={text}"

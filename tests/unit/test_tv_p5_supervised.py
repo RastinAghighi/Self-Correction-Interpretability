@@ -612,8 +612,8 @@ def test_the_real_preparation_names_what_is_missing_and_starts_nothing(tmp_path)
     ready = WF.prepare(WF.tv1_inputs(output=tmp_path / "o"))
     r = ready.report
     assert not ready.complete and {"model files", "tokenizer files", "price quotation", "environment", "accounting history", "approval of the criteria",
-                                   "provider binding", "published digests", "provisioning evidence", "machine"} <= set(r["missing"])
-    assert "config.json, generation_config.json, model.safetensors.index.json" in r["missing"]["published digests"]
+                                   "provider binding", "provisioning evidence", "machine"} <= set(r["missing"])
+    assert "published digests" not in r["missing"]                                                        # recorded in TV-1-P6
     q = r["requirements"]
     assert (q["cases"], q["operations"], q["sampled_tokens"]) == (33, 30, 580) and q["limits"]["primary"]["gpu_seconds"] == 2700
     assert (q["kept_for_the_shutdown_seconds"], q["shutdown_margin_seconds"], q["shared_infrastructure_minor_units"]) == (300, 120, 1000)

@@ -1,0 +1,21 @@
+# The Python packages of the ONE machine that executes TV-1 (TV-1-P6; DE2, DE6, FR3). NOTHING was installed or resolved from this file: the
+# environment that it describes awaits its first real installation, and configs/validation/tv_environment_v2.yaml decides what is accepted.
+#
+# Linux x86_64, Python 3.12, one H200, driver with CUDA 13.0 or newer. It is a requirements file, not only constraints:
+#
+#     python -m pip install --only-binary :all: -r constraints/tv1-h200.txt
+#
+# `+cu130` is the point of this file: PyPI and the CPU index offer 2.14.0 under other local versions, and none of them satisfies this pin.
+# A wheel for the CPU can therefore not be selected; if the CUDA wheel is not found, the installation fails and nothing replaces it.
+# The versions of everything else that is resolved come from the lock of the tested CPU environment. The CUDA libraries that the wheel of
+# torch names itself are not in that lock: `tv.py check-environment --inspect-machine --out DIR` writes down what was resolved.
+# The repository itself is not installed: `scripts/tv.py` uses the checkout.
+--extra-index-url https://download.pytorch.org/whl/cu130
+-c models-test.lock.txt
+torch==2.14.0+cu130
+transformers==5.20.2
+tokenizers==0.23.3
+safetensors==0.8.0
+numpy==2.5.5
+pydantic
+PyYAML

@@ -11,6 +11,8 @@ clock, asks nobody and writes nothing, so a restart derives the same.
 * A persistent volume is charged once, by its own id, from the day it exists, whichever machines used it.
 * An hourly price that the provider stated belongs to the life of the Pod about which it was said (TV-1-P5.1). The highest one counts for all of
   that life: when a price changed is not known, and a later lower one is no evidence about earlier hours. It is a price and no bill.
+* A Pod without an accelerator that prepares files (TV-1-P6) costs its own stated price, from its beginning, and uses no GPU seconds. That is
+  said once, with the first record about the Pod, holds for all its lives, and no execution begins on such a Pod.
 
 These are bounds, not observations. Evidence of an end replaces a bound; it never takes back what a provider reported."""
 
@@ -27,6 +29,8 @@ MONTH_SECONDS = 28 * 86_400                            # the shortest month, so 
 MACHINE_FIELDS = {"scope", "started_at", "bounded_until", "ended_at", "released_at", "stopped_minor_units_per_hour"}
 # since TV-1-P5.1; a record without them observed no price. The last two only where a minimum or an increment is billed: its longest extra time
 PRICE_FIELDS = {"observed_minor_units_per_hour", "beside_minor_units_per_hour", "extra_seconds", "quoted_minor_units_per_hour"}
+NO_ACCELERATOR = "without_accelerator"                 # since TV-1-P6; only ever ``True``, and then the record states a price
+NOT_ACCELERATED = "this Pod is recorded as a machine without an accelerator; nothing is executed on it"
 VOLUME_FIELDS = {"since", "minor_units_per_month", "released_at"}      # and "used_by" since TV-1-P5
 SHARED = "shared"
 
@@ -92,6 +96,8 @@ class Liabilities:
         self.volumes: dict[str, Volume] = {}
         self.final: dict[str, str] = {}                # scope or volume -> what the researcher relied on for its final bill
         self.prices: dict[str, int] = {}              # Pod -> the highest price that an answer without a beginning stated about it
+        self.unaccelerated: set[str] = set()          # Pods that prepare files and have no accelerator
+        self._plain: set[str] = set()                  # Pods that a record charged, timed or priced before anybody said what they are
         self._billed: set[str] = set()                 # scopes with a bill that was seen since their last life began
         bills: dict[str, int] = {}                     # the highest so far of each scope
         for d in records:
@@ -111,13 +117,21 @@ class Liabilities:
                         self.final.pop(scope, None)
                 if d.get("final_reference"):
                     self.final[scope] = str(d["final_reference"])
+                if v is None and not self.without_accelerator(key):
+                    self._plain |= {scope, key.split("@")[0], *([d["price"]["scope"]] if d.get("price") is not None else ())}
             except (KeyError, TypeError, ValueError) as exc:
                 raise SchemaError(f"{key}: a malformed record of a machine or a volume ({type(exc).__name__})") from None
 
     def _machine(self, key: str, d: Mapping[str, Any], m: Mapping[str, Any]) -> None:
-        if set(m) - PRICE_FIELDS != MACHINE_FIELDS or not isinstance(m["scope"], str) or not m["scope"] or any(
+        if set(m) - PRICE_FIELDS - {NO_ACCELERATOR} != MACHINE_FIELDS or not isinstance(m["scope"], str) or not m["scope"] or any(
                 k in m and (type(m[k]) is not int or m[k] < 0) for k in PRICE_FIELDS):
             raise ValueError("fields")
+        if NO_ACCELERATOR in m:
+            if m[NO_ACCELERATOR] is not True or not m.get("observed_minor_units_per_hour"):
+                raise ValueError("fields")
+            if m["scope"] not in self.unaccelerated and (self.lives(m["scope"]) or {m["scope"], key, key.split("@")[0]} & self._plain):       # what counted as a GPU never becomes something cheaper
+                raise ValueError("other hardware")
+            self.unaccelerated.add(m["scope"])
         old, start = self.machines.get(key), _time(m["started_at"])
         if start is None or (old is not None and (old.started_at, old.scope) != (start, m["scope"])):
             raise ValueError("another beginning")
@@ -161,6 +175,10 @@ class Liabilities:
         m = self.machines.get(allocation)
         return allocation if m is None else m.scope
 
+    def without_accelerator(self, allocation: Optional[str]) -> bool:
+        """Whether this life, or the Pod that its id names, was recorded as a machine that cannot execute anything here."""
+        return allocation is not None and bool({self.scope(allocation), allocation.split("@")[0]} & self.unaccelerated)
+
     def observed_rate(self, allocation: str) -> Optional[int]:
         """The highest price of an hour that anybody can defend for this machine from what the provider said, or ``None``: it said nothing.
         A life without a price of its own gets the highest one that was stated about another life of the same Pod."""
@@ -176,6 +194,10 @@ class Liabilities:
         """The charges beside the hours; the time of a minimum or an increment has the price of an hour that was observed, not the quoted one."""
         m = self.machines.get(allocation)
         return None if m is None or m.fixed is None else m.fixed + _up(m.extra * max(rate or 0, m.quoted), 3600) - _up(m.extra * m.quoted, 3600)
+
+    def seen_without_a_statement(self, pod: str) -> bool:
+        """Whether a record already charged, timed or priced this Pod as a machine like any other. It then stays one."""
+        return bool(self.lives(pod)) or pod in self._plain
 
     def lives(self, scope: str) -> list[str]:
         return sorted((k for k, m in self.machines.items() if m.scope == scope), key=lambda k: self.machines[k].started_at)

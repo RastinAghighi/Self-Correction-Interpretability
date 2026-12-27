@@ -59,7 +59,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Mapping, NamedTuple, Optional, Sequence
 
 from ...authorization.ledger import ExecutionLedger, LedgerRefused, _os_lock
-from ...authorization.liabilities import SHARED, STOPPED, Liabilities
+from ...authorization.liabilities import NOT_ACCELERATED, SHARED, STOPPED, Liabilities
 from ...authorization.researcher import FIGURES, ResearcherWorkspace, other_history_problems, record_consumption
 from ...authorization.verify import AuthorizationRefused
 from ...contracts.execution_plan import LIMIT_DIMENSIONS, RESEARCHER, read_approval
@@ -931,7 +931,8 @@ class CampaignLedger(ExecutionLedger):
                 s = max(s, self._liabilities.seconds(k, now))
             more = ahead[1] if ahead and ahead[0] == k else 0
             price = (self._price(s, k) + self._price(more, k) if until is None else self._price(s + more, k)) + self._fixed(k)
-            out[k] = _Row(self._liabilities.scope(k), max(s + more - (charged.gpu_seconds or 0), 0), price, have, m, self._price(more, k))
+            seconds = 0 if self._liabilities.without_accelerator(k) else s + more                      # money only (TV-1-P6)
+            out[k] = _Row(self._liabilities.scope(k), max(seconds - (charged.gpu_seconds or 0), 0), price, have, m, self._price(more, k))
         return out
 
     def _apart(self, rows: Mapping[str, _Row]) -> set[str]:
@@ -960,8 +961,11 @@ class CampaignLedger(ExecutionLedger):
         return max(then, now) if ours and allocation == self._current else then
 
     def _price(self, seconds: int, allocation: Optional[str] = None) -> int:
-        """The approved ceiling, or for the hours of ``allocation`` the higher price that its provider stated (TV-1-P5.1, FO12)."""
+        """The approved ceiling, or for the hours of ``allocation`` the higher price that its provider stated (TV-1-P5.1, FO12). The ceiling is
+        the price of an H200; a Pod without an accelerator costs the price that was stated about it (TV-1-P6)."""
         assert self.policy is not None
+        if self._liabilities.without_accelerator(allocation) and (rate := self._rate(allocation)):
+            return -(-seconds * rate // 3600)
         return self.policy.profile.limits.money(seconds, self._rate(allocation))
 
     def _rate(self, allocation: Optional[str]) -> Optional[int]:
@@ -1014,7 +1018,7 @@ class CampaignLedger(ExecutionLedger):
 
     def _machine_problems(self, seen: Observation) -> list[str]:
         """The quotation against the machine that was just seen."""
-        return (allocation_problems(self.quote, seen, self.monitor.now()) if self._rented else []) + (
+        return ([NOT_ACCELERATED] if self._liabilities.without_accelerator(seen.allocation) else []) + (allocation_problems(self.quote, seen, self.monitor.now()) if self._rented else []) + (
             self._liabilities.unpriced(self.monitor.now(), self._current) if self._liabilities.machines else []) + self._volume_problems() + (
             self._exposure_problems(seen))
 
@@ -1717,6 +1721,8 @@ class CampaignLedger(ExecutionLedger):
                           "relied_on": self._liabilities.final.get(scope)}
             if scope not in self._liabilities.volumes:
                 ceiling = self.policy.profile.limits.money_minor_units_per_hour if self.policy is not None else 0
+                if self._liabilities.without_accelerator(scope):                                     # the ceiling of an H200 says nothing about it
+                    ceiling = 0
                 out[scope]["price_per_hour"] = {k: {"approved_ceiling": ceiling, "observed": self._rate(k), "counted": max(ceiling, self._rate(k) or 0)}
                                                 for k in sorted(mine) if not k.endswith(STOPPED)}
             if scope in self._liabilities.volumes:

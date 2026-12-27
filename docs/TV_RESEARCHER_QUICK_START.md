@@ -1,7 +1,7 @@
 # Researcher Quick Start: technical validation
 
 For the researcher who starts and supervises TV-1 personally. **Today nothing real can be started, and no command here acquires, rents or pays
-for anything.** Background: `docs/TV_1_P5_SUPERVISED_EXECUTION_AND_READINESS_REPORT.md`.
+for anything.** The order of all steps on the CPU Pod and the H200, with network, cost and what to do after a refusal: `docs/TV_1_DEPLOYMENT_GUIDE.md`.
 
 ## Which mode is it?
 
@@ -21,7 +21,8 @@ No option turns one into another. A launch says what was started and when. It do
 python scripts/tv.py prepare --phase TV-1 --out C:\somewhere\outside\the\repository
 ```
 
-It works without a model, a GPU or a workspace. `missing` lists what the manifest still needs, `against a start at this moment` lists what the
+It works without a model, a GPU or a workspace. `readiness` sorts every open item by what closes it: a prepared procedure, files, an observation, evidence of the
+provider, your approval, or a blocker of the implementation (none is known). `missing` lists what the manifest still needs, `against a start at this moment` lists what the
 computer and the provider do not offer. Nothing is authorized by preparing.
 
 ## 2. Close the open items, in this order
@@ -35,11 +36,11 @@ Four things stay apart, and each needs its own permission: **looking** (a publis
 |---|---|---|
 | A1 | the review of the code | - |
 | A2 | one accounting history | `tv.py init-accounting --workspace DIR --researcher NAME [--place PATH]`; write the printed id into `configs/validation/tv_campaign_accounting.yaml` |
-| A3 | the published digests of `config.json`, `generation_config.json` and `model.safetensors.index.json` at the pinned revision | from the listing of the publisher (git blob id or SHA-256), with its source, into `configs/validation/tv_model_artifacts_v1.yaml`. Never from a file that you downloaded |
+| A3 | - | done in TV-1-P6: the identities of `config.json`, `generation_config.json` and `model.safetensors.index.json` that you read from the publisher are in `configs/validation/tv_model_artifacts_v1.yaml` |
 | A4 | the reviewed binding of the provider | on any running Pod of yours, also a CPU Pod: `tv.py inspect-provider --pod ID` (one GET). It has to say `matched` for the identity of the Pod; otherwise its fields belong to nobody and it proposes nothing. Compare, complete from the documentation what the report leaves open, write `configs/validation/tv_provider_binding.yaml` |
 | A5 | a clean commit | commit; no other file may be left, also no untracked one (`tatus --short` counts) |
 | A6 | your approval of the frozen criteria, before the first observation | `tv.py approve-criteria --phase TV-1 --workspace DIR --explanation ... --report ...` |
-| A7 | your decision about a standard storage boundary | `--no-standard-storage-boundary` with every later command, if none applies |
+| A7 | - | decided for TV-1 (TV-1-P6): no additional standard storage boundary. State it with `--no-standard-storage-boundary` in every command that takes it. It removes no storage reference or obligation and decides nothing for a later phase |
 
 `--place` is the path at which the workspace will lie on the executing machine. It counts there and nowhere else. Keep it on storage that outlives
 the machine: a lost history is refused and never started again. On Windows keep workspace and output paths short (paths end at 260 characters).
@@ -57,8 +58,8 @@ Model `deepseek-ai/DeepSeek-R1-Distill-Llama-8B`, revision `6a6f4aa4197940add577
 2. Bring the files onto it, outside Git and outside the image, in one of two ways: from a CPU Pod in the same region that has the volume mounted, or through the S3 interface
    of the volume where the region has one. Files above 500 MB, so both shards, need a multipart transfer there. Copy ordinary files: a cache with links is refused, and so is
    any other file or folder beside the seven, such as the `.cache` that a download tool leaves.
-3. On the machine that has the volume mounted: `tv.py verify-model --model-dir DIR --tokenizer-dir DIR`. It has to print `VERIFIED`. A file without a published digest stays
-   `unresolved`, however right it looks. Both directories have to be ordinary ones: a link or a junction is refused, a mounted volume is not. Load directly from the volume; a local
+3. On the machine that has the volume mounted: `tv.py verify-model --model-dir DIR --tokenizer-dir DIR`. It has to print `VERIFIED`. What the
+   publisher states is established for all seven files; whether local files agree is another question and answered here only. Both directories have to be ordinary ones: a link or a junction is refused, a mounted volume is not. Load directly from the volume; a local
    copy is worth it only if measured time says so. **The command prints how many bytes it read, how long that took and the bytes per second.** That is what this one pass of
    hashing delivered with the caches as they were: no bandwidth of the volume and no promise about another machine. For planning: looking at the environment reads the model once
    before a session is reserved, where the 300 s do not run but the machine costs money. Inside each of the three sessions the check of the files and the loading read the 16.1 GB
@@ -126,7 +127,7 @@ python scripts/tv.py reconcile --phase TV-1 --account POD@START --report "what y
                                [--billed-minor-units N] [--final]  <the same locations>
 ```
 
-The account of the volume is `volume:ID`. A valid bill is recorded even if `--final`, an end or a release is refused. `--final` is your statement that the bill is complete;
+The account of the volume is `volume:ID`. A volume or CPU Pod that began to cost money before any launch is recorded with `open-account`, from its real beginning (deployment guide, *Costs of the preparation*). A valid bill is recorded even if `--final`, an end or a release is refused. `--final` is your statement that the bill is complete;
 a higher bill or a running machine opens the account again. It never lowers a charge and starts nothing. `analyze` lists
 calculated, observed and retained cost and what each account still lacks. After an interruption nothing is repeated automatically.
 

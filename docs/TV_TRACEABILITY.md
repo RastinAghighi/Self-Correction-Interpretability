@@ -595,3 +595,15 @@ This closes D2 of section 16 and replaces D1 (a guaranteed delay) for a supervis
 | MA27: throughput of the verification (A3) | `preflight.ReadMeter`, `artifacts.py` | `test_tv_p51_corrections.py` | Implemented; nothing real measured | the volume |
 
 Details: `docs/TV_1_P5_1_ACCOUNTING_AND_LOADING_CORRECTIONS_REPORT.md`.
+
+## 19. TV-1-P6: deployment and acquisition readiness
+
+| Condition | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|
+| MD1-MD8: what the publisher states about seven files | `tv_model_artifacts_v1.yaml`, `artifacts.py` | `test_tv_p6_deployment.py`, `test_tv_p5_artifacts.py` | Specification complete; verified on synthetic files | the seven files |
+| DE1-DE18, AP1-AP18: machine, software and acquisition | `docs/TV_1_DEPLOYMENT_GUIDE.md`, `constraints/tv1-h200.txt`, `containers/tv1-h200/` | `test_tv_p6_deployment.py` | Procedures prepared, nothing tried | permission for each stage, a real machine |
+| FR9, AP16, AP17: costs before the first launch | `workflow.open_account`, `liabilities.without_accelerator`, `campaign_ledger` | `test_tv_p6_deployment.py` | Implemented and verified offline | real receipts |
+| FR12, FR13: no additional boundary for TV-1 | `--no-standard-storage-boundary` | `test_tv_p6_deployment.py`, `test_the_stated_absence_of_a_boundary_removes_no_obligation` | Decided; no obligation removed | - |
+| FR17: readiness by kind | `workflow.readiness` | `test_tv_p6_deployment.py` | Implemented and verified offline | - |
+
+All 80 conditions one by one: `docs/TV_1_P6_DEPLOYMENT_AND_ACQUISITION_READINESS_REPORT.md`.

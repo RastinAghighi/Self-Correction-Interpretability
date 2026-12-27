@@ -9,7 +9,7 @@
     python -m selfcorr.run --dataset deepmath --mode test --dry-run      (same as "selfcorr run")
 
 Exit codes: 0 ok, 2 configuration/data error, 3 refused by a safety gate or budget, 4 stage not implemented,
-5 upstream data blocked or unavailable.
+5 upstream data blocked or unavailable, 6 incomplete (`dedup acquire`, `dedup characterize`: what is missing is named).
 """
 
 from __future__ import annotations
