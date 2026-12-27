@@ -22,6 +22,7 @@ switches a check off."""
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -276,6 +277,26 @@ def _inspect(inputs: PhaseInputs) -> Inspection:
         planned=inputs.planned_prompt_tokens, model_dir=inputs.model_dir, tokenizer_dir=inputs.tokenizer_dir, artifacts=inputs.artifacts, commit=commit, device=inputs.device)
 
 
+def _mount_problem(mount: Path) -> Optional[str]:
+    """Why ``mount`` is not shown to be a place where something is mounted. ``Path.is_mount`` does not exist on Windows before
+    Python 3.12, and ``os.path.ismount`` calls the root of an absent drive a mount, so the place is asked for first. Whatever
+    cannot be established refuses. ``None`` says that something is mounted there, never which volume."""
+    try:
+        os.listdir(mount)                              # absent, inaccessible or no directory
+        mounted = os.path.ismount(mount)
+    except (OSError, ValueError, NotImplementedError) as exc:
+        return f"it cannot be established that the volume is mounted where the evidence says ({type(exc).__name__})"
+    return None if mounted else "nothing is mounted where the evidence says that the volume lies"
+
+
+def _lies_on(place: Path, mount: Path) -> bool:
+    """Below ``mount`` with every link resolved and, once it exists, on the same filesystem. What cannot be established does not."""
+    try:
+        return place.resolve().is_relative_to(mount.resolve()) and (not place.exists() or place.stat().st_dev == mount.stat().st_dev)
+    except (OSError, ValueError, RuntimeError):        # RuntimeError: a loop of links
+        return False
+
+
 def _provisioning_problems(inputs: PhaseInputs) -> list[str]:
     """What a person has to have stated about a rented allocation, and whether it fits quotation and locations (PB11, PB13, MA26). Whether
     it fits the Pod itself is a question of the monitor, at every look."""
@@ -291,11 +312,10 @@ def _provisioning_problems(inputs: PhaseInputs) -> list[str]:
     if q.volume is None or q.volume.volume_id != e.volume_id:
         out.append("evidence and quotation name different volumes")
     mount = Path(e.mount)
-    if not _synthetic(inputs) and not mount.is_mount():
-        out.append("nothing is mounted where the evidence says that the volume lies")
+    if not _synthetic(inputs):
+        out += [x for x in (_mount_problem(mount),) if x]
     for name, place in (("output", inputs.output), ("workspace", inputs.workspace)):
-        if place is not None and not (place.resolve().is_relative_to(mount.resolve()) and (
-                not place.exists() or place.stat().st_dev == mount.stat().st_dev)):
+        if place is not None and not _lies_on(place, mount):
             out.append(f"the {name} does not lie on the volume of the evidence")
     return out
 

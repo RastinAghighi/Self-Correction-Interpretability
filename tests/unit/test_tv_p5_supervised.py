@@ -594,6 +594,92 @@ def test_synthetic_evidence_opens_no_real_run(tmp_path):
     assert "simulated" in told and ready.report["permits"] == []
 
 
+# -- where the volume is mounted, for a real plan (CI-1). Nothing here is rented: only the location is judged --------------------------------------
+
+
+def real_plan(mount, tmp_path, **over):
+    """A REAL plan whose evidence says that the volume lies at ``mount``; workspace and output exist."""
+    for k in ("w", "o"):
+        (tmp_path / k).mkdir(exist_ok=True)
+    places = {**dict(workspace=tmp_path / "w", output=tmp_path / "o"), **{k: over.pop(k) for k in ("workspace", "output") if k in over}}
+    return WF.tv1_inputs(quote=V.supervised_quote(), provisioned=V.evidence(mount, **{"simulated": False, **over}), **places)
+
+
+def located(mount, tmp_path, **over):
+    """What stands against it as far as allocation, volume and location go."""
+    return WF._provisioning_problems(real_plan(mount, tmp_path, **over))
+
+
+@pytest.fixture
+def mounted(tmp_path):
+    """The filesystem that really holds ``tmp_path``, found without the code under test."""
+    return next(p for p in (tmp_path.resolve(), *tmp_path.resolve().parents) if os.path.ismount(p))
+
+
+def no_is_mount(monkeypatch):
+    """``Path.is_mount`` as Python 3.11 has it on Windows."""
+    def is_mount(self):
+        raise NotImplementedError("Path.is_mount() is unsupported on this system")
+    monkeypatch.setattr(Path, "is_mount", is_mount)
+
+
+def test_a_real_mount_is_accepted_also_without_path_is_mount(tmp_path, mounted, monkeypatch):
+    assert located(mounted, tmp_path) == []
+    no_is_mount(monkeypatch)
+    assert located(mounted, tmp_path) == []
+    test_synthetic_evidence_opens_no_real_run(tmp_path)
+    # and a mount says nothing about WHICH volume or allocation it is, or for whom it was invented
+    assert "different volumes" in "; ".join(located(mounted, tmp_path, volume_id="vol2"))
+    assert "different allocations" in "; ".join(located(mounted, tmp_path, allocation_id="podB@20260101T000000.000000Z"))
+    assert "simulated evidence" in "; ".join(located(mounted, tmp_path, simulated=True))
+
+
+def test_what_is_no_mount_or_cannot_be_asked_refuses(tmp_path, monkeypatch):
+    no_is_mount(monkeypatch)
+    (tmp_path / "file").write_text("x")
+    assert located(tmp_path, tmp_path) == ["nothing is mounted where the evidence says that the volume lies"]       # an ordinary directory
+    # output and workspace need not exist below it for the refusal of the place itself
+    absent = tmp_path / "absent"
+    for place in (absent, tmp_path / "file"):
+        first, *_ = located(place, tmp_path, workspace=place / "w", output=place / "o")
+        assert "cannot be established" in first
+    monkeypatch.setattr(os.path, "ismount", lambda p: True)      # what it says about the root of an absent drive of Windows
+    assert "cannot be established" in located(absent, tmp_path, workspace=absent / "w", output=absent / "o")[0]
+
+
+@pytest.mark.parametrize("error", [NotImplementedError("unsupported"), PermissionError("denied"), OSError("the device is not ready"), ValueError("null")])
+@pytest.mark.parametrize("name", ["ismount", "listdir"])
+def test_a_failed_inspection_is_a_refusal_and_no_exception(tmp_path, mounted, monkeypatch, name, error):
+    def fails(place):
+        raise error
+    monkeypatch.setattr(os.path if name == "ismount" else os, name, fails)
+    assert located(mounted, tmp_path) == [f"it cannot be established that the volume is mounted where the evidence says ({type(error).__name__})"]
+
+
+def test_workspace_and_output_have_to_lie_on_the_mount(tmp_path, mounted, monkeypatch):
+    volume = tmp_path / "volume"
+    for k in ("w", "o"):
+        (volume / k).mkdir(parents=True)
+    monkeypatch.setattr(os.path, "ismount", lambda p: Path(p) == volume)
+    inside = dict(workspace=volume / "w", output=volume / "o")
+    assert located(volume, tmp_path, **inside) == []
+    for k in inside:                                   # beside it, and beside it by way of the volume
+        for outside in (tmp_path / "w", volume / ".." / "w"):
+            assert located(volume, tmp_path, **{**inside, k: outside}) == [f"the {k} does not lie on the volume of the evidence"]
+    # below the mount by name, but on another filesystem, or on one that cannot be asked
+    real, inputs = Path.stat, real_plan(volume, tmp_path, **inside)
+    for device in (-1, None):
+        def stat(self, **kw):
+            if self != volume / "o":
+                return real(self, **kw)
+            if device is None:
+                raise PermissionError("denied")
+            return type("S", (), {"st_dev": device, "st_mode": real(self).st_mode})()
+        with monkeypatch.context() as m:
+            m.setattr(Path, "stat", stat)
+            assert WF._provisioning_problems(inputs) == ["the output does not lie on the volume of the evidence"]
+
+
 def test_a_restart_of_the_pod_renews_nothing(desk, gate):
     """900 s of a first start, then the same Pod again: 1,500 + 300 s are left. The manifest of the first start is refused."""
     file = desk.on(at=900, stop=1200).prepare()

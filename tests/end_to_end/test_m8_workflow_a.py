@@ -80,7 +80,12 @@ def chain(tmp_path_factory, answer_verifier):
         provenance=prov)
     path = publish_role_manifest(res, base / "pool" / "roles", release=bundle, lifecycle=lc)
     pool = ValidatedMasterPool.open(release, path, lc)
-    w = m7.real_world(base, tiny_tokenizer(), pool=pool, intervals={0: 2},
+    # The release id covers the prepared files and differs in every run, so the sampling seeds do too, and one chain in
+    # about 27 drew the end-of-sequence id first for some question: a legitimately empty capture (CI-1). An id outside the
+    # vocabulary cannot be drawn, so every question processes tokens whatever its seed; the tokens still differ in every run. The empty case has its own test,
+    # test_ci1_immediate_eos.py.
+    never = Registry.load().model("tiny_llama_4l").architecture.vocab_size
+    w = m7.real_world(base, tiny_tokenizer(), pool=pool, intervals={0: 2}, eos_token_id=never,
                       exposure=LifecycleExposure.from_manifest(res.manifest, parts))
     w.bundle, w.q, w.parts = bundle, q, parts
     return w
@@ -106,6 +111,11 @@ def test_questions_reach_generation_only_through_release_groups_and_roles(chain)
 def test_one_real_chain_from_generation_to_a_weighted_normalized_stream(chain):
     w = chain
     assert all(r.storage_status == "complete" for r in w.recs.values())
+    for t, s in w.by_trace.items():                    # and complete means something: 12 emitted, 11 processed, 4 layers
+        P, r = len(s.prompt_token_ids), w.recs[t]
+        assert (s.trace.termination, len(s.generated_token_ids), s.processed_generated_tokens) == ("max_new_tokens", 12, 11)
+        assert w.mans[t].capture_status == "complete" and w.mans[t].expected_positions.positions() == list(range(P, P + 11))
+        assert [(x.layer, x.stored.positions()) for x in r.layers] == [(L, list(range(P, P + 11))) for L in range(4)]
     obs = m7.observations_for(w, w.pop("trace_balanced_training", "training"))
     rep = m7.representation(w, [1, 3])
     view = dataset_view(obs, rep, weighting=W.TRACE_BALANCED, ordering=Ord.permutation(2), provenance=PROV)

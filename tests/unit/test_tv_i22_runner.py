@@ -571,21 +571,195 @@ def test_later_runs_measure_exactly_their_profile(campaign):
     assert unit.unit_id != r.assignments.controlled(cases[0], 1)[0][0].unit.unit_id
 
 
-def test_bf16_with_asynchronous_storage_reports_what_it_finds(tmp_path):
-    """The same path in the planned precision. A value in the middle zone stays a finding: it blocks and is not renamed."""
+BF16_CASES = ["natural-tv1-alg-1", "cache-free-tv1-alg-1", "complete-causal-tv1-alg-1"]
+PAIRS = {"A-B": ("isolated_prefix", "cached"), "A-C": ("complete_causal", "cached"), "B-C": ("complete_causal", "isolated_prefix")}
+
+
+def bf16_run(root, monkeypatch, change=None, **storage):
+    """One natural BF16 execution and its references. Returns both results, the states that were compared, what the required
+    indices ask for and whether the reference counts as successful. ``change`` may replace the states before they are judged."""
     import dataclasses
 
-    w = W.SyntheticCampaign(tmp_path / "w", dtype="bfloat16")
-    w.storage_config = dataclasses.replace(w.storage_config, writer="async", transfer="simulated_async")
-    cases = ["natural-tv1-alg-1", "cache-free-tv1-alg-1", "complete-causal-tv1-alg-1"]
-    r = w.execution("main", cases)
-    (n,), (x,) = r.run_case(cases[0]), r.run_case(cases[1])
-    assert n.content["verification"]["store"]["status"] == "pass" and n.content["sequences"][0]["successful"]
-    c = x.content
-    zones = {k: v["zones"] for k, v in c["comparisons"].items()}
-    assert zones["B-C"]["investigate"] and not any(z["fail"] or z["undefined"] for z in zones.values())
-    assert any("investigate" in b for b in c["blockers"]) and not c["sequences"][0]["successful"]
-    assert c["evidence"]["coverage"]["status"] != "complete" and not r.successful(cases[1])
+    seen, judge = [], X.sequence_outcomes
+
+    def spy(states, selection, exact, *a, **kw):
+        if change is not None:
+            states, exact = change(selection, exact)
+        seen.append((states, {r["index"]: r["methods"] for r in selection["required"]}))
+        return judge(states, selection, exact, *a, **kw)
+
+    w = W.SyntheticCampaign(root, dtype="bfloat16")
+    w.storage_config = dataclasses.replace(w.storage_config, **storage)
+    r = w.execution("main", BF16_CASES)
+    with monkeypatch.context() as m:
+        m.setattr(X, "sequence_outcomes", spy)
+        (n,), (x,) = r.run_case(BF16_CASES[0]), r.run_case(BF16_CASES[1])
+    good = bool(r.successful(BF16_CASES[1]))
+    r.close()
+    ((states, required),) = seen
+    return n, x, states, required, good
+
+
+def own_zone(value, green, fail):
+    return "green" if value <= green else "fail" if value > fail else "investigate"
+
+
+def own_rows(x, y):
+    """The approved metrics and limits written out again, without the code under test: (what, zone, relative L2) per comparison."""
+    import math
+
+    import torch
+
+    def distribution(logits, temperature, top_p):
+        """The smallest set of the most likely tokens that reaches ``top_p``; of equal ones the lowest id comes first."""
+        s = [float(v) / temperature for v in logits.double().tolist()]
+        w = [math.exp(v - max(s)) for v in s]
+        order, kept, mass = sorted(range(len(s)), key=lambda k: (-s[k], k)), set(), 0.0
+        for k in order:
+            if mass >= top_p * math.fsum(w):
+                break
+            kept.add(k)
+            mass += w[k]
+        total = math.fsum(w[k] for k in kept)
+        return [w[k] / total if k in kept else 0.0 for k in range(len(s))]
+
+    out = []
+    for what, a, b in [*((f"block {L}", x.blocks[L], y.blocks[L]) for L in range(4)), ("norm input", x.norm_input, y.norm_input),
+                       ("norm output", x.norm_output, y.norm_output)]:
+        assert a.dtype == b.dtype == torch.bfloat16 and a.shape == b.shape == (64,)
+        a, b = a.double().tolist(), b.double().tolist()
+        d, na, nb = [p - q for p, q in zip(a, b)], math.sqrt(math.fsum(p * p for p in a)), math.sqrt(math.fsum(q * q for q in b))
+        assert na / 8 > 1e-8 and nb and all(map(math.isfinite, a + b))
+        l2, cosine = math.sqrt(math.fsum(q * q for q in d)) / na, math.fsum(p * q for p, q in zip(a, b)) / (na * nb)
+        zones = own_zone(l2, 0.005, 0.02), own_zone(-cosine, -0.99998, -0.9998), own_zone(max(map(abs, d)) / (na / 8), 0.10, 0.50)
+        out.append((what, max(zones, key=["green", "investigate", "fail"].index), l2))
+    tv = [0.5 * math.fsum(abs(p - q) for p, q in zip(*(distribution(s.logits, *how) for s in (x, y)))) for how in ((1.0, 2.0), (0.6, 0.95))]
+    zones = own_zone(tv[0], 0.005, 0.02), own_zone(tv[1], 0.01, 0.03)
+    return [*out, ("distribution", max(zones, key=["green", "investigate", "fail"].index), tuple(tv))]
+
+
+def bits(states):
+    import torch
+
+    return {(m, i, k): bytes(t.contiguous().view(torch.uint8).tolist()) for m, by in states.items() for i, s in by.items() for k, t in [
+        *s.blocks.items(), ("norm input", s.norm_input), ("norm output", s.norm_output), ("logits", s.logits)]}
+
+
+def test_bf16_with_asynchronous_storage_reports_what_it_finds(tmp_path, monkeypatch):
+    """The same path in the planned precision. How far cached, isolated and complete BF16 forwards differ is a property of the
+    machine: with ATen on AVX-512 three B-C values lie in the middle zone, on AVX2 none (CI-1). So this test computes from the
+    compared states what has to be found and requires exactly that, in both directions."""
+    runs = {}
+    for name, storage in (("sync", {}), ("async", dict(writer="async", transfer="simulated_async"))):
+        n, x, states, required, good = bf16_run(tmp_path / name, monkeypatch, **storage)
+        emitted = len(n.content["facts"][0]["emitted"])
+        store = n.content["verification"]["store"]     # every stored row was read back against the validator's digests
+        assert store["status"] == "pass" and store["expected"] == store["verified"] == store["declared"] == 4 * (emitted - 1) > 0
+        assert n.content["sequences"][0]["successful"]
+        # the required coordinates: the first and the last processed position, and one state of each path for each
+        isolated = [i for i, methods in required.items() if "isolated_prefix" in methods]
+        assert {0, 1, 2, emitted - 2} <= set(isolated) < set(required) <= set(range(emitted - 1))
+        assert all(set(states[m]) >= set(at) for m, at in (("cached", required), ("complete_causal", required), ("isolated_prefix", isolated)))
+        c, blocking = x.content, set()
+        assert set(c["comparisons"]) == set(PAIRS)
+        for pair, (ref, got) in PAIRS.items():
+            at = list(required) if pair == "A-C" else isolated
+            rows = {i: own_rows(states[ref][i], states[got][i]) for i in at}
+            zones, t = [z for r in rows.values() for _, z, _ in r], c["comparisons"][pair]
+            assert t["zones"] == {**dict.fromkeys(("green", "investigate", "undefined", "fail"), 0), **{z: zones.count(z) for z in zones}}
+            assert t["comparisons"] == len(zones) == 7 * len(at) and t["missing"] == 0
+            assert t["worst"]["relative_l2"] == pytest.approx(max(v for r in rows.values() for w, _, v in r if w != "distribution"), rel=1e-9, abs=1e-15)
+            tv = [r[-1][2] for r in rows.values()]
+            assert [t["worst"][k] for k in ("raw_tv", "transformed_tv")] == pytest.approx([max(v) for v in zip(*tv)], abs=1e-6)
+            assert "fail" not in zones                 # of this fixture, on every instruction set that was tried
+            open_at = {i for i, r in rows.items() if any(z != "green" for _, z, _ in r)}
+            blocking |= {f"{pair} {i}: investigate" for i in open_at}
+        assert {b for b in c["blockers"] if b[:3] in PAIRS} == blocking
+        assert c["evidence"]["coverage"]["status"] == ("investigate" if blocking else "complete")
+        assert good == c["sequences"][0]["successful"] == (not blocking) == (not c["blockers"])
+        assert c["evidence"]["qualification"] == "none" and c["reference_method_status"] == "unqualified candidate"
+        runs[name] = n.content["facts"], bits(states), c["comparisons"], c["blockers"]
+    assert runs["sync"] == runs["async"]               # another writer changes no stored bit, no metric and no verdict
+
+
+# what is changed at index 1 -> (zones that are not green per pair, blockers, status of the coverage). x is all ones, d = 64, so one element
+# that is off by e gives a relative L2 of e / 8: 0.0078 for 1/16 (between 0.005 and 0.02) and 0.0625 for 1/2 (beyond 0.02)
+HANDLING = {
+    "green": ({}, [], "complete"),
+    "investigate": ({"A-B": {"investigate": 1}, "B-C": {"investigate": 1}}, ["A-B 1: investigate", "B-C 1: investigate"], "investigate"),
+    "fail": ({"A-B": {"fail": 1}, "B-C": {"fail": 1}}, ["A-B 1: failed", "B-C 1: failed"], "failed"),
+    "undefined": ({"A-C": {"undefined": 1}, "B-C": {"undefined": 1}}, ["A-C 1: failed", "B-C 1: failed"], "failed"),
+    "missing layer": ({"A-B": {"undefined": 1}, "B-C": {"undefined": 1}}, ["A-B 1: missing", "B-C 1: missing"], "incomplete"),
+    "missing state": ({}, ["A-B 1: missing", "B-C 1: missing"], "incomplete"),
+    "stored bits": ({}, [], "failed")}
+
+
+@pytest.mark.parametrize("kind", list(HANDLING))
+def test_every_class_of_a_bf16_comparison_is_handled_as_decided(tmp_path, monkeypatch, kind):
+    """Planted states with values that BF16 represents exactly, judged by the real path behind asynchronous storage: nothing
+    here depends on the arithmetic of the machine."""
+    import torch
+
+    from selfcorr.validation.technical.reference import CacheFreeState
+
+    def planted(selection, exact):
+        def state(method):
+            one = lambda: torch.ones(64, dtype=torch.bfloat16)             # noqa: E731
+            return CacheFreeState({L: one() for L in range(4)}, torch.arange(264).remainder(7).to(torch.bfloat16), method=method,
+                                  norm_input=one(), norm_output=one())
+
+        states = {m: {r["index"]: state(m) for r in selection["required"] if m != "isolated_prefix" or m in r["methods"]}
+                  for m in ("cached", "isolated_prefix", "complete_causal")}
+        b = states["isolated_prefix"]
+        if kind in ("investigate", "fail"):
+            b[1].blocks[2][5] += {"investigate": 1 / 16, "fail": 1 / 2}[kind]
+        elif kind == "undefined":
+            states["complete_causal"][1].blocks[2].zero_()                 # a relative metric of a zero reference
+        elif kind == "missing layer":
+            del b[1].blocks[2]
+        elif kind == "missing state":
+            del b[1]
+        elif kind == "stored bits":
+            exact = {**exact, "storage": {**exact["storage"], 1: "failed"}}
+        return states, exact
+
+    n, x, _, required, good = bf16_run(tmp_path / "w", monkeypatch, planted, writer="async", transfer="simulated_async")
+    other, blockers, status = HANDLING[kind]
+    c, isolated = x.content, sum("isolated_prefix" in m for m in required.values())
+    for pair in PAIRS:
+        count = 7 * (len(required) if pair == "A-C" else isolated - (kind == "missing state"))
+        want = {**dict.fromkeys(("green", "investigate", "undefined", "fail"), 0), **other.get(pair, {})}
+        want["green"] = count - sum(want.values())
+        assert (c["comparisons"][pair]["zones"], c["comparisons"][pair]["comparisons"]) == (want, count), pair
+        assert c["comparisons"][pair]["missing"] == (kind == "missing layer" and pair != "A-C")
+    assert [b for b in c["blockers"] if b[:3] in PAIRS] == blockers
+    assert c["evidence"]["coverage"]["status"] == status
+    assert (c["blockers"] == []) == good == c["sequences"][0]["successful"] == (kind == "green")
+    assert n.content["sequences"][0]["successful"]     # the execution itself is not judged by its references
+    if kind == "investigate":
+        (row,) = c["comparisons"]["B-C"]["not_green"]
+        assert (row["index"], row["layer"], row["relative_l2"], row["normalized_peak"]) == (1, 2, 1 / 128, 1 / 16)
+
+
+def test_every_reference_forward_computes_the_full_logits(campaign, monkeypatch):
+    """CI-1: selective logits are not qualified on any machine, so no real reference may use them."""
+    r, asked, rows, forward = campaign.execution("main", [NAT, "cache-free-tv1-ari-1", "complete-causal-tv1-ari-1"]), [], [], X.bounded_forward
+
+    def spy(model, ids, positions, **kw):
+        h = model.lm_head.register_forward_pre_hook(lambda m, a: rows.append((a[0].shape[1], len(ids))))
+        try:
+            got = forward(model, ids, positions, **kw)
+        finally:
+            h.remove()
+        asked.append((kw.get("logits", "full"), tuple(got.logits.shape), len(positions)))
+        return got
+
+    r.run_case(NAT)
+    monkeypatch.setattr(X, "bounded_forward", spy)
+    (x,) = r.run_case("cache-free-tv1-ari-1")
+    assert x.content["sequences"][0]["successful"] and len(asked) == len(rows) > 1
+    assert all(mode == "full" and shape == (n, 264) for mode, shape, n in asked) and any(n > 1 for *_, n in asked)
+    assert all(head == length for head, length in rows)
     r.close()
 
 

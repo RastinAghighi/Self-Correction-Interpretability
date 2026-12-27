@@ -659,6 +659,18 @@ workspaces and the absence of side effects. The expected amounts are written by 
 
 The tests of P4 and P4.1 keep the guaranteed arrangement. Its simulated shutdown is 1,680 s after the start of the Pod by default, the supervised one 2,400 s. The field names of the simulated answers (`testing/tv_runpod_world.py`) are invented. Passing tests say nothing about the real API.
 
+### CI-1: tests that do not depend on the machine
+
+| Test | What it covers |
+|---|---|
+| `tests/unit/test_ci1_workflow.py` | all profiles: matrix, commands, offline variables and time limits of `cpu-tests.yml` (models job: 90 minutes on Windows, 40 on Ubuntu). It reads the file; only GitHub shows that it runs |
+| `tests/end_to_end/test_ci1_immediate_eos.py` | a question whose first token ends the generation: emitted, not processed, nothing captured, stored or eligible; missing storage and a completely failed capture do not pass as this case |
+| `tests/unit/test_tv_i22_bounded.py`, `tests/unit/test_tv_i22_runner.py` | selected logits and BF16 comparisons: the expected rows, zones and verdicts are computed in the test; planted values cover every class |
+| `tests/unit/test_tv_p5_supervised.py` | where a volume is mounted, also without `Path.is_mount` (Python 3.11 on Windows) |
+
+The same code gives other last bits on other processors: selected and full FP32 logits differ where MKL has no AVX-512, and the three BF16 values in the middle zone exist only where ATen uses AVX-512.
+A test may not expect one of the two outcomes. `MKL_CBWR=COMPATIBLE` and `ATEN_CPU_CAPABILITY=avx2` in the environment of a new process show the other one on an AVX-512 machine.
+
 ## Network policy: what is actually enforced
 
 * Default pytest suite: `tests/conftest.py` blocks `socket.connect`, `connect_ex`, `create_connection` and

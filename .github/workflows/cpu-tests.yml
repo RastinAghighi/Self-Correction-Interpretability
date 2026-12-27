@@ -99,7 +99,8 @@ jobs:
   models:
     name: models extra / ${{ matrix.os }} / Python 3.12
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # The one suite run needs more than 40 minutes on the Windows runners (cancelled there at about two thirds).
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 40 }}
     strategy:
       fail-fast: false
       matrix:
