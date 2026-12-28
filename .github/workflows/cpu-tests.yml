@@ -59,7 +59,8 @@ jobs:
   data-extras:
     name: data extras / ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Two complete runs need more than 30 minutes on the Windows runners (run 52169649095 timed out in the second one).
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:

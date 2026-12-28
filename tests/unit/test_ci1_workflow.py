@@ -33,7 +33,7 @@ def test_every_job_keeps_its_matrix_and_its_limit(jobs):
         "models": {"fail-fast": False, "matrix": {"os": BOTH}}}
     assert all(v["runs-on"] == "${{ matrix.os }}" and "if" not in v for v in jobs.values())
     assert {(k, os): minutes(v, os) for k, v in jobs.items() for os in BOTH} == {
-        ("test", BOTH[0]): 20, ("test", BOTH[1]): 20, ("data-extras", BOTH[0]): 30, ("data-extras", BOTH[1]): 30,
+        ("test", BOTH[0]): 20, ("test", BOTH[1]): 20, ("data-extras", BOTH[0]): 30, ("data-extras", BOTH[1]): 60,
         ("models", BOTH[0]): 40, ("models", BOTH[1]): 90}
 
 

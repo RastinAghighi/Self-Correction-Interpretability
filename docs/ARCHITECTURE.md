@@ -828,7 +828,7 @@ configs/
   profiles/      test, pilot, full
   experiments/   slot_01..slot_07 (owners; dataset ownership OPEN) + collection_targets.yaml (LOCKED quotas)
 constraints/     exact pins of the tested CPU environments; tv1-h200.txt for the machine of TV-1 (never installed)
-containers/      the fallback image of TV-1 (never built)
+containers/      the fallback image of TV-1 with its build, verification and SSH start (never built)
 src/selfcorr/
   errors.py      exception hierarchy with CLI exit codes
   logs.py        JSON-lines structured logging
@@ -847,7 +847,7 @@ src/selfcorr/
 tests/           unit/ integration/ end_to_end/ fixtures/
 scripts/         verify_upstream_pins.py (network; re-verifies Hub pins)
 third_party/     vendoring policy (nothing vendored yet)
-.github/workflows/cpu-tests.yml
+.github/workflows/cpu-tests.yml; tv1-image.yml (by hand only, never dispatched)
 ```
 
 ### Deviations from the suggested structure

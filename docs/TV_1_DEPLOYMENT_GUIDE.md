@@ -11,7 +11,8 @@ explains modes, records and states; this guide does not repeat it.
 | S1 | looking at the provider: availability, prices, one read-only request about a Pod of yours | none by itself |
 | S2 | provisioning: a network volume and a temporary CPU Pod | **from the first minute** |
 | S3 | acquisition of the seven model files | none for the files; the Pod and the volume run on |
-| S4 | building or publishing an image, only if no existing one passes | a registry may charge |
+| S4a | looking up the digest of the base image; building and verifying the image on GitHub, without publication | minutes of GitHub Actions, if your plan charges them |
+| S4b | publishing the image; its visibility; a registry credential at the provider | storage and transfer of the registry, if your plan charges them |
 | S5 | provisioning of one H200 | **from the first minute** |
 | S6 | execution of TV-1 | the running H200 |
 
@@ -102,8 +103,52 @@ about the H200.
 ### S4: the software
 
 Prefer an existing image. It has to pass step 15 unchanged: Ubuntu 24.04, x86-64, Python 3.12, `torch 2.14.0+cu130`, CUDA 13.0, transformers 5.20.2, tokenizers 0.23.3, safetensors 0.8.0, numpy 2.5.5. Only if none does:
-`containers/tv1-h200/Dockerfile` with `constraints/tv1-h200.txt`. Its build stops without the digest of a base image that you looked up. Building and publishing need their own permission. The digest of an image is the
-one that you see at the registry and at the Pod; none is written down in this repository. Files of the model, credentials, the accounting history and outputs never enter an image.
+`containers/tv1-h200/Dockerfile`, built by the workflow `tv1-image` as below. Files of the model, credentials, the accounting history and outputs never enter an image. **Nothing below was ever run.**
+
+| # | Step | Needs before | Network, credential | Success | If it refuses |
+|---|---|---|---|---|---|
+| a | review the commit; look up the digest of `ubuntu:24.04` for linux/amd64 at Docker Hub, for example `docker buildx imagetools inspect ubuntu:24.04`; write it with `by`, `at` and `seen_in` into `containers/tv1-h200/base_image.json`; review; the owner commits and pushes `activations` | S4a | Docker Hub, read only | the file has a digest that a second look confirms | without a digest every build is refused. Never copy one from an untrusted place |
+| b | make the workflow available: GitHub offers a manual start only if `.github/workflows/tv1-image.yml` is also on the **default branch** (`main`). The owner brings it there, by merging or with a commit of that file | a | git only; a push to `main` starts the CPU tests | *Actions* lists `tv1-image` | a workflow that is only on `activations` cannot be started from the page |
+| c | *Run workflow*, branch `activations`, `build-and-verify`, `source_commit` = the 40 characters of its head, confirmation empty | S4a, b | Docker Hub, Ubuntu, PyPI and PyTorch are downloaded on the runner; the run's own read-only token | the job is green and its summary shows `"status": "verified"` | the sentence after `REFUSED` names the reason; `started, not finished` means that the runner stopped the job. A full disk is stated as such; no larger or paid runner is chosen |
+| d | read the evidence in the summary: commit, `build_inputs_sha256`, base, `software` with `not_in_the_lock`, `ssh`, `disk_free_bytes`, `build_seconds`. Copy it, with its SHA-256, to the records of the campaign | c | no | you know how close the disk came to its end and which CUDA packages were resolved | do not go on |
+| e | a **new** run: `build-verify-and-publish`, the same commit, confirmation `PUBLISH ghcr.io/rastinaghighi/self-correction-tv1-h200 FROM <source_commit>` | S4b, d | as c, and the run's own token may write packages in this one job | `"status": "published"` | `publication not confirmed`: a tag may exist at the registry; use nothing of it and look there |
+| f | compare `registry_manifest_digest` with the page of the package, and look at the visibility there | e | your browser | both show the same digest | - |
+
+A run repeated with *Re-run* publishes nothing, because it would use the old permission. Step e builds again: the image of step c is gone with its runner. The two images are not bit for bit the same, since packages of Ubuntu and
+two CUDA packages without an exact version (`triton`, `cuda-bindings`) can change in between; therefore step e verifies its own image completely before it pushes that one.
+
+| Identity in the evidence | What it is |
+|---|---|
+| `registry_manifest_digest` | what the registry has under the tag. **`image_for_provisioned_json` = name and this digest: it goes into `provisioned.json` and into the template of the Pod** |
+| `platform_manifest_digest` | the manifest for linux/amd64; the same unless the registry has an index |
+| `config_digest`, `local_image_id` | the image on the runner. No Pod is rented by it |
+| `base.reviewed_digest` | the Ubuntu image from which it was built |
+
+**Visibility.** The workflow changes and checks none. A *private* package needs a registry credential at the provider that can only read packages: a new credential, stored there and nowhere else, with its own permission. A *public* one needs
+none, but everybody can load it, the terms of the CUDA libraries in it have to allow that, and GitHub does not let a public package become private again. The owner decides this in the settings of the package.
+
+### S4: access by SSH
+
+The image starts an SSH daemon and nothing else: no `tv.py`, no download, no installation.
+
+* **In the template of the Pod:** the image by its digest, no start command, TCP port 22 exposed, a public IP. The provider gives the outer port. Its proxied SSH is not enough for `scp`.
+* **Key:** the variable `PUBLIC_KEY` has your registered public key, one `ssh-ed25519 ...` line per key. The provider is expected to set it from the keys of your account; if it does not, set it in the template. A public key is no secret.
+  All lines have to be plain Ed25519 keys. If one is not, for example an RSA key of the same account, the container ends with code 64 and says so in its log. It costs money until you release the Pod.
+* **First login:** the log of the container shows `host key of this container: 256 SHA256:...`. Compare it with what `ssh -p PORT -i KEY root@IP` shows, then accept. A new container has a new host key.
+* A login has `/opt/venv` first in its path, the offline settings, `RUNPOD_POD_ID` and `/workspace`. There is no password and no other user. Forwarding is off; `scp` and `sftp` work.
+* **At the first login with a terminal**, run `command -v python; echo "$HF_HUB_OFFLINE$TRANSFORMERS_OFFLINE"`. It has to say `/opt/venv/bin/python` and `11`. The build tests logins without a terminal only, and a start-up file of the shell could change the path. If it says anything else, stop.
+* If a build refuses with `the registered key logs in does not hold`, look at the state of the root account in the base image (`passwd -S root`) before anything is changed. Never enable a password.
+* **A lost connection ends what runs in it, and a stop of the Pod kills it without a warning.** Start step 19 as `nohup python scripts/tv.py run ... --execute > /workspace/qmind/tv/evidence/run.log 2>&1 &` and watch it with `tail -f`; stay with the machine all the same.
+
+**The credential of the provider.** Two different keys can have the same name `RUNPOD_API_KEY`:
+
+| | Set by | Use |
+|---|---|---|
+| the read-only key | you: a restricted key, made in the console for this campaign, that can read Pods and nothing more | the only one for `--pod` and `inspect-provider` |
+| a key of the Pod | possibly the provider, in the environment of the container; what it may do was not looked at | **never** |
+
+The second one does not reach an SSH session, so in a new one `echo "${RUNPOD_API_KEY-absent}"` says `absent`; anything else is a reason to stop. Then `read -rs RUNPOD_API_KEY && export RUNPOD_API_KEY`, paste the read-only key, and `unset` it at the end.
+Do not put it into the template, a file or a command line. The web terminal of the provider can have the environment of the container: run no `tv.py` there. `tv.py` cannot tell the two keys apart.
 
 ### S5 and S6: the H200
 

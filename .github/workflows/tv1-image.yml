@@ -1,0 +1,129 @@
+# The TV-1 image (TV-1-P7): built and verified by hand, published only with an own confirmation. NEVER DISPATCHED. Each dispatch needs its own
+# permission of the researcher, and a build is no permission to publish. docs/TV_1_DEPLOYMENT_GUIDE.md, S4, has the procedure.
+#
+# No third-party or GitHub action is used: no reviewed commit hash of one is recorded in this repository, and git and Python of the runner are enough.
+name: tv1-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "build-and-verify publishes nothing"
+        type: choice
+        options: [build-and-verify, build-verify-and-publish]
+        default: build-and-verify
+        required: true
+      source_commit:
+        description: "the reviewed commit, 40 characters; it has to be the head of the chosen branch"
+        type: string
+        required: true
+      confirmation:
+        description: "only to publish: PUBLISH ghcr.io/rastinaghighi/self-correction-tv1-h200 FROM <source_commit>"
+        type: string
+        default: ""
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tv1-image
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TV1_OPERATION: ${{ inputs.operation }}
+  TV1_SOURCE_COMMIT: ${{ inputs.source_commit }}
+  TV1_CONFIRMATION: ${{ inputs.confirmation }}
+
+jobs:
+  authorize:
+    name: check the inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch the dispatched commit
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          auth="$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git init -q "$GITHUB_WORKSPACE/source"
+          cd "$GITHUB_WORKSPACE/source"
+          git fetch -q --depth 1 --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Authorize
+        run: python3 -I "$GITHUB_WORKSPACE/source/containers/tv1-h200/build_image.py" authorize
+
+  build:
+    name: build and verify, no publication
+    needs: authorize
+    if: inputs.operation == 'build-and-verify'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch the dispatched commit
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          auth="$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git init -q "$GITHUB_WORKSPACE/source"
+          cd "$GITHUB_WORKSPACE/source"
+          git fetch -q --depth 1 --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Build once and verify that image
+        run: python3 -I "$GITHUB_WORKSPACE/source/containers/tv1-h200/build_image.py" build --work "$RUNNER_TEMP/tv1-image"
+
+      - name: Evidence
+        if: always()
+        run: python3 -I "$GITHUB_WORKSPACE/source/containers/tv1-h200/build_image.py" report --work "$RUNNER_TEMP/tv1-image"
+
+  # The only job that can write packages. It builds, verifies and pushes one image; nothing is taken from another run.
+  publish:
+    name: build, verify and publish
+    needs: authorize
+    if: inputs.operation == 'build-verify-and-publish'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Fetch the dispatched commit
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          auth="$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git init -q "$GITHUB_WORKSPACE/source"
+          cd "$GITHUB_WORKSPACE/source"
+          git fetch -q --depth 1 --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Build once and verify that image
+        run: python3 -I "$GITHUB_WORKSPACE/source/containers/tv1-h200/build_image.py" build --work "$RUNNER_TEMP/tv1-image"
+
+      - name: Publish exactly the verified image
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I "$GITHUB_WORKSPACE/source/containers/tv1-h200/build_image.py" publish --work "$RUNNER_TEMP/tv1-image"
+
+      - name: Evidence
+        if: always()
+        run: python3 -I "$GITHUB_WORKSPACE/source/containers/tv1-h200/build_image.py" report --work "$RUNNER_TEMP/tv1-image"
