@@ -673,7 +673,7 @@ The tests of P4 and P4.1 keep the guaranteed arrangement. Its simulated shutdown
 
 | Test | What it covers |
 |---|---|
-| `tests/unit/test_ci1_workflow.py` | all profiles: matrix, commands, offline variables and time limits of `cpu-tests.yml` (models job: 90 minutes on Windows, 40 on Ubuntu; data job: 60 and 30). It reads the file; only GitHub shows that it runs |
+| `tests/unit/test_ci1_workflow.py` | all profiles: matrix, commands, offline variables and time limits of `cpu-tests.yml` (models job: 120 minutes on Windows, 60 on Ubuntu; data job: 60 and 30). It reads the file; only GitHub shows that it runs |
 | `tests/end_to_end/test_ci1_immediate_eos.py` | a question whose first token ends the generation: emitted, not processed, nothing captured, stored or eligible; missing storage and a completely failed capture do not pass as this case |
 | `tests/unit/test_tv_i22_bounded.py`, `tests/unit/test_tv_i22_runner.py` | selected logits and BF16 comparisons: the expected rows, zones and verdicts are computed in the test; planted values cover every class |
 | `tests/unit/test_tv_p5_supervised.py` | where a volume is mounted, also without `Path.is_mount` (Python 3.11 on Windows) |
@@ -686,6 +686,12 @@ A test may not expect one of the two outcomes. `MKL_CBWR=COMPATIBLE` and `ATEN_C
 `tests/unit/test_tv_p7_container.py` runs in all profiles. It executes `build_image.py`, `start_ssh.py` and `verify_image.py` against a simulated Docker, registry and SSH server, the fetch script of `tv1-image.yml` in a real bash with a stand-in for git,
 and reads recipe, SSH configuration and workflow. It shows no real build, login, dispatch or push. The SSH login and the software are checked for real inside each build on the runner.
 Since TV-1-P7.1 it also takes every required statement out of the evidence, or changes its type, and expects a refusal before tag, login and push; and it runs the text for the login shell in a real bash in which one step fails.
+
+### TV-1-P7.2: network volumes
+
+`tests/unit/test_tv_p72_network_mounts.py` gives the adapter invented Pods in the documented form of the API v2. Parser, binding, monitor and inspection run in every profile; the supervised way needs the models profile, because it goes through the real command
+to the loading of a random-weight model. Container paths are judged as text, so Windows and Linux expect the same.
+A persistent volume disk beside network volumes is tested with every kind of value, because only an absent field says that there is none.
 
 ## Network policy: what is actually enforced
 

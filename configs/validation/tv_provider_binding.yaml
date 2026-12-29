@@ -8,6 +8,12 @@
 # `RunpodBinding` (src/selfcorr/validation/technical/provider.py) here, say in `evidence` what they were compared with, and commit. A later
 # Pod needs no new commit. Without `billing_url` no bill is asked for and no permission for billing is needed. `on_demand` is stated only
 # if the API says it; otherwise the provisioning evidence of each allocation does. The credential never belongs into this file.
+#
+# Network volumes (TV-1-P7.2): the published specification puts them into the list `mounts.network`, each entry with exactly `volumeId` and
+# `path`, at most four. Source, as the owner supplied it: repository runpod/docs, commit f2816d8b9fcad61c2615fd9f1ad08001679da423,
+# api-reference-v2/openapi.json, schemas BaseMounts, Mounts, PersistentMount and NetworkMount. It is documentation and no observed answer. A binding has to say
+# `network_volumes: mounts.network`; one without it is refused, and `volume_id` cannot take its place.
+# A persistent volume disk is `mounts.persistent`. It and network volumes exclude each other: beside a network volume the field has to be absent.
 format: tv-provider-binding/2
 documented:
   basis: approved requirements PB2-PB13 of TV-1-P5; no real answer was seen
@@ -15,6 +21,7 @@ documented:
   credential_variable: RUNPOD_API_KEY          # a key with permission to read Pods and nothing more
   authorization: "Bearer {credential}"
   own_pod_variable: RUNPOD_POD_ID
+  network_volumes: mounts.network              # a list of {volumeId, path}; both have to agree on one entry
   fields:
     pod_id: {path: null, look_for: [id, podId]}
     started_at: {path: startedAt}
@@ -29,5 +36,5 @@ documented:
     gpu_count: {path: null, look_for: [gpu.count, gpuCount]}
     data_center: {path: null, look_for: [dataCenter, dataCenterId, dataCenter.id]}
     image: {path: null, look_for: [image, imageName]}
-    volume_id: {path: null, look_for: [networkVolumeId, networkVolume.id]}
+    volume_id: {path: null, look_for: [networkVolumeId, networkVolume.id]}     # single names, not in the published specification of v2
 binding: null
