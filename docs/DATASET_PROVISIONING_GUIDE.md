@@ -27,6 +27,7 @@ The 23 files of `configs/dedup/acquisition_v1.yaml`: 14 discovery files, 7 prote
   circled notation, if the labelled parts ask or share one request. Labels of conditions, arguments and equation numbers do not count. Some ambiguous questions are decided wrongly in either direction.
 * `python scripts/gd_candidate_audit.py --characterization DIR --data-root DIR --existing-audit OLD_DIR/audit --out NEW_DIR` draws 30 preliminary NuminaMath candidates for reading. It needs the implementation that made the
   characterization, refuses a place inside Git and never overwrites a worksheet; exit 6 means fewer candidates than asked for.
+* The active inventory of Version 0 follows from this characterization and the screening of GD-P3, offline: `python -m selfcorr dedup v0 inventory` (section 11 of `GD_I2_PRODUCTION_DEDUPLICATION_AND_RELEASE_REPORT.md`).
 * Stop there. Embeddings, retrieval, pair decisions, grouping, roles, a pilot selection and generation are later, separately authorized steps (D-185, D-186).
 
 ## 1. One-time setup on the pod

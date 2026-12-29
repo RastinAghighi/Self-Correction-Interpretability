@@ -303,7 +303,7 @@ class OpenAIRelationshipVerifier:
                 "rubric_id": "relationship-rubric-draft-v1", "rubric_approved": False,
                 "prompt_sha256": hashlib.sha256(RELATIONSHIP_PROMPT_DRAFT.encode("utf-8")).hexdigest(),
                 "decoding": {"temperature": 0, "max_tokens": self.max_tokens, "max_chars": self.max_chars,
-                             "extra_body": self.extra_body},
+                             "overlength": "refused, never cut", "extra_body": self.extra_body},
                 "parser": RELATIONSHIP_PARSER_VERSION}
 
     def server_info(self) -> dict:
@@ -320,7 +320,9 @@ class OpenAIRelationshipVerifier:
     def _one(self, pair: tuple[str, str]) -> RelationshipVerdict:
         from .backends import _post_json
 
-        a, b = (t[: self.max_chars] for t in pair)
+        a, b = pair
+        if max(len(a), len(b)) > self.max_chars:
+            return RelationshipVerdict("uncertain", "uncertain", (), f"input_too_long: more than {self.max_chars} characters; not asked, not cut")
         payload = {"model": self.model, "temperature": 0, "max_tokens": self.max_tokens,
                    "messages": [{"role": "user", "content": RELATIONSHIP_PROMPT_DRAFT.format(a=a, b=b)}],
                    **self.extra_body}

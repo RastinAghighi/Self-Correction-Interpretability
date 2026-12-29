@@ -8,6 +8,7 @@
 > `docs/M2_MASTER_DISCOVERY_POOL_AND_DEDUP_REPORT.md` (bounded real-data profiling proposal, §10.5 and M2.1-H).
 > M2.1: every scientific dedup operation (including bounded validation) is refused until separately authorized and
 > the mandatory production readiness checkpoint (D-185) is passed.
+> GD-I2: Version 0 uses `selfcorr dedup v0`; see `docs/GD_I2_PRODUCTION_DEDUPLICATION_AND_RELEASE_REPORT.md`.
 
 Every step is resumable: if the pod stops, re-run the same command (add `--resume` to `dedup run`).
 Scientific runs need a **clean, committed checkout**. Fixture and sample data can never be mixed with real data.

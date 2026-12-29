@@ -65,6 +65,10 @@ P1-P5 are evaluated separately; P3 and P5 need populations with an active error.
 | GD-D7 | Later, one embedding may serve several records only where the *complete embedding input* is identical (text, instruction, model, revision and settings). Each record keeps its identity, task context and protected relationships. Equality after normalization alone establishes neither equivalence nor safe reuse. Not implemented. |
 | GD-D8 | Unchanged: at most 4,096 rendered prompt tokens without truncation or rewriting, one accepted natural generation per canonical question, precedence of protected matches, blocking of whole groups, the technical-validation policies, and the annotation plan above with independent human annotation and P1-P5 coverage. |
 
+**Version 0 deduplication (GD-I2, corrected by GD-I2.1 and GD-I2.2; D-355 to D-367).** V0 discovers in NuminaMath-1.5 only; DeepMath is the preferred later expansion and DeepScaleR is retired from active V0 (this replaces the plan of GD-D2 for V0,
+its rule about provenance stays). The infrastructure is built and shown offline on synthetic data. Still to be decided and permitted one by one: BGE-M3 files, retrieval qualification, processing by an external provider for each source,
+verifier qualification, full retrieval, full verification, the scientific release, and then the pilot. Order and commands: section 11 of `GD_I2_PRODUCTION_DEDUPLICATION_AND_RELEASE_REPORT.md`.
+
 Work that can proceed in parallel: the D-185 deduplication checkpoint, step 1, target-storage validation and the design
 of step 3. Blocked work: step 2 needs step 1, target-storage validation and a deduplication release with assigned roles;
 step 4 needs step 3; step 5 needs step 4; step 7 needs steps 2, 5 and 6. Before the first scientific run the owner

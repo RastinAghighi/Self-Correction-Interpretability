@@ -72,6 +72,29 @@ class HashingEmbedder:
         return _normalize_rows(out)
 
 
+class UncutInputs:
+    """Refuses inputs that the caller may have cut (GD-I2, SR5). The engine of M2 cuts texts at ``max_chars`` before it asks for vectors, so a text of exactly
+    this length cannot be told apart from the beginning of a longer one. The V0 pipeline measures complete inputs with the tokenizer instead."""
+
+    def __init__(self, inner: Any, max_chars: int):
+        self.inner, self.max_chars, self.test_only = inner, max_chars, inner.test_only
+
+    def spec(self) -> dict:
+        return {**self.inner.spec(), "inputs_of_max_chars": "refused", "max_chars": self.max_chars}
+
+    def encode(self, texts: Sequence[str]) -> np.ndarray:
+        n = sum(len(t) >= self.max_chars for t in texts)
+        if n:
+            raise SafetyGateError(f"{n} questions have {self.max_chars} or more characters and would be embedded in part; nothing is cut silently. "
+                                  "Use `selfcorr dedup v0`, which measures complete inputs and records what cannot be searched for")
+        return self.inner.encode(texts)
+
+    def close(self) -> None:
+        close = getattr(self.inner, "close", None)
+        if close is not None:
+            close()
+
+
 def git_blob_sha1(path: Path) -> str:
     """The Git object id of a file (what the Hub reports as ``blob_id`` for non-LFS files)."""
     data = path.read_bytes()
@@ -138,7 +161,7 @@ class SentenceTransformerEmbedder:
     test_only = False
 
     def __init__(self, model: str, revision: Optional[str] = None, device: Optional[str] = None,
-                 batch_size: int = 64, max_seq_length: int = 512,
+                 batch_size: int = 64, max_seq_length: int = 8192,
                  files: Optional[Mapping[str, Mapping[str, Any]]] = None, cache_dir: Optional[Path] = None):
         self.model_id, self.revision, self.device = model, revision, device
         self.batch_size, self.max_seq_length = batch_size, max_seq_length
@@ -149,7 +172,7 @@ class SentenceTransformerEmbedder:
     def spec(self) -> dict:
         pickled = sorted(f for f in self.files if f.endswith(PICKLE_SUFFIXES))
         return {"backend": "sentence-transformers", "model": self.model_id, "revision": self.revision,
-                "max_seq_length": self.max_seq_length,
+                "max_seq_length": self.max_seq_length, "overlength": "refused, never cut",
                 "files_manifest_sha256": manifest_digest(self.files) if self.files else None,
                 "pickle_files": pickled, "pickle_loading": "torch weights_only" if pickled else None}
 
@@ -195,9 +218,17 @@ class SentenceTransformerEmbedder:
     def encode(self, texts: Sequence[str]) -> np.ndarray:  # pragma: no cover - exercised on RunPod
         if self._model is None:
             self._model = self._load()
+        self._refuse_overlength(self._model.tokenizer, texts)
         emb = self._model.encode(list(texts), batch_size=self.batch_size, normalize_embeddings=True,
                                  convert_to_numpy=True, show_progress_bar=False)
         return _normalize_rows(emb)
+
+    def _refuse_overlength(self, tokenizer: Any, texts: Sequence[str]) -> None:
+        """The library cuts longer inputs without a word (GD-I2, SR5): an input that does not fit is refused instead."""
+        ids = tokenizer(list(texts), truncation=False, add_special_tokens=True, verbose=False)["input_ids"]
+        n = sum(len(x) > self.max_seq_length for x in ids)
+        if n:
+            raise ConfigError(f"{n} inputs are longer than {self.max_seq_length} tokens; they are not embedded in part")
 
     def close(self) -> None:
         if self._model is not None:  # pragma: no cover - exercised on RunPod
@@ -308,7 +339,7 @@ class OpenAIChatVerifier:
                 "revision_declared_not_verified": True,
                 "prompt_sha256": hashlib.sha256(VERIFIER_PROMPT.encode("utf-8")).hexdigest(),
                 "decoding": {"temperature": 0, "max_tokens": self.max_tokens, "max_chars": self.max_chars,
-                             "extra_body": self.extra_body},
+                             "overlength": "refused, never cut", "extra_body": self.extra_body},
                 "parser": PARSER_VERSION}
 
     def server_info(self) -> dict:
@@ -321,7 +352,9 @@ class OpenAIChatVerifier:
             return {"error": f"{type(exc).__name__}: {exc}"[:300]}
 
     def _one(self, pair: tuple[str, str]) -> tuple[str, str]:
-        a, b = (t[: self.max_chars] for t in pair)
+        a, b = pair
+        if max(len(a), len(b)) > self.max_chars:
+            return "uncertain", f"input_too_long: more than {self.max_chars} characters; not asked, not cut"
         payload = {"model": self.model, "temperature": 0, "max_tokens": self.max_tokens,
                    "messages": [{"role": "user", "content": VERIFIER_PROMPT.format(a=a, b=b)}], **self.extra_body}
         resp = _post_json(self.url, payload, timeout=self.timeout, api_key=self.api_key)
@@ -348,8 +381,7 @@ def knn_pairs(emb: np.ndarray, top_k: int, threshold: float, block: int = 1024,
         torch = None
     if torch is not None and n > 0:  # pragma: no cover - exercised on RunPod
         dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        dtype = torch.float16 if dev.startswith("cuda") else torch.float32
-        allv = torch.from_numpy(np.ascontiguousarray(emb)).to(dev, dtype=dtype)
+        allv = torch.from_numpy(np.ascontiguousarray(emb)).to(dev, dtype=torch.float32)   # no reduced precision on any device (GD-I2, SR9)
         for start in range(0, n, block):
             sims = allv[start:start + block] @ allv.T
             vals, idx = torch.topk(sims.float(), k, dim=1)
