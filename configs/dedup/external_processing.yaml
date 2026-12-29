@@ -1,0 +1,15 @@
+schema_version: 1
+# MAY THE QUESTION TEXTS OF A SOURCE BE SENT TO AN EXTERNAL PROVIDER? (GD-I2, conditions BA7-BA9; read by `selfcorr dedup v0`)
+# `unresolved` blocks. Public availability of a dataset, or a licence that permits redistribution, is no entry here: an approval names the reviewed document,
+# the reviewed revision, the providers and an expiry date. A comparison needs the approval of every source on both of its sides. A pair without it is not left
+# out silently: it goes to the self-hosted route or both questions are excluded conservatively.
+policy_id: external-processing-1
+config_status: draft
+sources:
+  numinamath_1_5: {status: unresolved}
+  gsm8k: {status: unresolved}
+  humanevalplus: {status: unresolved}
+  lemma: {status: unresolved}
+  math500: {status: unresolved}
+  matharena_final_answer: {status: unresolved}
+  omni_math: {status: unresolved}

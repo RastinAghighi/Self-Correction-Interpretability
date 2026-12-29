@@ -131,6 +131,17 @@ pipeline in `tests/end_to_end/test_m2_integrated_pool.py`.
 
 | `tests/unit/test_gd_p1_acquisition.py` | GD-P1: the 23 files and their totals in a process without network or optional libraries; refusals before anybody is asked; one byte too little; wrong files of a simulated publisher; interruptions; markers beside changed files; the command and its exit codes |
 | `tests/unit/test_gd_p1_characterization.py` | counts, exact matches, lengths, quantiles and worksheets against plain calculations over the raw rows; 4,095, 4,096 and 4,097 tokens; typed statements; resume against a run in one piece; every cause of staleness; missing protected data; synthetic against genuine |
+| `tests/unit/test_gd_p21_multipart.py` | GD-P2.1: labelled parts in every notation against arguments, conditions and equation numbers; the forms missed without the correction; precedence; long questions; marks for right or wrong; stale blocks after a changed rule; the draw of candidates |
+| `tests/unit/test_gd_i2_scope.py` | GD-I2: the active inventory against a plain calculation; missing, edited and foreign evidence; overlapping reasons; the unchanged identity of the characterization |
+| `tests/unit/test_gd_i2_retrieval.py` | complete inputs, vector files, the blockwise search against the independent ranking for many block sizes, near-threshold scores, recovery, lexical channels against the accepted ones, damaged and invented rows |
+| `tests/unit/test_gd_i2_verification.py` | permissions, request files, lost acknowledgements, results in any order, unusable answers, attempts, escalation, contradictions, reuse only under an identical key |
+| `tests/unit/test_gd_i2_release.py` | grouping against `build_master_pool`, closure, global refusals, forged releases with repaired digests, publication, continuity between versions, designs and the frozen acceptance rule |
+| `tests/unit/test_gd_i2_cli.py` | the public command, its exit codes and refusals; no input is cut |
+| `tests/unit/test_gd_i21_corrections.py` | GD-I2.1: later and damaged evidence in one and in several processes, changes during resolution and publication, manifests against their entries and bytes, repeated fields and other envelopes, releases whose labels contradict their content |
+| `tests/unit/test_gd_i22_memberships.py` | GD-I2.2: deleted, exchanged and contradicting memberships, records, nodes, texts and pairs after an earlier successful check; changes through another connection before, during and after the check; wordings shared by several sources; one reading per operation |
+| `tests/unit/test_gd_i22_claim.py` | GD-I2.2 (R6): writes of another connection placed exactly before the reservation, the claim and its COMMIT; a busy run; failed claims and a failed COMMIT; nothing held during the transport |
+| `tests/unit/test_gd_i22_scope_paths.py` | GD-I2.2: characterization evidence in directories with `#` and `%` in their name |
+| `tests/end_to_end/test_gd_i2_demonstration.py` | the workflow in separate processes (several minutes) and a run with some thousand questions |
 
 The population, vectors and verdicts are planted (`testing/profile_world.py`, `testing/acquisition_world.py`). `python -m selfcorr dedup demonstrate-acquisition --out NEW_DIR` runs the GD-P1 workflow in processes of its own. Passing tests say nothing about real datasets, BGE-M3 or a real verifier.
 
@@ -657,6 +668,24 @@ workspaces and the absence of side effects. The expected amounts are written by 
 | `tests/unit/test_tv_p6_deployment.py` | TV-1-P6: seven synthetic files and nine kinds of damage, small files checked before the index is trusted; readiness by kind; the stated absence of a boundary; accounts of a volume and a CPU Pod before any launch, a replaced H200 against plain numbers; constraints, container recipe and deployment guide against the configuration |
 
 The tests of P4 and P4.1 keep the guaranteed arrangement. Its simulated shutdown is 1,680 s after the start of the Pod by default, the supervised one 2,400 s. The field names of the simulated answers (`testing/tv_runpod_world.py`) are invented. Passing tests say nothing about the real API.
+
+### CI-1: tests that do not depend on the machine
+
+| Test | What it covers |
+|---|---|
+| `tests/unit/test_ci1_workflow.py` | all profiles: matrix, commands, offline variables and time limits of `cpu-tests.yml` (models job: 90 minutes on Windows, 40 on Ubuntu; data job: 60 and 30). It reads the file; only GitHub shows that it runs |
+| `tests/end_to_end/test_ci1_immediate_eos.py` | a question whose first token ends the generation: emitted, not processed, nothing captured, stored or eligible; missing storage and a completely failed capture do not pass as this case |
+| `tests/unit/test_tv_i22_bounded.py`, `tests/unit/test_tv_i22_runner.py` | selected logits and BF16 comparisons: the expected rows, zones and verdicts are computed in the test; planted values cover every class |
+| `tests/unit/test_tv_p5_supervised.py` | where a volume is mounted, also without `Path.is_mount` (Python 3.11 on Windows) |
+
+The same code gives other last bits on other processors: selected and full FP32 logits differ where MKL has no AVX-512, and the three BF16 values in the middle zone exist only where ATen uses AVX-512.
+A test may not expect one of the two outcomes. `MKL_CBWR=COMPATIBLE` and `ATEN_CPU_CAPABILITY=avx2` in the environment of a new process show the other one on an AVX-512 machine.
+
+### TV-1-P7: the image of TV-1
+
+`tests/unit/test_tv_p7_container.py` runs in all profiles. It executes `build_image.py`, `start_ssh.py` and `verify_image.py` against a simulated Docker, registry and SSH server, the fetch script of `tv1-image.yml` in a real bash with a stand-in for git,
+and reads recipe, SSH configuration and workflow. It shows no real build, login, dispatch or push. The SSH login and the software are checked for real inside each build on the runner.
+Since TV-1-P7.1 it also takes every required statement out of the evidence, or changes its type, and expects a refusal before tag, login and push; and it runs the text for the login shell in a real bash in which one step fails.
 
 ## Network policy: what is actually enforced
 

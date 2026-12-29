@@ -42,7 +42,7 @@ code refuses to run rather than invent them.
 |---|---|---|
 | Configuration registries, contracts, provenance, safety gates, CLI | implemented | `docs/ARCHITECTURE.md`, `docs/STAGE_01_REPORT.md` |
 | Dataset adapters, preparation, eligibility (14 datasets) | implemented; 12 validated on real samples | `docs/DATASET_ADAPTER_GUIDE.md`, `docs/DATASET_VALIDATION_MATRIX.md` |
-| Global deduplication (exact, MinHash, semantic + judge) | implemented, tested offline; no final release yet | `docs/RUNPOD_DEDUP.md`, `docs/DEDUP_RETRIEVAL_EVALUATION.md` |
+| Global deduplication (exact, MinHash, semantic + judge) | implemented, tested offline; no final release yet | `docs/GD_I2_PRODUCTION_DEDUPLICATION_AND_RELEASE_REPORT.md`, `docs/RUNPOD_DEDUP.md`, `docs/DEDUP_RETRIEVAL_EVALUATION.md` |
 | Generation (HF Transformers, vLLM), tokenizer verification | implemented; tokenizer parity validated; GPU runs pending | `docs/STAGE_04_REPORT.md` |
 | Annotation contracts, evidence alignment, judge interfaces | implemented; no production judge | `docs/ANNOTATION_METHODOLOGY.md`, `docs/STAGE_05A_REPORT.md` |
 | External annotation resources, sampling, human workflow, adjudication | implemented | `docs/STAGE_05B_REPORT.md`, `docs/HUMAN_ANNOTATION_GUIDE.md` |

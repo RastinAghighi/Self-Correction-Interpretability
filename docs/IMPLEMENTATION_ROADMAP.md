@@ -52,6 +52,23 @@ human annotation plan:* seven annotators, among them Rastin and Kevin, with 100 
 genuine trajectories of the pilot, with independent annotation and the existing adjudication. Development and independent acceptance use separate groups. The positive, negative and relevant conditional populations of
 P1-P5 are evaluated separately; P3 and P5 need populations with an active error. More is annotated only where measurements show too little coverage or reliability.
 
+**Decisions of the researcher after the first characterization (GD-P2.1; recorded, not implemented unless said).**
+
+| Decision | Content |
+|---|---|
+| GD-D1 | The pilot of about 2,000 questions is stratified in proportion to the NuminaMath collections (`source` field), with proportions from the *globally deduplicated eligible* population, not from the preliminary candidates. Leakage groups stay whole, the selection is blind to outcomes, the random draw is deterministic, inclusion probabilities are recorded, results are reported per collection, and each canonical question gives one accepted generation. A collection is not a measure of difficulty, and no collection gets an artificial minimum. No sampler and no selection exist yet. |
+| GD-D2 | DeepMath and DeepScaleR stay pending and inside deduplication. The recovery of their provenance is deferred; a matching NuminaMath record never transfers its provenance to them. |
+| GD-D3 | Yes/no and true/false answers are outside V0 generation and stay in characterization and contamination screening; later research with them stays possible. The words were refused already; the marks (√, ×) are refused since GD-P2.1. |
+| GD-D4 | Text identity is not task identity: see section 0 of `DATASET_PROVISIONING_GUIDE.md`. |
+| GD-D5 | 30 preliminary candidates of the corrected characterization are drawn for reading (`scripts/gd_candidate_audit.py`), beside the 90 worksheet rows that exist and stay as they are. |
+| GD-D6 | Memory optimization of the answer process and more reporting about interrupted runs are deferred. |
+| GD-D7 | Later, one embedding may serve several records only where the *complete embedding input* is identical (text, instruction, model, revision and settings). Each record keeps its identity, task context and protected relationships. Equality after normalization alone establishes neither equivalence nor safe reuse. Not implemented. |
+| GD-D8 | Unchanged: at most 4,096 rendered prompt tokens without truncation or rewriting, one accepted natural generation per canonical question, precedence of protected matches, blocking of whole groups, the technical-validation policies, and the annotation plan above with independent human annotation and P1-P5 coverage. |
+
+**Version 0 deduplication (GD-I2, corrected by GD-I2.1 and GD-I2.2; D-355 to D-367).** V0 discovers in NuminaMath-1.5 only; DeepMath is the preferred later expansion and DeepScaleR is retired from active V0 (this replaces the plan of GD-D2 for V0,
+its rule about provenance stays). The infrastructure is built and shown offline on synthetic data. Still to be decided and permitted one by one: BGE-M3 files, retrieval qualification, processing by an external provider for each source,
+verifier qualification, full retrieval, full verification, the scientific release, and then the pilot. Order and commands: section 11 of `GD_I2_PRODUCTION_DEDUPLICATION_AND_RELEASE_REPORT.md`.
+
 Work that can proceed in parallel: the D-185 deduplication checkpoint, step 1, target-storage validation and the design
 of step 3. Blocked work: step 2 needs step 1, target-storage validation and a deduplication release with assigned roles;
 step 4 needs step 3; step 5 needs step 4; step 7 needs steps 2, 5 and 6. Before the first scientific run the owner

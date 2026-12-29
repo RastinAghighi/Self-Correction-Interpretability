@@ -292,11 +292,27 @@ configs/dedup/acquisition_v1.yaml (paths, sizes) + registry (revision, split, di
 * **Nobody is asked before permission and budget.** `HubSource` is constructed after both. From a model repository it opens the two tokenizer files only.
 * **A marker proves nothing.** Every use computes the digests of the local files again (`local_state`, `snapshot_problems`); this holds for `dataset prepare` too.
 * **Characterization counts and decides nothing** (`dedup/characterize.py`). It streams; one compact row per record without text is kept in blocks with a key over everything that decides them. The rules are
-  those of `question_eligibility.py`. A typed statement of a publisher counts only with its type: the text "False" is no `false`. Exact matches are candidates. Its result is never a deduplication release, and the
+  those of `question_eligibility.py`, whose bytes are part of every block's key: a changed rule makes all blocks stale. A typed statement of a publisher counts only with its type: the text "False" is no `false`. Exact matches are candidates. Its result is never a deduplication release, and the
   profile command above keeps its boundary.
 * **Origin travels with the files.** Fixture files carry it in their marker; the approved inventory refuses them, and only that inventory can yield `genuine_upstream_files`.
 
 Details: `docs/GD_P1_LOCAL_ACQUISITION_AND_CHARACTERIZATION_REPORT.md`; use: `docs/DATASET_PROVISIONING_GUIDE.md`, section 0.
+
+### Deduplication of Version 0 at scale (GD-I2)
+
+```
+characterization + screening manifests (read only) ─► inventory ─► records ─► vectors ─► search ─► recovery ─► lexical ─► pairs
+   ─► verdicts (evidence store: prepare, submit, reconcile, import) ─► groups ─► draft release ─► validation ─► published release
+```
+
+* **One package, one command**: `src/selfcorr/dedup/v0/`, `selfcorr dedup v0 STEP`. Relationship, reference, question and group rules come from `master_pool.py`, `relationships.py`, `references.py`, `minhash.py` and `task_context.py`.
+* **A run is a directory** with `state.sqlite`, vector files and `seals.json`. `State.require` compares the rows of a stage with its seal before the next stage reads them (D-360). Block sizes belong to the units of a run, not to its settings: a run continues only with the same ones.
+* **The evidence of verification is another database**, shared by several runs. Its key binds both complete tasks, rubric, model, provider, settings, implementation and campaign. Finished verdicts name the digest of what the evidence says; `Run.current` derives it again before groups, blockers, `verify` and a release, and holds the evidence at the moment of the publication (D-364).
+* **Two status columns per question**: its own status and the status after the closure of its group. The release validator derives the closure, the scope of every gap and the reason of every open pair again from the published files (D-356, D-366).
+* **Permission to send follows from rows that were read for it.** `requests`, `prepare` and `submit` compare records, memberships, texts, nodes and pairs with their seals once per operation and look up every source on that same snapshot (`State.snapshot`, a new connection). A change during that check stops the submission. For the claim itself `submit` reserves the run (`State.watched`): `BEGIN IMMEDIATE` on the connection that watches, then the last comparison of `data_version`, then the claim in the evidence database, whose COMMIT ends before the reservation does; both are free again before the provider is called. So `submit` needs a run that can be written, and refuses with `StateBusy` while somebody else writes it (D-367).
+* **Nothing real can run.** `scope.require_operation` refuses each of nine separate permissions for every inventory that is not synthetic. No transport to a provider exists in the package, only its interface.
+
+Details and operation: `docs/GD_I2_PRODUCTION_DEDUPLICATION_AND_RELEASE_REPORT.md`, corrected by `docs/GD_I2_1_EVIDENCE_INTEGRITY_AND_VALIDATION_CORRECTIONS_REPORT.md` and `docs/GD_I2_2_SOURCE_MEMBERSHIP_INTEGRITY_REPORT.md`.
 
 Details of GD-I1: `docs/GD_I1_BOUNDED_PROFILING_AND_EVALUATION_REPORT.md`, corrected by `docs/GD_I1_1_RETRIEVAL_AND_CHECKPOINT_CORRECTIONS_REPORT.md`.
 
@@ -828,7 +844,7 @@ configs/
   profiles/      test, pilot, full
   experiments/   slot_01..slot_07 (owners; dataset ownership OPEN) + collection_targets.yaml (LOCKED quotas)
 constraints/     exact pins of the tested CPU environments; tv1-h200.txt for the machine of TV-1 (never installed)
-containers/      the fallback image of TV-1 (never built)
+containers/      the fallback image of TV-1 with its build, verification and SSH start (never built)
 src/selfcorr/
   errors.py      exception hierarchy with CLI exit codes
   logs.py        JSON-lines structured logging
@@ -847,7 +863,7 @@ src/selfcorr/
 tests/           unit/ integration/ end_to_end/ fixtures/
 scripts/         verify_upstream_pins.py (network; re-verifies Hub pins)
 third_party/     vendoring policy (nothing vendored yet)
-.github/workflows/cpu-tests.yml
+.github/workflows/cpu-tests.yml; tv1-image.yml (by hand only, never dispatched)
 ```
 
 ### Deviations from the suggested structure

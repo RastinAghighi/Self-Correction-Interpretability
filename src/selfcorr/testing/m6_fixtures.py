@@ -176,9 +176,11 @@ class Availability:
 
 
 def captured_collection(root: Path, pool, tok, *, protocol_id="m6cap", max_new_tokens: int = 6, block_rows: int = 4,
-                        batch_size: int = 2, n: Optional[int] = None):
+                        batch_size: int = 2, n: Optional[int] = None, eos_token_id=None):
     """Random-weight tiny-model collection with original-activation storage and the INDEXED history store.
-    Returns (env, store, activation_store, assignments, report)."""
+    Returns (env, store, activation_store, assignments, report). ``eos_token_id`` (CI-1): the id or ids that end a
+    generation of this fixture model, for tests that need a known kind of ending (default: the tokenizer's); it is
+    part of the recorded execution identity."""
     from ..activations.capture import CaptureConfig
     from ..activations.store import CaptureStorage, CaptureStorageConfig, LocalActivationStore
     from ..config.registry import Registry
@@ -194,6 +196,8 @@ def captured_collection(root: Path, pool, tok, *, protocol_id="m6cap", max_new_t
                                        "max_new_tokens": max_new_tokens})
     act = LocalActivationStore(root / "activations", create=True, failure_domain="local-test-disk-A")
     model = build_tiny_model(Registry.load().model("tiny_llama_4l"), tok)
+    if eos_token_id is not None:
+        model.generation_config.eos_token_id = eos_token_id
     ex = TransformersExecutor(model, tok, batch_size=batch_size, precision="fp32", model_id="tiny_llama_4l",
                               model_revision=None, tokenizer_revision=None, capture=config,
                               capture_storage=CaptureStorage(act, CaptureStorageConfig(block_rows=block_rows)))

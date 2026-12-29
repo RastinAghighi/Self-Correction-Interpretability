@@ -21,7 +21,7 @@ import shutil
 import struct
 import zlib
 from pathlib import Path
-from typing import Iterable, Literal, Optional
+from typing import Callable, Iterable, Iterator, Literal, Optional, Sequence
 
 import numpy as np
 from pydantic import Field
@@ -121,32 +121,36 @@ def _note_cap(stats: Optional[dict], members: Iterable[int], cap: int) -> None:
         stats["group_pairs_not_compared"] += size * (size - 1) // 2 - cap * (cap - 1) // 2
 
 
+def native_band_pairs(sig: np.ndarray, cfg: NativeMinHashCfg, band: int, note: Callable[[Sequence[int]], None]) -> Iterator[tuple[int, int, float]]:
+    """The candidate pairs ``(i, j, estimate)``, ``i < j``, of one band. ``note`` gets the members of every collision group before the cap is applied."""
+    n, rows, mult = sig.shape[0], cfg.num_perm // cfg.bands, np.uint64(0x9E3779B97F4A7C15)
+    key = np.zeros(n, dtype=np.uint64)
+    for j in range(band * rows, (band + 1) * rows):
+        key = (key * mult) ^ sig[:, j].astype(np.uint64)
+    order = np.argsort(key, kind="stable")
+    sk = key[order]
+    bounds = np.flatnonzero(np.diff(sk)) + 1
+    for s, e in zip(np.concatenate([[0], bounds]), np.concatenate([bounds, [n]])):
+        if e - s < 2:
+            continue
+        note(order[s:e])
+        members = order[s:min(e, s + cfg.max_bucket)]
+        # all pairs inside the bucket (capped): comparing only to the first member would let one dissimilar
+        # first member hide duplicates among the others
+        m = sig[members]
+        est = (m[:, None, :] == m[None, :, :]).mean(axis=2)
+        for x, y in zip(*np.nonzero(np.triu(est >= cfg.jaccard_threshold, k=1))):
+            i, j = sorted((int(members[x]), int(members[y])))
+            yield i, j, float(est[x, y])
+
+
 def native_candidates(sig: np.ndarray, cfg: NativeMinHashCfg, stats: Optional[dict] = None) -> list[tuple[int, int, float]]:
     """LSH over precomputed signatures (row i = item i, 0-based); keeps pairs whose estimated Jaccard passes.
     ``stats`` receives what the ``max_bucket`` cap left out."""
-    n = sig.shape[0]
-    rows = cfg.num_perm // cfg.bands
     edges: dict[tuple[int, int], float] = {}
-    mult = np.uint64(0x9E3779B97F4A7C15)
     for band in range(cfg.bands):
-        key = np.zeros(n, dtype=np.uint64)
-        for j in range(band * rows, (band + 1) * rows):
-            key = (key * mult) ^ sig[:, j].astype(np.uint64)
-        order = np.argsort(key, kind="stable")
-        sk = key[order]
-        bounds = np.flatnonzero(np.diff(sk)) + 1
-        for s, e in zip(np.concatenate([[0], bounds]), np.concatenate([bounds, [n]])):
-            if e - s < 2:
-                continue
-            _note_cap(stats, order[s:e], cfg.max_bucket)
-            members = order[s:min(e, s + cfg.max_bucket)]
-            # all pairs inside the bucket (capped): comparing only to the first member would let one dissimilar
-            # first member hide duplicates among the others
-            m = sig[members]
-            est = (m[:, None, :] == m[None, :, :]).mean(axis=2)
-            for x, y in zip(*np.nonzero(np.triu(est >= cfg.jaccard_threshold, k=1))):
-                i, j = sorted((int(members[x]), int(members[y])))
-                edges[(i, j)] = max(edges.get((i, j), 0.0), float(est[x, y]))
+        for i, j, est in native_band_pairs(sig, cfg, band, lambda members: _note_cap(stats, members, cfg.max_bucket)):
+            edges[(i, j)] = max(edges.get((i, j), 0.0), est)
     return [(i, j, s) for (i, j), s in sorted(edges.items())]
 
 
@@ -193,14 +197,11 @@ def _datatrove_objects(cfg: DataTroveMinHashCfg):
     return mc, MathSymbolTokenizer()
 
 
-def datatrove_candidates(texts: Iterable[str], cfg: DataTroveMinHashCfg, workdir: Path,
-                         n_expected: Optional[int] = None, max_group: int = 200,
-                         stats: Optional[dict] = None) -> list[tuple[int, int, float]]:
-    """Run DataTrove MinHash stages 1-2 over ``texts`` (item i = i-th text, 0-based) in ``workdir``.
+def datatrove_stages(texts: Iterable[str], cfg: DataTroveMinHashCfg, workdir: Path, n_expected: Optional[int] = None):
+    """DataTrove MinHash stages 1-2 over ``texts`` (item i = i-th text, 0-based) in ``workdir``. Returns (configuration, number of documents).
 
     Resumable: each stage writes into ``*.partial`` and is renamed with a completion marker, so an interrupted
-    stage is redone from scratch and a completed one is reused. ``stats`` receives what the ``max_group`` cap left out.
-    """
+    stage is redone from scratch and a completed one is reused."""
     from datatrove.data import Document
     from datatrove.pipeline.dedup.minhash import MinhashDedupBuckets, MinhashDedupSignature
 
@@ -240,15 +241,22 @@ def datatrove_candidates(texts: Iterable[str], cfg: DataTroveMinHashCfg, workdir
         tmp.rename(buckets)
         done["buckets"] = True
         marker.write_text(json.dumps(done), encoding="utf-8")
-    if stats is not None:                              # a text too short for one n-gram has no signature and meets nobody here (GD-I1.1)
-        width = np.dtype([("hashes", mc.hash_config.np_dtype, (mc.hashes_per_bucket,)), ("item", "<u4")])
-        signed = {int(x) for p in sorted((sigs / "bucket_000").glob("*.minhash.sig")) for x in np.frombuffer(p.read_bytes(), dtype=width)["item"]}
-        stats["members_without_signature"] = sorted(set(range(done["documents"])) - signed)
-    # Each .dups file lists *consecutive* equal signatures of one bucket (a chain a-b, b-c). All members of a chain
-    # share that bucket signature, so the chain is expanded to every pair (capped at max_group members), and the
-    # score is the fraction of buckets in which a pair collides.
-    hits: dict[tuple[int, int], int] = {}
-    for path in sorted(buckets.glob("*.dups")):
+    return mc, done["documents"]
+
+
+def datatrove_unsigned(workdir: Path, mc, documents: int) -> list[int]:
+    """Texts that are too short for one n-gram: they have no signature and meet nobody here (GD-I1.1)."""
+    width = np.dtype([("hashes", mc.hash_config.np_dtype, (mc.hashes_per_bucket,)), ("item", "<u4")])
+    signed = np.zeros(documents, dtype=bool)
+    for p in sorted((workdir / "sigs" / "bucket_000").glob("*.minhash.sig")):
+        signed[np.frombuffer(p.read_bytes(), dtype=width)["item"]] = True
+    return [int(i) for i in np.flatnonzero(~signed)]
+
+
+def datatrove_groups(workdir: Path) -> Iterator[tuple[int, list[list[int]]]]:
+    """(bucket, collision groups). Each .dups file lists *consecutive* equal signatures of one bucket (a chain a-b, b-c). All members of a
+    chain share that bucket signature, so the chain is one group."""
+    for number, path in enumerate(sorted((workdir / "buckets").glob("*.dups"))):
         parent: dict[int, int] = {}
 
         def find(x: int) -> int:
@@ -265,9 +273,22 @@ def datatrove_candidates(texts: Iterable[str], cfg: DataTroveMinHashCfg, workdir
         groups: dict[int, list[int]] = {}
         for x in list(parent):
             groups.setdefault(find(x), []).append(x)
-        for members in groups.values():
+        yield number, [sorted(m) for m in groups.values()]
+
+
+def datatrove_candidates(texts: Iterable[str], cfg: DataTroveMinHashCfg, workdir: Path,
+                         n_expected: Optional[int] = None, max_group: int = 200,
+                         stats: Optional[dict] = None) -> list[tuple[int, int, float]]:
+    """Every pair of a collision group (capped at ``max_group`` members); the score is the fraction of buckets in which a pair collides.
+    ``stats`` receives what the cap left out and which texts have no signature."""
+    mc, documents = datatrove_stages(texts, cfg, workdir, n_expected)
+    if stats is not None:
+        stats["members_without_signature"] = datatrove_unsigned(workdir, mc, documents)
+    hits: dict[tuple[int, int], int] = {}
+    for _, groups in datatrove_groups(workdir):
+        for members in groups:
             _note_cap(stats, members, max_group)
-            members = sorted(members)[:max_group]
+            members = members[:max_group]
             for x in range(len(members)):
                 for y in range(x + 1, len(members)):
                     key = (members[x], members[y])

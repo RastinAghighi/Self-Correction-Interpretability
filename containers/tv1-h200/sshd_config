@@ -1,0 +1,32 @@
+# The SSH daemon of the TV-1 image (TV-1-P7). start_ssh.py passes this file with -f, so /etc/ssh/sshd_config and its includes are not read.
+# A public key is the only way in, and only the keys that start_ssh.py checked count.
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+AuthorizedKeysFile /etc/ssh/tv1_authorized_keys
+AuthorizedKeysCommand none
+TrustedUserCAKeys none
+AllowUsers root
+PermitRootLogin prohibit-password
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PubkeyAcceptedAlgorithms ssh-ed25519
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+HostbasedAuthentication no
+GSSAPIAuthentication no
+KerberosAuthentication no
+PermitEmptyPasswords no
+UsePAM no
+StrictModes yes
+PermitUserEnvironment no
+AllowAgentForwarding no
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+PermitTunnel no
+X11Forwarding no
+PrintMotd no
+LoginGraceTime 30
+# An answer is asked for once a minute; a connection that is silent for ten minutes ends.
+ClientAliveInterval 60
+ClientAliveCountMax 10
+Subsystem sftp internal-sftp

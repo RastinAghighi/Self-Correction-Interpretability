@@ -607,3 +607,15 @@ Details: `docs/TV_1_P5_1_ACCOUNTING_AND_LOADING_CORRECTIONS_REPORT.md`.
 | FR17: readiness by kind | `workflow.readiness` | `test_tv_p6_deployment.py` | Implemented and verified offline | - |
 
 All 80 conditions one by one: `docs/TV_1_P6_DEPLOYMENT_AND_ACQUISITION_READINESS_REPORT.md`.
+
+## 20. TV-1-P7: container build and deployment preparation
+
+| Condition | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|
+| the approved software and a reviewed base image | `containers/tv1-h200/` (`Dockerfile`, `base_image.json`, `verify_image.py`) | `test_tv_p7_container.py` | Prepared; never built | a reviewed digest, a real build |
+| SSH with a public key only | `start_ssh.py`, `sshd_config` | `test_tv_p7_container.py` | Verified with simulated programs and a real `ssh-keygen`; no daemon ran | the SSH check inside a real build, then the provider |
+| build and publication as separate permissions | `.github/workflows/tv1-image.yml`, `build_image.py` | `test_tv_p7_container.py` | Verified on a simulated runner and registry | a dispatch, GHCR |
+| only complete and consistent evidence is published; a failed SSH command is no success (TV-1-P7.1) | `build_image.py` (`evidence_gaps`, `software_gaps`, `SSH_CHECKS`, `LOGIN`) | `test_tv_p7_container.py` | Verified in simulation; the login text in a real bash | real output of a build |
+| time limit of the data job on Windows | `.github/workflows/cpu-tests.yml` | `test_ci1_workflow.py` | Structure verified | the next CI run |
+
+Details: `docs/TV_1_P7_CONTAINER_BUILD_AND_DEPLOYMENT_PREPARATION_REPORT.md`.

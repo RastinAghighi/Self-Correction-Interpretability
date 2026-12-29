@@ -96,15 +96,90 @@ def _shifted(v, shared):
     return out
 
 
+def raw(t):
+    """The native bytes, read here and not by the code under test."""
+    import torch
+
+    return bytes(t.detach().contiguous().view(torch.uint8).flatten().tolist())
+
+
+def problems(model, f, positions=(0, 5, 59)):
+    return B.selective_logits_problems(model, f.logical_ids, list(positions), max_held_bytes=ROOM)
+
+
 def test_selective_logits_need_their_own_proof(world):
-    model, f, _ = world
-    assert B.selective_logits_problems(model, f.logical_ids, [0, 5, 59], max_held_bytes=ROOM) == []
+    """Whether another matrix shape gives other bits is a property of the machine (with MKL on AVX2 it does in FP32, on
+    AVX-512 it does not), so the expected rows are established here (CI-1). No tolerance: one other bit is a problem."""
+    model, f, oracle = world
+    at = [0, 5, 59]
+    full, some = (forward(model, f.logical_ids, at, logits=m) for m in ("full", "selected"))
+    assert raw(full.norm_output) == raw(some.norm_output) and full.logits.shape == some.logits.shape == (3, 264)
+    assert [raw(r) for r in full.logits] == [raw(oracle.logits[p]) for p in at]        # the full output is the reference
+    differ = [p for k, p in enumerate(at) if raw(full.logits[k]) != raw(some.logits[k])]
+    assert problems(model, f) == [f"position {p}: other bits" for p in differ]
     # a head that behaves differently for a reduced input is found, whatever the size of the difference
     h = model.lm_head.register_forward_hook(lambda m, a, o: o + 1e-3 * (o.shape[1] == 3))
     try:
         assert len(B.selective_logits_problems(model, f.logical_ids, [0, 5, 59], max_held_bytes=ROOM)) == 3
     finally:
         h.remove()
+
+
+@pytest.fixture
+def row_by_row(world):
+    """The real head, one row at a time: the shape of the projection cannot matter, on no machine. ``change`` may replace
+    single bits of what the reduced projection returns."""
+    import torch
+
+    model, _, _ = world
+    change = []
+
+    def head(module, args, output):
+        out = torch.stack([torch.nn.functional.linear(r[None], module.weight)[0] for r in args[0][0]])[None]
+        if out.shape[1] == 3:
+            for row, column, bit in change:
+                wide = {4: torch.int32, 2: torch.int16}[out.element_size()]
+                out[0, row].view(wide)[column] ^= 1 << bit
+        return out
+
+    h = model.lm_head.register_forward_hook(head)
+    yield change
+    h.remove()
+
+
+def test_equal_selected_logits_are_found_equal(world, row_by_row):
+    model, f, _ = world
+    a, b = (forward(model, f.logical_ids, [0, 5, 59], logits=m).logits for m in ("full", "selected"))
+    assert raw(a) == raw(b) and len(raw(a)) == 3 * 264 * a.element_size()
+    assert problems(model, f) == []
+
+
+@pytest.mark.parametrize("row, column", [(0, 0), (1, 131), (2, 263)])
+def test_one_other_bit_of_one_logit_is_found_in_exactly_its_row(world, row_by_row, row, column):
+    model, f, _ = world
+    row_by_row.append((row, column, 0))                # the lowest bit of the mantissa
+    assert problems(model, f) == [f"position {[0, 5, 59][row]}: other bits"]
+    row_by_row.append(((row + 1) % 3, column, 0))
+    assert problems(model, f) == [f"position {p}: other bits" for k, p in enumerate([0, 5, 59]) if k in (row, (row + 1) % 3)]
+
+
+def test_no_code_asks_for_selective_logits_without_the_proof():
+    """There is no qualified use of them: outside this module nothing names the mode or its proof, so every reference has the
+    full output (what a real reference forward computes: test_tv_i22_runner.py)."""
+    import ast
+    from pathlib import Path
+
+    root, calls = Path(__file__).resolve().parents[2], 0
+    for path in (*(root / "src").rglob("*.py"), *(root / "scripts").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if path.name == "bounded.py":
+            continue
+        assert "selective_logits_problems" not in text, path
+        for node in ast.walk(ast.parse(text)) if "bounded_forward" in text else ():
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) == "bounded_forward":
+                calls += 1
+                assert {k.arg for k in node.keywords} <= {"method", "max_held_bytes", "visit"} and len(node.args) == 3, path
+    assert calls
 
 
 # -- lifetimes ----------------------------------------------------------------------------------------------------------------

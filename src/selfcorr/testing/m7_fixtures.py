@@ -50,14 +50,15 @@ def judge_replies(subjects) -> dict:
 
 def real_world(root: Path, tok, *, max_new_tokens: int = 12, block_rows: int = 4, intervals: Optional[Mapping] = None,
                n: Optional[int] = None, required_layers: Optional[Sequence[int]] = None,
-               subsets: Optional[Mapping] = None, pool=None, exposure=None):
+               subsets: Optional[Mapping] = None, pool=None, exposure=None, eos_token_id=None):
     """The real offline chain (see the module docstring). ``intervals`` maps assignment index -> fixed anchor interval
     (default: every processed token) to give traces different eligible-position counts. ``subsets`` maps assignment
     index -> {layer: generated positions or None (all processed)}: that trace's availability is established by a
     REAL source-linked retained subset (M5 ``subset_copy`` into a separate ``retention_subset`` store, verified
     against its source) instead of the full original, giving controlled per-layer availability differences.
     ``required_layers`` is the eligibility layer requirement (default: every captured layer). ``pool`` (M8): a validated
-    pool already published under ``root/pool`` (default: the fixture pool), with its lifecycle ``exposure``."""
+    pool already published under ``root/pool`` (default: the fixture pool), with its lifecycle ``exposure``.
+    ``eos_token_id`` (CI-1): see :func:`~.m6_fixtures.captured_collection`."""
     from ..activations.store import LocalActivationStore
     from ..activations.store.reader import ActivationReader
     from ..activations.store.streaming_verify import verify_surviving_copy
@@ -77,7 +78,7 @@ def real_world(root: Path, tok, *, max_new_tokens: int = 12, block_rows: int = 4
     root = Path(root)
     pool = pool or gf.fixture_pool(root / "pool")
     env, store, act, asg, rep = mf.captured_collection(root, pool, tok, max_new_tokens=max_new_tokens,
-                                                       block_rows=block_rows, n=n)
+                                                       block_rows=block_rows, n=n, eos_token_id=eos_token_id)
     subs = [accepted_subject(store, a, pool, render=env.render) for a in asg]
     by_trace = {s.trace_id: s for s in subs}
     recs = {s.trace_id: mf.storage_record_for(store, act, a) for s, a in zip(subs, asg)}

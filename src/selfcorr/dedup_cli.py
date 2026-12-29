@@ -13,6 +13,7 @@
 * ``acquire``          - the approved files of GD-P1: ``--plan`` is offline; a transfer needs its permission and its limit;
 * ``characterize``     - counts over the acquired files, offline: no weights, no embeddings, no comparison of different wordings;
 * ``demonstrate-acquisition`` - both on synthetic files from an empty directory, with interruptions;
+* ``v0``               - the deduplication of Version 0 at scale: inventory, retrieval, Batch verification, conservative exclusion, release;
 * ``publish`` / ``fetch`` - HISTORICAL: slot-era per-dataset cleaned exports only (nothing new produces them).
 
 Commands that would need unauthorized scientific resources fail closed: scientific-namespace runs need an explicit
@@ -30,7 +31,7 @@ from pathlib import Path
 from .config.registry import Registry
 
 ACTIONS = ("inventory", "run", "status", "release", "assign-roles", "readiness", "publish", "fetch",
-           "evaluate-retrieval", "profile", "evaluate", "demonstrate", "acquire", "characterize", "demonstrate-acquisition")
+           "evaluate-retrieval", "profile", "evaluate", "demonstrate", "acquire", "characterize", "demonstrate-acquisition", "v0")
 
 
 def register(sub, common: argparse.ArgumentParser) -> None:
@@ -145,6 +146,10 @@ def register(sub, common: argparse.ArgumentParser) -> None:
     da.add_argument("--out", required=True, help="new or empty directory outside the repository")
     da.add_argument("--rows", type=int, default=6000, help="rows of the largest synthetic source")
 
+    from .dedup.v0.cli import register as register_v0
+
+    register_v0(act, common)
+
     pub = act.add_parser("publish", parents=[common, root],
                          help="HISTORICAL: export slot-era cleaned datasets to shared storage or the Hub")
     pub.add_argument("--run", help="run id (default: latest completed slot-era run)")
@@ -195,7 +200,7 @@ def _inventory(reg: Registry, args) -> int:
 
 def _run(reg: Registry, args) -> int:
     from .contracts.operation_readiness import ExecutionAuthorization, GateEvidence
-    from .dedup.backends import make_embedder
+    from .dedup.backends import UncutInputs, make_embedder
     from .dedup.engine import DedupEngine, load_dedup_config
     from .dedup.relationships import make_relationship_verifier
 
@@ -208,6 +213,7 @@ def _run(reg: Registry, args) -> int:
     embedder = make_embedder(args.embedding_backend, model=model, revision=revision,
                              url=args.embedding_url, batch_size=args.embedding_batch_size, device=args.device,
                              files=files, cache_dir=Path(args.model_cache) if args.model_cache else root / "models")
+    embedder = UncutInputs(embedder, cfg.semantic.max_chars) if embedder is not None else None
     verifier = make_relationship_verifier(args.verifier, model=args.verifier_model, url=args.verifier_url,
                                           workers=args.verifier_workers, extra_body=args.verifier_extra_body,
                                           revision=args.verifier_revision)
@@ -542,10 +548,17 @@ def _demonstrate(reg: Registry, args) -> int:
     return 0
 
 
+def _v0(reg: Registry, args) -> int:
+    from .dedup.v0.cli import run as run_v0
+
+    _offline()
+    return run_v0(reg, args)
+
+
 HANDLERS = {"inventory": _inventory, "run": _run, "status": _status, "release": _release,
             "assign-roles": _assign_roles, "readiness": _readiness, "publish": _publish, "fetch": _fetch,
             "evaluate-retrieval": _evaluate_retrieval, "profile": _profile, "evaluate": _evaluate,
-            "demonstrate": _demonstrate, "acquire": _acquire, "characterize": _characterize, "demonstrate-acquisition": _demonstrate_acquisition}
+            "demonstrate": _demonstrate, "acquire": _acquire, "characterize": _characterize, "demonstrate-acquisition": _demonstrate_acquisition, "v0": _v0}
 
 
 def run(reg: Registry, args) -> int:

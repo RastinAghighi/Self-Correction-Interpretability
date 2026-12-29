@@ -128,7 +128,7 @@ def question_of(c: Any, tokens: int) -> str:
     raise SchemaError(f"no question of {tokens} tokens was found")
 
 
-def write_world(root: Path, rows: int = 300, *, broken_lines: bool = False) -> Path:
+def write_world(root: Path, rows: int = 300, *, broken_lines: bool = False, content: Optional[dict[str, dict[str, list[dict]]]] = None) -> Path:
     root = Path(root)
     hub = root / "hub"
     exact: tuple[str, ...] = ()
@@ -138,7 +138,7 @@ def write_world(root: Path, rows: int = 300, *, broken_lines: bool = False) -> P
     from ..config.registry import Registry
 
     registry, sizes, expected, hub_doc = Registry.load(), {}, {}, {}
-    for name, files in world_rows(rows, exact).items():
+    for name, files in (world_rows(rows, exact) if content is None else content).items():
         source, count = registry.datasets[name].source, {}
         for path, content in files.items():
             bad = '{"problem": "cut off\n[1, 2]\n' if broken_lines and name == "omni_math" else ""

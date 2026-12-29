@@ -5,7 +5,7 @@ interrupted-run resume). **Full provisioning has not been executed at scale** fo
 
 ## 0. The approved local acquisition (GD-P1)
 
-The 23 files of `configs/dedup/acquisition_v1.yaml`: 14 discovery files, 7 protected files and the two tokenizer files, 2,788,427,950 bytes together. **Nothing was acquired yet; each step needs its own permission.**
+The 23 files of `configs/dedup/acquisition_v1.yaml`: 14 discovery files, 7 protected files and the two tokenizer files, 2,788,427,950 bytes together. The researcher's local copy was acquired and verified in GD-P2; **any other acquisition needs its own permission.**
 
 | Command | Network | Result |
 |---|---|---|
@@ -20,6 +20,14 @@ The 23 files of `configs/dedup/acquisition_v1.yaml`: 14 discovery files, 7 prote
 * Use the complete environment (`models`, `data` and `verify` extras): without PyTorch, transformers and tokenizers no prompt length is measured, and the result says so and stays partial. No weights are loaded.
 * Both commands for genuine files need a clean clone at a commit (`characterize` records it). Another file in the checkout, also an untracked one, counts as a change.
 * Worksheets contain questions and references: they stay outside Git. `review.status` changes only by a person, and an edited worksheet is never overwritten.
+* **What an exact match says.** Three relations are counted: the same bytes, the same normalized question text, and the same *complete task* (question plus context that the adapter establishes). The task identity of LEMMA and
+  HumanEval+ has fields that the discovery sources lack, so their complete-task matches are zero by construction, while thousands of LEMMA question texts agree with discovery questions. Zero complete-task matches is never evidence of no leakage; protected screening
+  uses the normalized text, and other wordings are not looked for at this stage (GD-D4).
+* **Several questions in one task** are quarantined (`several_questions_in_one_task`), never excluded, split or rewritten. Since `question-eligibility-v0.3` this covers ordered labels in LaTeX, full-width, Roman, alphabetical and
+  circled notation, if the labelled parts ask or share one request. Labels of conditions, arguments and equation numbers do not count. Some ambiguous questions are decided wrongly in either direction.
+* `python scripts/gd_candidate_audit.py --characterization DIR --data-root DIR --existing-audit OLD_DIR/audit --out NEW_DIR` draws 30 preliminary NuminaMath candidates for reading. It needs the implementation that made the
+  characterization, refuses a place inside Git and never overwrites a worksheet; exit 6 means fewer candidates than asked for.
+* The active inventory of Version 0 follows from this characterization and the screening of GD-P3, offline: `python -m selfcorr dedup v0 inventory` (section 11 of `GD_I2_PRODUCTION_DEDUPLICATION_AND_RELEASE_REPORT.md`).
 * Stop there. Embeddings, retrieval, pair decisions, grouping, roles, a pilot selection and generation are later, separately authorized steps (D-185, D-186).
 
 ## 1. One-time setup on the pod

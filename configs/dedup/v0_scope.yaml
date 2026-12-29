@@ -1,0 +1,33 @@
+schema_version: 1
+# ACTIVE DISCOVERY UNIVERSE OF VERSION 0 (GD-I2, conditions IA1-IA16; read by `selfcorr dedup v0`).
+# Approved before any generation, correction or judge outcome exists. The scope selects what is processed semantically. It admits nothing: the admission
+# states stay in configs/pool/master_pool.yaml, protection stays in configs/pool/protected_evaluation.yaml.
+# A change of the sources, collections or exclusion codes is a new scope_id and never an edit of this one.
+scope_id: v0-discovery-universe-1
+evidence_status: genuine_upstream_files
+active_source: numinamath_1_5
+collection_field: source
+collections: [cn_k12, olympiads, aops_forum, cn_contest, amc_aime, inequalities, olympiads_ref, number_theory]
+deferred:
+  deepmath_103k: "outside the active processing of V0; preferred source of a future expansion after reconciliation of versions"
+retired:
+  deepscaler_difficulty: "retired from the active processing of V0; its records and evidence are preserved"
+protected: [gsm8k, humanevalplus, lemma, math500, matharena_final_answer, omni_math]
+# Rows of the pinned revisions as characterized (GD-P2.1). The historical inventory is preserved whatever the active one contains.
+historical_rows: {numinamath_1_5: 896215, deepmath_103k: 103022, deepscaler_difficulty: 40308, gsm8k: 8792, humanevalplus: 164, lemma: 88904, math500: 500,
+                  matharena_final_answer: 139, omni_math: 4428}
+# Revised reference-quality policy of V0: these diagnostic codes of GD-P3 exclude a record from the active population. All others stay diagnostic.
+excluded_diagnostic_codes: [E1_reference_with_gaps, E2_reference_is_an_option_letter, C6_missing_attachment]
+evidence:                              # approved evidence by content; a difference is refused, never reconciled silently
+  characterization_result_sha256: c8e7143a45bbef3a591a69596e48056e05c8ef4d09bc3f15220de8af2658f735
+  characterization_implementation_sha256: 0bf8697077320e27c840f98681bbad70f8056530a7a18df5a4bcfba260cb0007
+  characterization_rows_sha256: 808fd5649aa8523ba379eb65ed4c064e9e67ad89faf08f6f96719eef4a0d2eb6     # all rows of work.sqlite
+  audit_worksheet_sha256: a981ce3d787528cbec596dd0d9fc34ffd4fcbc424fad37114885c7745cb5d47e
+  frame_records: 127504
+  frame_record_ids_sha256: b475f7a9aaf9596519cd98fa49b461d910157ad477e09b464474f19253ebe84a
+  exclusions_header_sha256: 7fff771a04a999963f46eb39de8a3aa8c96e7722b1de5e40f930b46d2eb541e8
+  exclusions_sha256: 8b2e76e7aba02719c1141e9c4aa5edd496d6d7522fdae908ff53d71f955f621a
+  exclusions: 2568
+  remaining_record_ids_sha256: 275d95e589074369c488c39c150633c8660f44d1a410c9011b282904f9f39870
+  diagnostics_sha256: 0bf8c2224335fd5edb3ef19d8bcc9c927d7f9d6ddfeb21995a94147b64dcfd08
+expected_active: {minimum: 123967, maximum: 124298}

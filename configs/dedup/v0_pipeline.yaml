@@ -1,0 +1,79 @@
+schema_version: 1
+# DEDUPLICATION PIPELINE OF VERSION 0 - DRAFT (GD-I2; read by `selfcorr dedup v0`). A draft drives planning and inspection only. Values that need a
+# qualification or a decision are null. Lexical settings and the diagnostic group sizes stay in configs/dedup/global.yaml.
+config_status: draft
+embedding:
+  model: BAAI/bge-m3
+  revision: 5617a9f61b028005a4858fdac845db406aefb181       # files and hashes: configs/dedup/global.yaml
+  representation: dense
+  dimension: 1024
+  max_input_tokens: 8192                                   # published length of the model; the inputs are measured with its tokenizer when that is authorized
+  max_input_tokens_basis: assumption
+  shard_rows: 8192
+  batch_size: 64
+search:
+  query_block: 512
+  reference_block: 8192
+  device: cpu
+  accelerator_equivalence_evidence: null
+retrieval:                                                 # the 24 combinations of the evaluation; none is selected
+  top_k: [10, 25, 50, 100]
+  thresholds: [0.70, 0.75, 0.80, 0.85, 0.90, 0.95]
+  selected: null
+  recovery: {enabled: true, max_neighbors_per_query: 5000, queries_per_unit: 64}
+verification:                                              # candidates of a future qualification; none is accepted
+  primary: luna
+  escalation: [terra, sol]
+  fallback: [qwen3_8b, qwen3_32b]
+  max_attempts: 3
+  systematic_failure: null
+  verifiers:
+    luna:
+      provider: openai
+      model: gpt-6-luna
+      route: external_batch
+      max_output_tokens: 1024
+      max_input_tokens: 32768
+      capabilities: {structured_outputs: true, reasoning_effort: null, temperature: null, basis: assumption}
+      prices: {input: 0.05, output: 0.25, basis: planning_assumption}
+    terra:
+      provider: openai
+      model: gpt-6.1-terra
+      route: external_batch
+      max_output_tokens: 2048
+      max_input_tokens: 32768
+      capabilities: {structured_outputs: true, reasoning_effort: null, temperature: null, basis: assumption}
+      prices: {input: 0.50, output: 2.50, basis: planning_assumption}
+    sol:
+      provider: openai
+      model: gpt-6.2-sol
+      route: external_batch
+      max_output_tokens: 2048
+      max_input_tokens: 32768
+      capabilities: {structured_outputs: true, reasoning_effort: null, temperature: null, basis: assumption}
+      prices: {input: 1.00, output: 5.00, basis: planning_assumption}
+    qwen3_8b:
+      provider: self_hosted
+      model: Qwen/Qwen3-8B
+      route: self_hosted
+      max_output_tokens: 512
+      max_input_tokens: 32768
+      capabilities: {structured_outputs: true, reasoning_effort: null, temperature: 0.0, basis: assumption}
+    qwen3_32b:
+      provider: self_hosted
+      model: Qwen/Qwen3-32B
+      route: self_hosted
+      max_output_tokens: 512
+      max_input_tokens: 32768
+      capabilities: {structured_outputs: true, reasoning_effort: null, temperature: 0.0, basis: assumption}
+  batch:
+    version: openai-batch-assumptions-1
+    basis: assumption
+    endpoint: /v1/chat/completions
+    completion_window: 24h
+    max_requests: 50000
+    max_file_bytes: 200000000
+    max_enqueued_input_tokens: null
+    characters_per_token: 3.0
+release: {representative_policy: approved-natural-wording-v1, seed: 20261225, exclusion_policy: conservative-closure-v1}
+qualification: {seed: 20261225, queries: 1000, nested_index_sizes: [10000, 50000, 200000]}

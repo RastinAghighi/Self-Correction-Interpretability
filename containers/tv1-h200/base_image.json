@@ -1,0 +1,6 @@
+{
+  "format": "tv-base-image/1",
+  "image": "docker.io/library/ubuntu:24.04",
+  "digest": null,
+  "reviewed": null
+}
