@@ -1,6 +1,10 @@
 {
-  "format": "tv-base-image/1",
-  "image": "docker.io/library/ubuntu:24.04",
-  "digest": null,
-  "reviewed": null
+    "format":  "tv-base-image/1",
+    "image":  "docker.io/library/ubuntu:24.04",
+    "digest":  "sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a",
+    "reviewed":  {
+                     "by":  "Rastin Aghighi",
+                     "at":  "2026-12-29T06:01:57Z",
+                     "seen_in":  "https://hub.docker.com/layers/library/ubuntu/noble-20261214/images/sha256-2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a"
+                 }
 }
