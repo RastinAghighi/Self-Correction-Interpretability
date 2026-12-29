@@ -197,7 +197,13 @@ One GET for one Pod of yours, with a key that can only read. `--out` writes the 
 1. Compare `id` with the Pod that you asked about. If it does not match, use nothing from the answer.
 2. Complete from the documentation what the answer does not show. A field that nobody can point to stays `null`, and `null` refuses.
 3. Remove names, addresses, environment variables and keys. Never store the raw answer, a header or a screenshot with a credential in the repository or a report.
-4. A second person compares the binding with the answer. Then it is committed.
+4. **Network volumes.** The report has a part `network_volumes`: `state` is `valid`, `none` or `invalid`, with the number of attachments and the kind of `volumeId` and `path` of each one. It never shows an identifier or a path; compare
+   those in the console. The Pod with your volume has to say `valid`. Only then write `network_volumes: mounts.network` into the binding; a binding without it is refused, and so is every execution with it. Leave `volume_id` out.
+   `persistent` has to say `missing`: a persistent volume disk and network volumes exclude each other. `null` is not `missing` and refuses an execution; if a real answer has it, stop and have the rule reviewed.
+5. A second person compares the binding with the answer. Then it is committed.
+
+The volume of a run is confirmed only if one attachment has both the `volume_id` and the `mount` of `provisioned.json`. Write the path exactly as the provider shows it, without a `/` at the end; it is compared as text. Every look during a run asks again, and a volume
+that was moved, replaced or removed ends the work. Mount paths with spaces, `..`, `//` or a `/` at the end are refused: create the Pod with a plain path such as `/workspace`, never with one mount inside another, and without a persistent volume disk.
 
 | Seen on | Says something about | Says nothing about |
 |---|---|---|

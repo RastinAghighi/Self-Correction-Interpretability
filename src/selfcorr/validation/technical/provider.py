@@ -7,6 +7,7 @@ It only looks. Nothing here rents, starts, stops, extends or changes anything, a
 * :class:`DocumentedMapping`, in the same file, is what the approved requirements state about the API. It is a description and no binding:
   :func:`inspect_pod` uses it for one look that a person asks for, and its report permits nothing (TV-1-P5, PB21-PB23).
 * :class:`ProvisioningEvidence` is what a person saw about ONE allocation and the API does not say (PB11, PB13).
+* :func:`network_volumes` reads the documented list ``mounts.network``; identifier and mount path count only on the same entry (TV-1-P7.2).
 * :class:`HttpsTransport` asks with GET, a time limit, no redirect and a credential from one environment variable.
 * :class:`RunpodMonitor` turns the answers into the readings that the guard, the ledger and the workflow already use.
 
@@ -95,7 +96,8 @@ class RunpodBinding(ContractModel):
     ended: Statement
     data_center: Optional[str] = None                  # where the answer names them, they have to be those of the provisioning evidence (PB13)
     image: Optional[str] = None
-    volume_id: Optional[str] = None
+    volume_id: Optional[str] = None                    # one name in the answer; no documented answer of the API v2 has it
+    network_volumes: Optional[Literal["mounts.network"]] = None      # the documented list (NV1). A real binding has to state it (NV9)
     billing_rows: str = ""                             # "" where the answer itself is the list
     billing_pod: str = ""
     billing_period: str = ""                           # the beginning of the period of one row
@@ -136,6 +138,7 @@ class DocumentedMapping(ContractModel):
     credential_variable: str = Field(pattern=r"^[A-Z][A-Z0-9_]{2,60}$")
     authorization: Literal["Bearer {credential}"]
     own_pod_variable: Literal["RUNPOD_POD_ID"]
+    network_volumes: Literal["mounts.network"]         # a list of {volumeId, path}, which :func:`network_volumes` reads
     fields: dict[Literal["pod_id", "started_at", "shutdown_at", "hourly_cost", "gpu", "gpu_count", "running", "never_restarts", "unlocked",
                          "interruptible", "secure_cloud", "data_center", "image", "volume_id"], DocumentedField]
 
@@ -173,6 +176,8 @@ def load_binding() -> Optional[RunpodBinding]:
     out = _binding_file()["binding"]
     if out is not None and out.simulated:
         raise SafetyGateError("a simulated binding describes no provider")
+    if out is not None and out.network_volumes is None:
+        raise SafetyGateError("the binding does not say that network volumes are read from mounts.network, so nothing could confirm the volume of a run")
     return out
 
 
@@ -324,6 +329,104 @@ class HttpsTransport:
         return Answer(parse(raw), at if at is None or at.tzinfo else at.replace(tzinfo=timezone.utc), told)
 
 
+# -- the network volumes of a Pod (TV-1-P7.2) ------------------------------------------------------------------------------------------
+
+
+MOST_VOLUMES = 4                                       # ``maxItems`` of the documented list
+CONTAINER_PATH = re.compile(r"(?:/[!-.0-\[\]-~]+)+")      # printable ASCII without space and backslash; no empty component, no "/" at the end
+VOLUME_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")         # as in the evidence and the quotation
+OLDER_NAMES = ("networkVolumeId", "networkVolume.id")  # not in the documented answer. They confirm nothing and may not contradict the list
+
+
+class Attachment(NamedTuple):
+    volume_id: str
+    path: str
+
+
+class NetworkVolumes(NamedTuple):
+    """What an answer says about network volumes. ``attachments`` is empty unless all of it is sound: nothing is picked out of a list
+    with a wrong entry. ``problems`` and ``form`` hold no value of the provider; ``form`` has only kinds, counts and whether a value is usable."""
+
+    state: Literal["none", "valid", "invalid"]
+    attachments: tuple[Attachment, ...]                # sorted, because the order of the list means nothing
+    problems: tuple[str, ...]
+    form: Mapping[str, Any]
+
+
+def container_path(value: Any) -> bool:
+    """Whether this is an absolute path of a Linux container in its one spelling, judged as text on every host. Nothing is normalized: ``..``,
+    ``.``, ``//`` or a "/" at the end could name a place that another entry names too, so they are refused."""
+    return isinstance(value, str) and CONTAINER_PATH.fullmatch(value) is not None and not {".", ".."} & set(value.split("/"))
+
+
+def network_volumes(answer: Any) -> NetworkVolumes:
+    """The documented ``mounts.network``: a list of at most four {volumeId, path}, each volume once and no mount inside another. It never
+    raises, so a damaged list takes nothing else of the answer with it.
+
+    A persistent volume disk (``mounts.persistent``) and network volumes exclude each other. Beside an entry of the list the field has to be
+    absent: whatever stands there, also ``null`` or something malformed, is not shown to be "no disk". Without entries it is only reported."""
+    kind = lambda x, k: _KINDS.get(type(x[k]), "other") if k in x else "missing"  # noqa: E731
+    problems: list[str] = []
+    top = answer if isinstance(answer, Mapping) else {}
+    form: dict[str, Any] = {"mounts": kind(top, "mounts"), "persistent": "missing", "network": "missing", "count": None, "entries": []}
+    mounts, listed = top.get("mounts"), []             # type: Any, list[Any]
+    if "mounts" in top and not isinstance(mounts, Mapping):
+        problems.append("mounts is no object")
+    elif mounts is not None:
+        form |= {k: kind(mounts, k) for k in ("persistent", "network")}
+    if form["network"] != "missing":
+        if isinstance(mounts["network"], list):
+            listed = mounts["network"]
+            form["count"] = len(listed)
+        else:
+            problems.append("mounts.network is no list")
+    if listed and form["persistent"] != "missing":
+        problems.append("mounts.persistent is present beside network volumes, and the two exclude each other")
+    if len(listed) > MOST_VOLUMES:
+        problems.append(f"mounts.network has more than {MOST_VOLUMES} entries")
+    found: list[Attachment] = []
+    for x in listed[:MOST_VOLUMES]:
+        entry = x if isinstance(x, Mapping) else {}
+        v, path, more = entry.get("volumeId"), entry.get("path"), len(set(entry) - {"volumeId", "path"})
+        good = isinstance(v, str) and VOLUME_ID.fullmatch(v) is not None, container_path(path)
+        form["entries"].append({"kind": _KINDS.get(type(x), "other"), "volumeId": kind(entry, "volumeId"), "path": kind(entry, "path"),
+                                "volumeId_usable": good[0], "path_usable": good[1], "undocumented_properties": more})
+        problems += [p for wrong, p in (
+            (not isinstance(x, Mapping), "an entry of mounts.network is no object"), (not good[0], "an entry of mounts.network has no usable volumeId"),
+            (not good[1], "an entry of mounts.network has no usable absolute path"), (more > 0, "an entry of mounts.network has undocumented properties")) if wrong]
+        if all(good) and not more:
+            found.append(Attachment(v, path))          # type: ignore[arg-type]
+    paths = [a.path for a in found]
+    if len({a.volume_id for a in found}) != len(found):
+        problems.append("mounts.network names one volume more than once")
+    if len(set(paths)) != len(paths):
+        problems.append("mounts.network names one path more than once")
+    if any(b.startswith(a + "/") for a in paths for b in paths):
+        problems.append("mounts.network has a mount inside another one")
+    older = [v for n in OLDER_NAMES if (v := _at(answer, n)) is not None]
+    if any(v not in [a.volume_id for a in found] for v in older):
+        problems.append("another field of the answer names a network volume that mounts.network does not have")
+    if problems:
+        return NetworkVolumes("invalid", (), tuple(sorted(set(problems))), form)
+    return NetworkVolumes("valid" if found else "none", tuple(sorted(found)), (), form)
+
+
+def attachment_problems(v: Optional[NetworkVolumes], volume_id: str, mount: str) -> list[str]:
+    """Why the answer does not confirm that ``volume_id`` is mounted at ``mount``: exactly one entry has to say both (NV3)."""
+    if v is None or v.state == "none":
+        return ["the provider names no network volume of this Pod"]
+    if v.problems:
+        return [f"the provider's list of network volumes is not usable: {p}" for p in v.problems]
+    if v.attachments.count(Attachment(volume_id, mount)) == 1:
+        return []
+    out = []
+    if any(a.volume_id == volume_id for a in v.attachments):
+        out.append("the provider mounts the network volume of the provisioning evidence at another path, or the evidence spells the path in another way")
+    if any(a.path == mount for a in v.attachments):
+        out.append("the provider mounts another network volume at the path of the provisioning evidence")
+    return out or ["the provider names neither the network volume nor the path of the provisioning evidence"]
+
+
 # -- understanding ---------------------------------------------------------------------------------------------------------------
 
 
@@ -337,6 +440,7 @@ class PodState(NamedTuple):
     problems: tuple[str, ...]
     stale: bool = False
     places: Mapping[str, Any] = {}                     # data center, image and volume as they were named; compared and never repeated
+    network: Optional[NetworkVolumes] = None           # the same for the documented list; judged only against provisioning evidence
 
     @property
     def allocation(self) -> Optional[str]:
@@ -349,6 +453,8 @@ WRONG = {"running": "the Pod is not running", "never_restarts": "the Pod may be 
          "secure_cloud": "the Pod is not known to be in the secure cloud"}
 PLACES = {"data_center": "data center", "image": "image", "volume_id": "network volume"}
 NOT_ON_DEMAND = "the provider does not say that the Pod is on demand, and no provisioning evidence for this allocation does"
+NO_VOLUME_STATED = "no provisioning evidence says which network volume this Pod has to have"
+NOT_READ = "the binding does not say where the provider names the network volumes"
 
 
 class ProvisioningEvidence(ContractModel):
@@ -378,6 +484,10 @@ def evidence_problems(e: ProvisioningEvidence, s: "PodState", b: RunpodBinding, 
         out.append("the provisioning evidence was stated before this Pod began, or in the future")
     out += [f"the provider names another {PLACES[k]} than the provisioning evidence, or none" for k in PLACES if getattr(b, k) is not None and
             not _same_place(k, s.places.get(k), getattr(e, k))]
+    if b.network_volumes is not None:
+        out += attachment_problems(s.network, e.volume_id, e.mount)
+    elif not b.simulated:                              # such a binding is not loaded either (:func:`load_binding`)
+        out.append(NOT_READ)
     return out
 
 
@@ -416,7 +526,8 @@ def understand(b: RunpodBinding, pod: str, answer: Answer, now: datetime) -> Pod
     if not isinstance(gpu, str) or not re.search(r"(?<![A-Z0-9])H200(?![0-9])", gpu) or type(count) is not int or count != 1:
         problems.append("the Pod is not known to have exactly one H200")
     return PodState(pod, start, stop, None if cost is None else math.ceil(cost * 100), said, b.ended.met(x), tuple(problems), stale,
-                    {k: _at(x, str(getattr(b, k))) for k in PLACES if getattr(b, k) is not None})
+                    {k: _at(x, str(getattr(b, k))) for k in PLACES if getattr(b, k) is not None},
+                    None if b.network_volumes is None else network_volumes(x))
 
 
 def billed(b: RunpodBinding, pod: str, answer: Answer, now: datetime) -> int:
@@ -548,8 +659,9 @@ class RunpodMonitor:
                 problems.append("the scheduled shutdown has passed")
             if self.provisioned is not None:
                 problems += evidence_problems(self.provisioned, s, self.binding, now)
-            elif "on_demand" not in self.binding.statements:
-                problems.append(NOT_ON_DEMAND)
+            else:
+                problems += [NOT_ON_DEMAND] if "on_demand" not in self.binding.statements else []
+                problems += [NO_VOLUME_STATED] if self.binding.network_volumes is not None or not self.binding.simulated else []
         if self._tight:
             problems.append("the provider allows fewer requests than the supervision of a run needs")
         own = os.environ.get(self.binding.own_pod_variable) if self._own_pod is None else self._own_pod()
@@ -608,7 +720,8 @@ def _identity(field: DocumentedField, pod: str, x: Mapping) -> dict[str, Any]:
 def inspect_pod(mapping: DocumentedMapping, pod: str, transport, now: Callable[[], datetime]) -> dict[str, Any]:
     """One GET about one Pod, to compare the documented mapping with a real answer (PB21, PB22). It needs no manifest and no earlier run,
     and its report permits nothing. Only the listed fields are reported, with their kind and whether they say what is required; of the
-    values only the two times and the price are repeated, because they were understood as such. Nothing else of the answer is kept."""
+    values only the two times and the price are repeated, because they were understood as such. Nothing else of the answer is kept.
+    Of the network volumes it reports form and contradictions, never an identifier or a path; a Pod may have none (NV8)."""
     if not POD.fullmatch(pod):
         raise SafetyGateError("a Pod is named by its id")
     answer = transport.get(mapping.pod_url.replace("{pod}", pod))
@@ -632,10 +745,13 @@ def inspect_pod(mapping: DocumentedMapping, pod: str, transport, now: Callable[[
         elif k == "hourly_cost":
             d = _amount(value)
             fields[k]["as_required"], seen["hourly_minor_units"] = d is not None, None if d is None else math.ceil(d * 100)
+    v = network_volumes(x)
+    volumes = {"path": mapping.network_volumes, "state": v.state, "problems": list(v.problems), **v.form}
     if identity["state"] != "matches":                 # whose facts these are is unknown, so only the form of the answer is reported
+        volumes |= {"state": None, "problems": None, "entries": [{**e, "volumeId_usable": None, "path_usable": None} for e in v.form["entries"]]}
         seen, fields = {}, {k: {**v, "as_required": None} if "as_required" in v else v for k, v in fields.items()}
     at = now()
-    return {"document": "tv-provider-inspection/2", "asked_for": pod, "pod": pod if identity["state"] == "matches" else None, "identity": identity, "at": at.isoformat(), "understood": seen, "fields": fields,
+    return {"document": "tv-provider-inspection/3", "asked_for": pod, "pod": pod if identity["state"] == "matches" else None, "identity": identity, "at": at.isoformat(), "understood": seen, "fields": fields, "network_volumes": volumes,
             "clock_agrees": answer.at is not None and abs((at - answer.at).total_seconds()) <= STALE_SECONDS,
             "rate_limit": None if answer.limit is None else answer.limit._asdict(),
             "status": "one answer that a person has to review; no verified binding and no admission", "permits": []}

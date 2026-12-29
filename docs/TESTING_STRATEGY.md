@@ -687,6 +687,12 @@ A test may not expect one of the two outcomes. `MKL_CBWR=COMPATIBLE` and `ATEN_C
 and reads recipe, SSH configuration and workflow. It shows no real build, login, dispatch or push. The SSH login and the software are checked for real inside each build on the runner.
 Since TV-1-P7.1 it also takes every required statement out of the evidence, or changes its type, and expects a refusal before tag, login and push; and it runs the text for the login shell in a real bash in which one step fails.
 
+### TV-1-P7.2: network volumes
+
+`tests/unit/test_tv_p72_network_mounts.py` gives the adapter invented Pods in the documented form of the API v2. Parser, binding, monitor and inspection run in every profile; the supervised way needs the models profile, because it goes through the real command
+to the loading of a random-weight model. Container paths are judged as text, so Windows and Linux expect the same.
+A persistent volume disk beside network volumes is tested with every kind of value, because only an absent field says that there is none.
+
 ## Network policy: what is actually enforced
 
 * Default pytest suite: `tests/conftest.py` blocks `socket.connect`, `connect_ex`, `create_connection` and

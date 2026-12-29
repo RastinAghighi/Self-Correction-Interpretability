@@ -619,3 +619,15 @@ All 80 conditions one by one: `docs/TV_1_P6_DEPLOYMENT_AND_ACQUISITION_READINESS
 | time limit of the data job on Windows | `.github/workflows/cpu-tests.yml` | `test_ci1_workflow.py` | Structure verified | the next CI run |
 
 Details: `docs/TV_1_P7_CONTAINER_BUILD_AND_DEPLOYMENT_PREPARATION_REPORT.md`.
+
+## 21. TV-1-P7.2: network volumes in the documented form of the API v2
+
+| Condition | Implementation | Tests | Status | Remaining dependency |
+|---|---|---|---|---|
+| NV1-NV6: `mounts.network`, identifier and path on one attachment | `provider.py` (`network_volumes`, `attachment_problems`, `container_path`) | `test_tv_p72_network_mounts.py` | Implemented and verified on invented answers | one real answer |
+| NV5: no persistent volume disk beside network volumes (`mounts.persistent` has to be absent) | `provider.py` (`network_volumes`) | `test_a_persistent_field_beside_a_right_volume_refuses`, `test_a_disk_that_appears_while_work_runs_ends_it` | Implemented and verified on invented answers | whether a real answer has `null` there |
+| NV7: judged at every look, nothing else weakened | `provider.py` (`evidence_problems`, `RunpodMonitor.look`) | `test_tv_p72_network_mounts.py` and the accepted suites | Implemented and verified offline | - |
+| NV8: a look that repeats no identifier and no path | `provider.inspect_pod`, `tv-provider-inspection/3` | `test_tv_p72_network_mounts.py` | Implemented and verified offline | permission for one GET |
+| NV9: a real binding has to state the list | `provider.load_binding`, `tv_provider_binding.yaml` | `test_a_real_binding_without_the_list_is_never_loaded` | Implemented; the binding stays `null` | the review of a real answer |
+
+Details: `docs/TV_1_P7_2_NETWORK_VOLUME_COMPATIBILITY_REPORT.md`.
