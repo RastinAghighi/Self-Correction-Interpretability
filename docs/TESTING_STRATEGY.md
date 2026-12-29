@@ -673,7 +673,7 @@ The tests of P4 and P4.1 keep the guaranteed arrangement. Its simulated shutdown
 
 | Test | What it covers |
 |---|---|
-| `tests/unit/test_ci1_workflow.py` | all profiles: matrix, commands, offline variables and time limits of `cpu-tests.yml` (models job: 90 minutes on Windows, 40 on Ubuntu; data job: 60 and 30). It reads the file; only GitHub shows that it runs |
+| `tests/unit/test_ci1_workflow.py` | all profiles: matrix, commands, offline variables and time limits of `cpu-tests.yml` (models job: 120 minutes on Windows, 60 on Ubuntu; data job: 60 and 30). It reads the file; only GitHub shows that it runs |
 | `tests/end_to_end/test_ci1_immediate_eos.py` | a question whose first token ends the generation: emitted, not processed, nothing captured, stored or eligible; missing storage and a completely failed capture do not pass as this case |
 | `tests/unit/test_tv_i22_bounded.py`, `tests/unit/test_tv_i22_runner.py` | selected logits and BF16 comparisons: the expected rows, zones and verdicts are computed in the test; planted values cover every class |
 | `tests/unit/test_tv_p5_supervised.py` | where a volume is mounted, also without `Path.is_mount` (Python 3.11 on Windows) |

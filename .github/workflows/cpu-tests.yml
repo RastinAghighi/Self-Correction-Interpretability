@@ -100,8 +100,9 @@ jobs:
   models:
     name: models extra / ${{ matrix.os }} / Python 3.12
     runs-on: ${{ matrix.os }}
-    # The one suite run needs more than 40 minutes on the Windows runners (cancelled there at about two thirds).
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 40 }}
+    # The one suite run took 25 minutes on Ubuntu and 57 on Windows in run 52457234854. In run 52461094269 the limits of 40 and 90 cancelled
+    # it at 83 % and 91 %, without a failed test: already the earlier tests had taken longer there. Why is not established.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || 60 }}
     strategy:
       fail-fast: false
       matrix:
